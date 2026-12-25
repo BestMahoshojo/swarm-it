@@ -1,0 +1,38 @@
+{
+  "name": "swarm-it",
+  "version": "0.1.0",
+  "description": "Local-first single-project Swarm bridging Google Antigravity (Gemini) and OpenAI Codex (GPT) — shared message board, @mention turn wakeup, project shared/private memory, and git worktree isolation.",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "swarm-it": "./bin/swarm-it"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "files": [
+    "bin",
+    "src",
+    "public",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "start": "node bin/swarm-it start",
+    "test": "node --test test/*.test.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/BestMahoshojo/swarm-it.git"
+  },
+  "keywords": [
+    "ai-agents",
+    "swarm",
+    "multi-agent",
+    "codex",
+    "antigravity",
+    "gemini",
+    "gpt",
+    "mcp"
+  ]
+}

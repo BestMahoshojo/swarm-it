@@ -1,0 +1,587 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  SUGGESTED_MODELS,
+  TEAM_PRESETS,
+  parseMentionsFromText,
+} from './constants.mjs';
+import { SwarmDispatcher } from './dispatcher.mjs';
+import { SwarmStore } from './store.mjs';
+import { getWorktreeStatusAndDiff, inspectGitRepo } from './worktree.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PUBLIC_DIR = path.resolve(__dirname, '..', 'public');
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+};
+
+async function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of req) {
+    total += chunk.length;
+    if (total > maxBytes) {
+      const err = new Error('Request body too large');
+      err.statusCode = 413;
+      throw err;
+    }
+    chunks.push(chunk);
+  }
+  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  if (!raw) return {};
+  try {
+    return JSON.parse(raw);
+  } catch {
+    const err = new Error('Invalid JSON request body');
+    err.statusCode = 400;
+    throw err;
+  }
+}
+
+function sendJson(res, statusCode, payload) {
+  const data = JSON.stringify(payload);
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(data),
+    'Cache-Control': 'no-store',
+  });
+  res.end(data);
+}
+
+function serveStaticFile(res, urlPathname) {
+  const rel = urlPathname === '/' ? 'index.html' : urlPathname.replace(/^\/+/, '');
+  const resolved = path.resolve(PUBLIC_DIR, rel);
+  if (!resolved.startsWith(PUBLIC_DIR) || !fs.existsSync(resolved) || fs.statSync(resolved).isDirectory()) {
+    return false;
+  }
+  const ext = path.extname(resolved);
+  const content = fs.readFileSync(resolved);
+  res.writeHead(200, {
+    'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+    'Content-Length': content.length,
+    'Cache-Control': 'no-cache',
+  });
+  res.end(content);
+  return true;
+}
+
+const ACTIVE_HUB_ROOTS = new Set();
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+export class SwarmHub {
+  constructor(projectRoot, options = {}) {
+    this.projectRoot = path.resolve(projectRoot);
+    this.port = options.port ?? 0;
+    this.host = '127.0.0.1';
+    this._assertNoLiveHub();
+    ACTIVE_HUB_ROOTS.add(this.projectRoot);
+    try {
+      this.store = new SwarmStore(this.projectRoot, options);
+    } catch (err) {
+      ACTIVE_HUB_ROOTS.delete(this.projectRoot);
+      throw err;
+    }
+    this.dispatcher = new SwarmDispatcher(this.store, {
+      hubUrlProvider: () => this.url,
+      permissions: options.permissions || 'unrestricted',
+      turnTimeoutMs: options.turnTimeoutMs,
+      customRunners: options.customRunners,
+    });
+    this.url = '';
+    this.server = null;
+    this._sseClients = new Set();
+
+    this._unsubStore = this.store.onEvent((ev) => {
+      this._broadcastSse(ev.id, ev.type, ev.payload);
+    });
+    this._unsubActivity = this.dispatcher.onActivity((payload) => {
+      this._broadcastSse(null, 'member.activity', payload);
+    });
+  }
+
+  _assertNoLiveHub() {
+    if (ACTIVE_HUB_ROOTS.has(this.projectRoot)) {
+      throw new Error(`A Swarm it Hub is already running for this project (${this.projectRoot}).`);
+    }
+    const runtimePath = path.join(this.projectRoot, '.swarm-it', 'runtime.json');
+    if (!fs.existsSync(runtimePath)) return;
+    try {
+      const raw = JSON.parse(fs.readFileSync(runtimePath, 'utf8'));
+      if (raw?.pid && raw.pid !== process.pid && isPidAlive(raw.pid)) {
+        throw new Error(
+          `A Swarm it Hub is already running for this project at ${raw.url || 'unknown URL'} (pid ${raw.pid}). Run \`swarm-it stop\` first.`
+        );
+      }
+    } catch (err) {
+      if (err.message?.includes('already running')) throw err;
+    }
+  }
+
+  _broadcastSse(id, type, payload) {
+    let chunk = '';
+    if (id != null) chunk += `id: ${id}\n`;
+    chunk += `event: ${type}\n`;
+    chunk += `data: ${JSON.stringify(payload)}\n\n`;
+    for (const res of this._sseClients) {
+      try {
+        res.write(chunk);
+      } catch {
+        this._sseClients.delete(res);
+      }
+    }
+  }
+
+  _resolveIdentity(req) {
+    const auth = req.headers.authorization || '';
+    const match = /^Bearer\s+(.+)$/i.exec(auth.trim());
+    if (match) {
+      const token = match[1].trim();
+      if (token === this.store.getHumanToken()) {
+        return { kind: 'human', name: 'human' };
+      }
+      const member = this.store.getMemberByToken(token);
+      if (!member) {
+        const err = new Error('Invalid Swarm It authentication token');
+        err.statusCode = 401;
+        throw err;
+      }
+      return { kind: 'member', name: member.name, member };
+    }
+    return { kind: 'human', name: 'human' };
+  }
+
+  _requireHuman(identity) {
+    if (identity.kind !== 'human') {
+      const err = new Error('This action is restricted to the human supervisor.');
+      err.statusCode = 403;
+      throw err;
+    }
+  }
+
+  async _handleRequest(req, res) {
+    const reqUrl = new URL(req.url || '/', this.url || 'http://127.0.0.1');
+    const pathname = reqUrl.pathname;
+    const method = req.method || 'GET';
+
+    // Serve Web UI static assets for non-API routes
+    if (!pathname.startsWith('/api/')) {
+      if (method === 'GET' && serveStaticFile(res, pathname)) return;
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not Found');
+      return;
+    }
+
+    const identity = this._resolveIdentity(req);
+
+    // SSE live event stream
+    if (method === 'GET' && pathname === '/api/events') {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-cache',
+        Connection: 'keep-alive',
+      });
+      res.write(': connected\n\n');
+
+      const lastEventId = Number(
+        req.headers['last-event-id'] || reqUrl.searchParams.get('since') || 0
+      );
+      if (lastEventId > 0) {
+        const missed = this.store.listEventsSince(lastEventId, 2001);
+        if (missed.length > 2000) {
+          res.write(`event: resync\ndata: {}\n\n`);
+        } else {
+          for (const ev of missed) {
+            res.write(`id: ${ev.id}\nevent: ${ev.type}\ndata: ${JSON.stringify(ev.payload)}\n\n`);
+          }
+        }
+      }
+
+      this._sseClients.add(res);
+      const keepAlive = setInterval(() => {
+        try {
+          res.write(': ping\n\n');
+        } catch {
+          clearInterval(keepAlive);
+          this._sseClients.delete(res);
+        }
+      }, 20000);
+      keepAlive.unref?.();
+
+      req.on('close', () => {
+        clearInterval(keepAlive);
+        this._sseClients.delete(res);
+      });
+      return;
+    }
+
+    // Full snapshot for Web UI / status CLI
+    if (method === 'GET' && pathname === '/api/state') {
+      const members = this.store.listMembers({ includeKilled: true });
+      const posts = this.store.listPosts({ sinceId: 0, limit: 300, tail: true });
+      const turns = this.store.listTurns({ limit: 80 });
+      const sharedMemory = this.store.getSharedMemory();
+      const gitInfo = inspectGitRepo(this.projectRoot);
+      const presets = Object.fromEntries(
+        Object.entries(TEAM_PRESETS).map(([k, v]) => [
+          k,
+          { label: v.label, description: v.description, count: v.members.length },
+        ])
+      );
+      sendJson(res, 200, {
+        url: this.url,
+        latestEventId: this.store.getLatestEventId(),
+        swarm: this.store.getSwarmState(),
+        members,
+        posts,
+        turns,
+        sharedMemory,
+        presets,
+        suggestedModels: SUGGESTED_MODELS,
+        git: {
+          isGitRepo: gitInfo.isGitRepo,
+          hasCommits: Boolean(gitInfo.headCommit),
+          currentBranch: gitInfo.currentBranch,
+        },
+      });
+      return;
+    }
+
+    // Update swarm settings (pause/resume/budget/maxMembers)
+    if (method === 'PATCH' && pathname === '/api/swarm') {
+      this._requireHuman(identity);
+      const body = await readJsonBody(req);
+      let state;
+      if (body.paused === true) {
+        state = this.dispatcher.pauseSwarm(body.pauseReason || 'manual');
+      } else if (body.paused === false) {
+        state = this.dispatcher.resumeSwarm({ resetBudget: body.resetBudget !== false });
+      } else {
+        state = this.store.updateSwarmSettings({
+          maxAutoDispatches: body.maxAutoDispatches,
+          maxMembers: body.maxMembers,
+          resetBudget: Boolean(body.resetBudget),
+        });
+      }
+      sendJson(res, 200, { swarm: state });
+      return;
+    }
+
+    // Apply team preset
+    if (method === 'POST' && pathname === '/api/preset') {
+      this._requireHuman(identity);
+      const body = await readJsonBody(req);
+      const added = this.dispatcher.applyPreset(body.preset || 'duo');
+      sendJson(res, 200, { added, members: this.store.listMembers() });
+      return;
+    }
+
+    // Board read
+    if (method === 'GET' && pathname === '/api/board') {
+      const since = Number(reqUrl.searchParams.get('since') || 0);
+      const limit = Math.min(500, Math.max(1, Number(reqUrl.searchParams.get('limit') || 100)));
+      const posts = this.store.listPosts({ sinceId: since, limit });
+      sendJson(res, 200, { posts, latestPostId: this.store.getLatestPostId() });
+      return;
+    }
+
+    // Board post
+    if (method === 'POST' && pathname === '/api/board') {
+      const body = await readJsonBody(req);
+      const text = String(body.body || '').trim();
+      if (!text) {
+        sendJson(res, 400, { error: 'Post body is required.' });
+        return;
+      }
+
+      const knownNames = new Set(
+        this.store.listMembers({ includeKilled: false }).map((m) => m.name)
+      );
+      const explicitTo = Array.isArray(body.to)
+        ? body.to
+        : typeof body.to === 'string' && body.to.trim()
+          ? body.to.split(',').map((s) => s.trim())
+          : [];
+      const parsedFromBody = parseMentionsFromText(text, {
+        knownNames,
+        exclude: identity.kind === 'member' ? identity.name : null,
+      });
+
+      const mentions =
+        explicitTo.length > 0
+          ? [...new Set([...explicitTo, ...parsedFromBody])]
+          : parsedFromBody;
+
+      const rawTurnHeader = req.headers['x-swarm-turn-id'];
+      const turnId =
+        identity.kind === 'member'
+          ? Number(body.turnId || rawTurnHeader || 0) || null
+          : null;
+
+      const { post, wokeMembers } = this.store.addPost({
+        author: identity.kind === 'member' ? identity.name : 'human',
+        authorEngine: identity.kind === 'member' ? identity.member.engine : 'human',
+        mentions,
+        body: text,
+        topic: body.topic || null,
+        turnId,
+        kind: 'chat',
+        isHuman: identity.kind === 'human',
+      });
+
+      this.dispatcher.schedule();
+      sendJson(res, 201, { post, wokeMembers });
+      return;
+    }
+
+    // Members list
+    if (method === 'GET' && pathname === '/api/members') {
+      const includeKilled = reqUrl.searchParams.get('all') === '1';
+      sendJson(res, 200, { members: this.store.listMembers({ includeKilled }) });
+      return;
+    }
+
+    // Spawn / add member (allowed for both human and authenticated members)
+    if (method === 'POST' && pathname === '/api/members') {
+      const body = await readJsonBody(req);
+      const { member, post } = this.dispatcher.provisionAndAddMember({
+        name: body.name,
+        engine: body.engine || 'agy',
+        model: body.model,
+        effort: body.effort,
+        role: body.role || '',
+        brief: body.brief || '',
+        workspaceMode: body.workspace || body.workspaceMode || 'inherit',
+        readonly: Boolean(body.readonly),
+        createdBy: identity.kind === 'member' ? identity.name : 'human',
+        wakeImmediately: Boolean(body.wake || body.wakeImmediately),
+        wakeFromHuman: identity.kind === 'human',
+        postBrief: body.postBrief !== false,
+      });
+      sendJson(res, 201, { member, post });
+      return;
+    }
+
+    // Member actions: /api/members/:name/:action
+    const memberActionMatch = /^\/api\/members\/([^/]+)\/([a-z]+)$/.exec(pathname);
+    if (memberActionMatch) {
+      const targetName = decodeURIComponent(memberActionMatch[1]);
+      const action = memberActionMatch[2];
+
+      if (method === 'GET' && action === 'diff') {
+        const member = this.store.getMember(targetName);
+        if (!member) {
+          sendJson(res, 404, { error: `Member "@${targetName}" not found.` });
+          return;
+        }
+        const diff = getWorktreeStatusAndDiff(member.workspacePath, member.baseCommit);
+        sendJson(res, 200, { member: member.name, workspaceMode: member.workspaceMode, ...diff });
+        return;
+      }
+
+      if (method === 'POST') {
+        this._requireHuman(identity);
+        const body = await readJsonBody(req);
+        if (action === 'pause') {
+          sendJson(res, 200, { member: this.dispatcher.pauseMember(targetName) });
+          return;
+        }
+        if (action === 'resume') {
+          sendJson(res, 200, { member: this.dispatcher.resumeMember(targetName) });
+          return;
+        }
+        if (action === 'wake') {
+          sendJson(res, 200, {
+            member: this.dispatcher.wakeMember(targetName, body.reason || 'Manual wake by human'),
+          });
+          return;
+        }
+        if (action === 'abort') {
+          sendJson(res, 200, { aborted: this.dispatcher.abortMemberTurn(targetName) });
+          return;
+        }
+        if (action === 'kill') {
+          const result = this.dispatcher.killMember(targetName, {
+            removeWorktree: Boolean(body.removeWorktree),
+            forceWorktree: Boolean(body.forceWorktree),
+          });
+          sendJson(res, 200, result);
+          return;
+        }
+        if (action === 'merge') {
+          const result = this.dispatcher.mergeMember(targetName);
+          sendJson(res, 200, result);
+          return;
+        }
+      }
+    }
+
+    // Turns log
+    if (method === 'GET' && pathname === '/api/turns') {
+      const memberName = reqUrl.searchParams.get('member') || null;
+      const limit = Math.min(200, Math.max(1, Number(reqUrl.searchParams.get('limit') || 50)));
+      sendJson(res, 200, { turns: this.store.listTurns({ memberName, limit }) });
+      return;
+    }
+
+    // Shared memory
+    if (pathname === '/api/memory/shared') {
+      if (method === 'GET') {
+        sendJson(res, 200, this.store.getSharedMemory());
+        return;
+      }
+      if (method === 'PUT') {
+        const body = await readJsonBody(req);
+        try {
+          const updated = this.store.writeSharedMemory({
+            mode: body.mode || 'append',
+            content: body.content,
+            author: identity.kind === 'member' ? identity.name : 'human',
+            expectedRev: body.expectedRev ?? null,
+          });
+          sendJson(res, 200, updated);
+        } catch (err) {
+          if (err.code === 'REV_CONFLICT') {
+            sendJson(res, 409, {
+              error: err.message,
+              currentRev: err.currentRev,
+              currentContent: err.currentContent,
+            });
+            return;
+          }
+          throw err;
+        }
+        return;
+      }
+    }
+
+    // Private memory (strictly scoped to caller when authenticated as a member)
+    if (pathname === '/api/memory/private') {
+      const requested = reqUrl.searchParams.get('member');
+      if (method === 'GET') {
+        const target = identity.kind === 'member' ? identity.name : requested;
+        if (!target) {
+          sendJson(res, 400, { error: 'Query parameter ?member=<name> is required for human reads.' });
+          return;
+        }
+        sendJson(res, 200, this.store.getPrivateMemory(target));
+        return;
+      }
+      if (method === 'PUT') {
+        const body = await readJsonBody(req);
+        const target = identity.kind === 'member' ? identity.name : body.member || requested;
+        if (!target) {
+          sendJson(res, 400, { error: 'Field "member" is required for human private memory writes.' });
+          return;
+        }
+        const updated = this.store.writePrivateMemory({
+          memberName: target,
+          mode: body.mode || 'append',
+          content: body.content,
+        });
+        sendJson(res, 200, updated);
+        return;
+      }
+    }
+
+    // Shutdown endpoint (human only, used by `swarm-it stop`)
+    if (method === 'POST' && pathname === '/api/shutdown') {
+      this._requireHuman(identity);
+      sendJson(res, 200, { stopping: true });
+      setTimeout(() => this.stop(), 50);
+      return;
+    }
+
+    sendJson(res, 404, { error: `Unknown API route: ${method} ${pathname}` });
+  }
+
+  async start() {
+    this.server = http.createServer((req, res) => {
+      this._handleRequest(req, res).catch((err) => {
+        const code = err.statusCode || 400;
+        if (!res.headersSent) {
+          sendJson(res, code, { error: err.message || 'Internal Server Error' });
+        }
+      });
+    });
+
+    await new Promise((resolve, reject) => {
+      this.server.once('error', reject);
+      this.server.listen(this.port, this.host, () => {
+        this.server.removeListener('error', reject);
+        resolve();
+      });
+    });
+
+    const addr = this.server.address();
+    this.port = addr.port;
+    this.url = `http://${this.host}:${this.port}`;
+
+    // Only recover interrupted turns after this Hub owns the bound port
+    this.store.recoverInterruptedTurns();
+
+    fs.writeFileSync(
+      this.store.paths.runtimePath,
+      JSON.stringify(
+        {
+          pid: process.pid,
+          port: this.port,
+          url: this.url,
+          projectRoot: this.projectRoot,
+          startedAt: new Date().toISOString(),
+        },
+        null,
+        2
+      ),
+      'utf8'
+    );
+
+    // Resume any queued wakeups left from before restart (unless paused)
+    this.dispatcher.schedule();
+    return { url: this.url, port: this.port };
+  }
+
+  async stop() {
+    await this.dispatcher.shutdownAndWait(4000);
+    this._unsubStore?.();
+    this._unsubActivity?.();
+    for (const res of this._sseClients) {
+      try {
+        res.end();
+      } catch {
+        // Ignore
+      }
+    }
+    this._sseClients.clear();
+
+    if (this.server) {
+      await new Promise((resolve) => this.server.close(() => resolve()));
+      this.server = null;
+    }
+    try {
+      if (fs.existsSync(this.store.paths.runtimePath)) {
+        const raw = JSON.parse(fs.readFileSync(this.store.paths.runtimePath, 'utf8'));
+        if (raw.pid === process.pid) fs.unlinkSync(this.store.paths.runtimePath);
+      }
+    } catch {
+      // Ignore cleanup errors
+    }
+    this.store.close();
+    ACTIVE_HUB_ROOTS.delete(this.projectRoot);
+  }
+}

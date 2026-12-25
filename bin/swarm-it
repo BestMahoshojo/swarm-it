@@ -1,0 +1,380 @@
+#!/usr/bin/env node
+import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { SwarmClient } from '../src/client.mjs';
+import { DEFAULT_MAX_AUTO_DISPATCHES, DEFAULT_MAX_MEMBERS } from '../src/constants.mjs';
+import { SwarmHub } from '../src/hub.mjs';
+import { runMcpStdioServer } from '../src/mcp.mjs';
+
+const BOOLEAN_FLAGS = new Set([
+  'shared',
+  'private',
+  'append',
+  'replace',
+  'stdin',
+  'json',
+  'all',
+  'readonly',
+  'wake',
+  'open',
+  'restricted',
+  'remove-worktree',
+  'force',
+  'help',
+  'h',
+]);
+
+function parseArgs(argv) {
+  const positional = [];
+  const flags = {};
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--') {
+      positional.push(...argv.slice(i + 1));
+      break;
+    }
+    if (arg.startsWith('--')) {
+      const eqIdx = arg.indexOf('=');
+      if (eqIdx !== -1) {
+        flags[arg.slice(2, eqIdx)] = arg.slice(eqIdx + 1);
+      } else {
+        const key = arg.slice(2);
+        const next = argv[i + 1];
+        if (!BOOLEAN_FLAGS.has(key) && next !== undefined && !next.startsWith('--')) {
+          flags[key] = next;
+          i++;
+        } else {
+          flags[key] = true;
+        }
+      }
+    } else {
+      positional.push(arg);
+    }
+  }
+  return { positional, flags };
+}
+
+function readStdinAll() {
+  return fs.readFileSync(0, 'utf8');
+}
+
+function openBrowser(url) {
+  const cmd = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'cmd' : 'xdg-open';
+  const args = process.platform === 'win32' ? ['/c', 'start', '', url] : [url];
+  execFile(cmd, args, () => {});
+}
+
+function printHelp() {
+  console.log(`Swarm it — Local-first Gemini (agy) + GPT (codex) single-project Swarm
+
+Usage:
+  swarm-it start [--project <dir>] [--port <n>] [--preset duo|builders|empty]
+                 [--max-hops <n>] [--max-members <n>] [--restricted] [--open]
+  swarm-it status [--json]
+  swarm-it stop
+
+Board commands:
+  swarm-it board read [--since <id>] [--limit <n>] [--json]
+  swarm-it board post [--to @a,@b] [--topic <tag>] ("<message>" | --stdin)
+
+Memory commands:
+  swarm-it mem read (--shared | --private [--member <name>]) [--json]
+  swarm-it mem write (--shared | --private [--member <name>]) [--append | --replace] [--rev <n>] ("<text>" | --stdin)
+
+Member commands:
+  swarm-it member list [--all] [--json]
+  swarm-it member add --name <slug> --engine <agy|codex> [--model <id>] [--effort <lvl>]
+                      [--workspace inherit|worktree] [--readonly] [--role "<title>"]
+                      --brief "<assignment>" [--wake]
+  swarm-it member (pause|resume|wake|abort|kill) <name> [--remove-worktree] [--force]
+
+Worktree commands:
+  swarm-it worktree diff <name>
+  swarm-it worktree merge <name>
+
+MCP stdio bridge:
+  swarm-it mcp
+`);
+}
+
+async function cmdStart(flags) {
+  const projectRoot = path.resolve(String(flags.project || process.cwd()));
+  const port = flags.port ? Number(flags.port) : 4780;
+  const preset = typeof flags.preset === 'string' ? flags.preset : 'duo';
+  const maxAutoDispatches = flags['max-hops']
+    ? Number(flags['max-hops'])
+    : DEFAULT_MAX_AUTO_DISPATCHES;
+  const maxMembers = flags['max-members'] ? Number(flags['max-members']) : DEFAULT_MAX_MEMBERS;
+  const permissions = flags.restricted ? 'restricted' : 'unrestricted';
+
+  const hub = new SwarmHub(projectRoot, {
+    port,
+    maxAutoDispatches,
+    maxMembers,
+    permissions,
+  });
+
+  if (hub.store.listMembers({ includeKilled: true }).length === 0 && preset !== 'empty') {
+    hub.dispatcher.applyPreset(preset);
+  }
+
+  const { url } = await hub.start();
+  const state = hub.store.getSwarmState();
+  const members = hub.store.listMembers({ includeKilled: false });
+
+  console.log(`\n🐝 Swarm it running for ${state.swarmName}`);
+  console.log(`   Project:   ${state.projectRoot}`);
+  console.log(`   Dashboard: ${url}`);
+  console.log(`   Members:   ${members.map((m) => `@${m.name} (${m.engine}/${m.model})`).join(', ') || '(none)'}`);
+  console.log(`   Budget:    ${state.maxAutoDispatches} auto-dispatches per human turn`);
+  console.log(`   Press Ctrl+C to stop.\n`);
+
+  if (flags.open) openBrowser(url);
+
+  let stopping = false;
+  const shutdown = async () => {
+    if (stopping) return;
+    stopping = true;
+    console.log('\nStopping Swarm it Hub...');
+    await hub.stop();
+    process.exit(0);
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+}
+
+async function cmdBoard(sub, rest, flags) {
+  const client = new SwarmClient();
+  if (sub === 'read') {
+    const data = await client.readBoard({
+      since: Number(flags.since || 0),
+      limit: Number(flags.limit || 50),
+    });
+    if (flags.json) {
+      console.log(JSON.stringify(data, null, 2));
+      return;
+    }
+    if (!data.posts.length) {
+      console.log('(No board posts)');
+      return;
+    }
+    for (const p of data.posts) {
+      const toStr = p.mentions?.length ? ` -> ${p.mentions.map((m) => `@${m}`).join(' ')}` : '';
+      console.log(`[#${p.id}] @${p.author} (${p.authorEngine})${toStr} · ${p.createdAt}`);
+      console.log(p.body);
+      console.log('---');
+    }
+    return;
+  }
+
+  if (sub === 'post') {
+    const body = flags.stdin ? readStdinAll() : rest.join(' ');
+    if (!body.trim()) throw new Error('Provide a message argument or pass --stdin.');
+    const to = typeof flags.to === 'string'
+      ? flags.to.split(',').map((s) => s.trim()).filter(Boolean)
+      : [];
+    const data = await client.postBoard({
+      to,
+      body,
+      topic: typeof flags.topic === 'string' ? flags.topic : null,
+    });
+    if (flags.json) {
+      console.log(JSON.stringify(data, null, 2));
+    } else {
+      const woke = data.wokeMembers.length
+        ? ` (woke: ${data.wokeMembers.map((m) => `@${m}`).join(', ')})`
+        : '';
+      console.log(`Posted #${data.post.id}${woke}`);
+    }
+    return;
+  }
+
+  throw new Error(`Unknown board subcommand "${sub}". Use: read, post.`);
+}
+
+async function cmdMem(sub, rest, flags) {
+  const client = new SwarmClient();
+  const isShared = Boolean(flags.shared);
+  const isPrivate = Boolean(flags.private);
+  if (isShared === isPrivate) {
+    throw new Error('Specify exactly one of --shared or --private.');
+  }
+
+  if (sub === 'read') {
+    const data = isShared
+      ? await client.readSharedMemory()
+      : await client.readPrivateMemory(typeof flags.member === 'string' ? flags.member : null);
+    if (flags.json) {
+      console.log(JSON.stringify(data, null, 2));
+    } else {
+      console.log(data.content);
+    }
+    return;
+  }
+
+  if (sub === 'write') {
+    const mode = flags.replace ? 'replace' : 'append';
+    const content = flags.stdin ? readStdinAll() : rest.join(' ');
+    const data = isShared
+      ? await client.writeSharedMemory({
+          mode,
+          content,
+          expectedRev: flags.rev != null ? Number(flags.rev) : null,
+        })
+      : await client.writePrivateMemory({
+          member: typeof flags.member === 'string' ? flags.member : null,
+          mode,
+          content,
+        });
+    if (flags.json) {
+      console.log(JSON.stringify(data, null, 2));
+    } else {
+      console.log(
+        `Updated ${isShared ? 'shared' : `private (@${data.memberName})`} memory (rev ${data.rev}).`
+      );
+    }
+    return;
+  }
+
+  throw new Error(`Unknown mem subcommand "${sub}". Use: read, write.`);
+}
+
+async function cmdMember(sub, rest, flags) {
+  const client = new SwarmClient();
+  if (sub === 'list') {
+    const data = await client.listMembers({ all: Boolean(flags.all) });
+    if (flags.json) {
+      console.log(JSON.stringify(data, null, 2));
+      return;
+    }
+    for (const m of data.members) {
+      console.log(
+        `@${m.name}\t[${m.engine}/${m.model}]\t${m.status}\t${m.workspaceMode}${m.readonly ? ',ro' : ''}\tturns=${m.totalTurns}\t${m.role}`
+      );
+    }
+    return;
+  }
+
+  if (sub === 'add') {
+    if (!flags.name || typeof flags.name !== 'string') throw new Error('--name is required.');
+    const data = await client.addMember({
+      name: flags.name,
+      engine: typeof flags.engine === 'string' ? flags.engine : 'agy',
+      model: typeof flags.model === 'string' ? flags.model : undefined,
+      effort: typeof flags.effort === 'string' ? flags.effort : undefined,
+      role: typeof flags.role === 'string' ? flags.role : '',
+      brief: typeof flags.brief === 'string' ? flags.brief : rest.join(' '),
+      workspaceMode: typeof flags.workspace === 'string' ? flags.workspace : 'inherit',
+      readonly: Boolean(flags.readonly),
+      wakeImmediately: Boolean(flags.wake),
+    });
+    if (flags.json) {
+      console.log(JSON.stringify(data, null, 2));
+    } else {
+      console.log(`Added @${data.member.name} (${data.member.engine}/${data.member.model}, ${data.member.workspaceMode})`);
+    }
+    return;
+  }
+
+  if (['pause', 'resume', 'wake', 'abort', 'kill'].includes(sub)) {
+    const target = rest[0] || flags.name;
+    if (!target) throw new Error(`Specify member name: swarm-it member ${sub} <name>`);
+    const data = await client.memberAction(target, sub, {
+      removeWorktree: Boolean(flags['remove-worktree']),
+      forceWorktree: Boolean(flags.force),
+      reason: typeof flags.reason === 'string' ? flags.reason : undefined,
+    });
+    console.log(flags.json ? JSON.stringify(data, null, 2) : `Action "${sub}" applied to @${target}.`);
+    return;
+  }
+
+  throw new Error(`Unknown member subcommand "${sub}".`);
+}
+
+async function cmdWorktree(sub, rest, flags) {
+  const client = new SwarmClient();
+  const target = rest[0];
+  if (!target) throw new Error(`Specify member name: swarm-it worktree ${sub} <name>`);
+  if (sub === 'diff') {
+    const data = await client.memberDiff(target);
+    if (flags.json) {
+      console.log(JSON.stringify(data, null, 2));
+      return;
+    }
+    console.log(`Branch: ${data.branch || '(main)'} | Dirty: ${data.dirty}`);
+    if (data.status) console.log(`\nStatus:\n${data.status}`);
+    if (data.diffStat) console.log(`\nDiff stat:\n${data.diffStat}`);
+    if (data.diff) console.log(`\nDiff:\n${data.diff}`);
+    return;
+  }
+  if (sub === 'merge') {
+    const data = await client.memberAction(target, 'merge');
+    console.log(flags.json ? JSON.stringify(data, null, 2) : `Merged ${data.branchName}:\n${data.output}`);
+    return;
+  }
+  throw new Error(`Unknown worktree subcommand "${sub}". Use: diff, merge.`);
+}
+
+async function main() {
+  const { positional, flags } = parseArgs(process.argv.slice(2));
+  const [cmd, sub, ...rest] = positional;
+
+  if (!cmd || cmd === 'help' || flags.help || flags.h) {
+    printHelp();
+    return;
+  }
+
+  if (cmd === 'start') {
+    await cmdStart(flags);
+    return;
+  }
+  if (cmd === 'mcp') {
+    runMcpStdioServer();
+    return;
+  }
+  if (cmd === 'status') {
+    const client = new SwarmClient();
+    const state = await client.getState();
+    if (flags.json) {
+      console.log(JSON.stringify(state, null, 2));
+    } else {
+      console.log(
+        `Swarm: ${state.swarm.swarmName} (${state.url}) | Paused: ${state.swarm.paused} | Budget: ${state.swarm.autoDispatchesUsed}/${state.swarm.maxAutoDispatches} | Posts: ${state.posts.length}`
+      );
+      for (const m of state.members) {
+        console.log(`  @${m.name} [${m.engine}/${m.model}] ${m.status} (${m.workspaceMode}) turns=${m.totalTurns}`);
+      }
+    }
+    return;
+  }
+  if (cmd === 'stop') {
+    const client = new SwarmClient();
+    await client.shutdown();
+    console.log('Swarm it Hub stopped.');
+    return;
+  }
+  if (cmd === 'board') {
+    await cmdBoard(sub, rest, flags);
+    return;
+  }
+  if (cmd === 'mem' || cmd === 'memory') {
+    await cmdMem(sub, rest, flags);
+    return;
+  }
+  if (cmd === 'member' || cmd === 'members') {
+    await cmdMember(sub, rest, flags);
+    return;
+  }
+  if (cmd === 'worktree') {
+    await cmdWorktree(sub, rest, flags);
+    return;
+  }
+
+  throw new Error(`Unknown command "${cmd}". Run \`swarm-it --help\`.`);
+}
+
+main().catch((err) => {
+  console.error(`Error: ${err.message}`);
+  process.exit(1);
+});

@@ -1,0 +1,185 @@
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { STATE_DIR_NAME, getStatePaths } from './constants.mjs';
+
+function runGit(cwd, args) {
+  return execFileSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+}
+
+export function inspectGitRepo(projectRoot) {
+  try {
+    const topLevel = runGit(projectRoot, ['rev-parse', '--show-toplevel']);
+    const gitDir = runGit(projectRoot, ['rev-parse', '--git-dir']);
+    let headCommit = null;
+    try {
+      headCommit = runGit(projectRoot, ['rev-parse', 'HEAD']);
+    } catch {
+      headCommit = null;
+    }
+    let currentBranch = null;
+    try {
+      currentBranch = runGit(projectRoot, ['rev-parse', '--abbrev-ref', 'HEAD']);
+    } catch {
+      currentBranch = null;
+    }
+    return {
+      isGitRepo: true,
+      topLevel,
+      gitDir: path.isAbsolute(gitDir) ? gitDir : path.resolve(projectRoot, gitDir),
+      headCommit,
+      currentBranch,
+    };
+  } catch {
+    return {
+      isGitRepo: false,
+      topLevel: null,
+      gitDir: null,
+      headCommit: null,
+      currentBranch: null,
+    };
+  }
+}
+
+/**
+ * Add `.swarm-it/` to `.git/info/exclude` so Swarm It never pollutes git status or `.gitignore`.
+ */
+export function ensureGitExclude(projectRoot) {
+  const info = inspectGitRepo(projectRoot);
+  if (!info.isGitRepo || !info.gitDir) return false;
+  const excludePath = path.join(info.gitDir, 'info', 'exclude');
+  try {
+    fs.mkdirSync(path.dirname(excludePath), { recursive: true });
+    const existing = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, 'utf8') : '';
+    const entry = `${STATE_DIR_NAME}/`;
+    const lines = existing.split(/\r?\n/).map((l) => l.trim());
+    if (!lines.includes(entry) && !lines.includes(STATE_DIR_NAME)) {
+      const suffix = existing.endsWith('\n') || existing === '' ? '' : '\n';
+      fs.writeFileSync(excludePath, `${existing}${suffix}${entry}\n`, 'utf8');
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function createMemberWorktree(projectRoot, memberName) {
+  const info = inspectGitRepo(projectRoot);
+  if (!info.isGitRepo) {
+    throw new Error('Cannot create isolated worktree: project directory is not a Git repository.');
+  }
+  if (!info.headCommit) {
+    throw new Error('Cannot create isolated worktree: repository has no commits yet. Make an initial commit or use workspace="inherit".');
+  }
+
+  const paths = getStatePaths(projectRoot);
+  fs.mkdirSync(paths.worktreesDir, { recursive: true });
+
+  const worktreePath = path.join(paths.worktreesDir, memberName);
+  const shortId = info.headCommit.slice(0, 7);
+  const branchName = `swarm-it/${memberName}-${shortId}`;
+
+  // Reuse if already provisioned at the expected path
+  if (fs.existsSync(worktreePath)) {
+    const existingHead = runGit(worktreePath, ['rev-parse', 'HEAD']);
+    const existingBranch = runGit(worktreePath, ['rev-parse', '--abbrev-ref', 'HEAD']);
+    return {
+      workspacePath: worktreePath,
+      branchName: existingBranch,
+      baseCommit: existingHead,
+    };
+  }
+
+  // Delete stale branch name if it exists without a worktree
+  try {
+    runGit(projectRoot, ['rev-parse', '--verify', `refs/heads/${branchName}`]);
+    // Branch exists; add suffix to avoid clobbering existing commits
+    const uniqueBranch = `swarm-it/${memberName}-${Date.now().toString(36)}`;
+    runGit(projectRoot, ['worktree', 'add', '-b', uniqueBranch, worktreePath, 'HEAD']);
+    return { workspacePath: worktreePath, branchName: uniqueBranch, baseCommit: info.headCommit };
+  } catch {
+    // Branch does not exist yet
+  }
+
+  runGit(projectRoot, ['worktree', 'add', '-b', branchName, worktreePath, 'HEAD']);
+  return {
+    workspacePath: worktreePath,
+    branchName,
+    baseCommit: info.headCommit,
+  };
+}
+
+export function getWorktreeStatusAndDiff(workspacePath, baseCommit = null) {
+  if (!workspacePath || !fs.existsSync(workspacePath)) {
+    return { exists: false, dirty: false, status: '', diffStat: '', diff: '' };
+  }
+  const info = inspectGitRepo(workspacePath);
+  if (!info.isGitRepo) {
+    return { exists: true, dirty: false, status: '(not a git repo)', diffStat: '', diff: '' };
+  }
+  const status = runGit(workspacePath, ['status', '--short']);
+  const compareRef = baseCommit || 'HEAD';
+  let diffStat = '';
+  let diff = '';
+  try {
+    diffStat = runGit(workspacePath, ['diff', '--stat', compareRef]);
+    diff = runGit(workspacePath, ['diff', compareRef]);
+  } catch {
+    diffStat = runGit(workspacePath, ['diff', '--stat']);
+    diff = runGit(workspacePath, ['diff']);
+  }
+  return {
+    exists: true,
+    dirty: status.length > 0,
+    headCommit: info.headCommit,
+    branch: info.currentBranch,
+    status,
+    diffStat,
+    diff: diff.slice(0, 120_000),
+  };
+}
+
+export function removeMemberWorktree(projectRoot, workspacePath, { force = false } = {}) {
+  if (!workspacePath || !fs.existsSync(workspacePath)) return { removed: false, reason: 'missing' };
+  const status = getWorktreeStatusAndDiff(workspacePath);
+  if (status.dirty && !force) {
+    return {
+      removed: false,
+      preservedDirty: true,
+      reason: 'Worktree has uncommitted changes; preserved on disk. Pass force=true to discard.',
+    };
+  }
+  const args = ['worktree', 'remove'];
+  if (force) args.push('--force');
+  args.push(workspacePath);
+  runGit(projectRoot, args);
+  return { removed: true };
+}
+
+export function mergeMemberWorktree(projectRoot, member) {
+  if (!member || member.workspaceMode !== 'worktree' || !member.branchName) {
+    throw new Error('Member does not have an isolated worktree branch to merge.');
+  }
+  const wtStatus = getWorktreeStatusAndDiff(member.workspacePath, member.baseCommit);
+  if (wtStatus.dirty) {
+    throw new Error(
+      `Worktree for @${member.name} has uncommitted changes. Ask @${member.name} to commit (or commit inside ${member.workspacePath}) before merging.`
+    );
+  }
+  const mainStatus = runGit(projectRoot, ['status', '--short']);
+  if (mainStatus) {
+    throw new Error('Main workspace has uncommitted changes. Commit or stash them before merging a worktree branch.');
+  }
+  const output = runGit(projectRoot, [
+    'merge',
+    '--no-ff',
+    member.branchName,
+    '-m',
+    `Merge swarm-it member @${member.name} (${member.branchName})`,
+  ]);
+  return { merged: true, branchName: member.branchName, output };
+}
