@@ -955,12 +955,13 @@ export class SwarmStore {
       throw new Error('Cannot link a project to itself.');
     }
 
-    const baseAlias = (alias || path.basename(canonical))
+    const rawAlias = (alias || path.basename(canonical))
       .trim()
       .toLowerCase()
-      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/[^\p{L}\p{N}_-]+/gu, '-')
       .replace(/^-+|-+$/g, '');
-    if (!baseAlias) throw new Error('Invalid project alias.');
+    const baseAlias =
+      rawAlias || `proj-${crypto.createHash('sha256').update(canonical).digest('hex').slice(0, 6)}`;
 
     const ts = nowIso();
     const { link, ev } = this._transaction(() => {

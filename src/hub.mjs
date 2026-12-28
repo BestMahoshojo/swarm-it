@@ -9,7 +9,8 @@ import {
 } from './constants.mjs';
 import { SwarmDispatcher } from './dispatcher.mjs';
 import { handleHubMcpRpc } from './mcp-handler.mjs';
-import { isPidAlive, listRunningProjects, registerProject, unregisterProject } from './registry.mjs';
+import { spawnDetachedProjectHub } from './launcher.mjs';
+import { findRunningProject, isPidAlive, listRunningProjects, registerProject, unregisterProject } from './registry.mjs';
 import { SwarmStore } from './store.mjs';
 import {
   getWorktreeStatusAndDiff,
@@ -335,6 +336,95 @@ export class SwarmHub {
     // List all parallel running Swarm projects from global registry
     if (method === 'GET' && pathname === '/api/projects') {
       sendJson(res, 200, { projects: listRunningProjects() });
+      return;
+    }
+
+    // Create / launch another project Swarm Hub in parallel (human only)
+    if (method === 'POST' && pathname === '/api/projects/spawn') {
+      this._requireHuman(identity);
+      const body = await readJsonBody(req);
+      const result = await spawnDetachedProjectHub({
+        projectPath: body.projectPath || body.path,
+        createDir: Boolean(body.createDir),
+        initGit: Boolean(body.initGit),
+        preset: body.preset || 'codex',
+        approvalMode: body.approvalMode || 'auto-safe',
+        port: body.port || null,
+        leader: body.leader || null,
+        isolateMemories: Boolean(body.isolateMemories),
+      });
+      const linkMode = body.linkMode === 'ro' || body.linkMode === 'rw' ? body.linkMode : null;
+      let linkError = null;
+      if (linkMode && result.project?.projectRoot) {
+        let selfCanonical = this.projectRoot;
+        try {
+          selfCanonical = fs.realpathSync(this.projectRoot);
+        } catch {
+          // Keep projectRoot
+        }
+        if (result.project.projectRoot !== selfCanonical) {
+          try {
+            this.store.linkProject({ projectPath: result.project.projectRoot, mode: linkMode });
+          } catch (err) {
+            linkError = err.message;
+          }
+        }
+      }
+      sendJson(res, result.alreadyRunning ? 200 : 201, {
+        ok: true,
+        ...result,
+        linkError,
+        projects: listRunningProjects(),
+        links: this.store.listLinkedProjects(),
+      });
+      return;
+    }
+
+    // Stop another registered running Swarm project cleanly (human only)
+    if (method === 'POST' && pathname === '/api/projects/stop') {
+      this._requireHuman(identity);
+      const body = await readJsonBody(req);
+      const running = listRunningProjects();
+      const target =
+        (body.projectRoot && findRunningProject(body.projectRoot)) ||
+        (body.url && running.find((p) => p.url === body.url));
+      if (!target) {
+        sendJson(res, 404, { error: 'Target running Swarm project not found.' });
+        return;
+      }
+      if (body.pid != null && Number(body.pid) !== target.pid) {
+        sendJson(res, 409, {
+          error: `Project registry changed (expected pid ${body.pid}, live pid ${target.pid}). Refresh and retry.`,
+        });
+        return;
+      }
+      if (target.url === this.url) {
+        sendJson(res, 200, { stopped: true, self: true });
+        setTimeout(() => this.stop(), 50);
+        return;
+      }
+      const shutRes = await fetch(`${target.url}/api/shutdown`, { method: 'POST' });
+      if (!shutRes.ok) {
+        const errData = await shutRes.json().catch(() => ({}));
+        sendJson(res, 502, { error: errData.error || `Remote Hub rejected shutdown (HTTP ${shutRes.status})` });
+        return;
+      }
+      const deadline = Date.now() + 5000;
+      let stillLive = true;
+      while (Date.now() < deadline) {
+        const cur = findRunningProject(target.projectRoot);
+        if (!cur || cur.pid !== target.pid) {
+          stillLive = false;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      sendJson(res, stillLive ? 504 : 200, {
+        stopped: !stillLive,
+        timedOut: stillLive,
+        error: stillLive ? `Timed out waiting for ${target.name} to shut down.` : undefined,
+        projects: listRunningProjects(),
+      });
       return;
     }
 

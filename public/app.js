@@ -1,6 +1,7 @@
 const state = {
   swarm: null,
   currentUrl: '',
+  connectionStatus: 'connecting',
   members: [],
   posts: [],
   turns: [],
@@ -18,9 +19,129 @@ const state = {
   sharedEditBaseRev: null,
   approvalDrafts: {},
   lastEventId: 0,
+  lang: 'en',
+  themePref: 'system',
 };
 
 const $ = (id) => document.getElementById(id);
+
+// ---- i18n & Theme Preferences ----
+
+function detectInitialLang() {
+  try {
+    const saved = localStorage.getItem('swarm-it.lang');
+    if (saved === 'zh' || saved === 'en') return saved;
+  } catch {
+    // Ignore storage errors
+  }
+  return /^zh\b/i.test(navigator.language || '') ? 'zh' : 'en';
+}
+
+function detectInitialTheme() {
+  try {
+    const saved = localStorage.getItem('swarm-it.theme');
+    if (saved === 'system' || saved === 'light' || saved === 'dark') return saved;
+  } catch {
+    // Ignore storage errors
+  }
+  return 'system';
+}
+
+function t(key, vars = null) {
+  const dict = (window.SWARM_I18N && window.SWARM_I18N[state.lang]) || window.SWARM_I18N?.en || {};
+  let str = dict[key] ?? window.SWARM_I18N?.en?.[key] ?? key;
+  if (vars) {
+    for (const [k, v] of Object.entries(vars)) {
+      str = str.replaceAll(`{${k}}`, String(v ?? ''));
+    }
+  }
+  return str;
+}
+
+const lightMedia = window.matchMedia ? window.matchMedia('(prefers-color-scheme: light)') : null;
+
+function resolveTheme(pref) {
+  if (pref === 'light' || pref === 'dark') return pref;
+  return lightMedia && lightMedia.matches ? 'light' : 'dark';
+}
+
+function renderThemeButton() {
+  const btn = $('btn-theme');
+  if (!btn) return;
+  const key =
+    state.themePref === 'light'
+      ? 'themeLight'
+      : state.themePref === 'dark'
+        ? 'themeDark'
+        : 'themeSystem';
+  btn.textContent = t(key);
+  btn.title = t('themeTitle');
+}
+
+function applyTheme(pref, { persist = true } = {}) {
+  state.themePref = pref === 'light' || pref === 'dark' ? pref : 'system';
+  document.documentElement.setAttribute('data-theme', resolveTheme(state.themePref));
+  if (persist) {
+    try {
+      localStorage.setItem('swarm-it.theme', state.themePref);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+  renderThemeButton();
+}
+
+if (lightMedia) {
+  const onMediaChange = () => {
+    if (state.themePref === 'system') {
+      document.documentElement.setAttribute('data-theme', resolveTheme('system'));
+    }
+  };
+  if (lightMedia.addEventListener) lightMedia.addEventListener('change', onMediaChange);
+  else if (lightMedia.addListener) lightMedia.addListener(onMediaChange);
+}
+
+function applyStaticI18n() {
+  document.documentElement.lang = state.lang === 'zh' ? 'zh-CN' : 'en';
+  document.title = t('pageTitle');
+  for (const el of document.querySelectorAll('[data-i18n]')) {
+    el.textContent = t(el.dataset.i18n);
+  }
+  for (const el of document.querySelectorAll('[data-i18n-placeholder]')) {
+    el.placeholder = t(el.dataset.i18nPlaceholder);
+  }
+  for (const el of document.querySelectorAll('[data-i18n-title]')) {
+    el.title = t(el.dataset.i18nTitle);
+  }
+  renderThemeButton();
+  renderConnectionPill();
+}
+
+function setLang(nextLang, { persist = true } = {}) {
+  state.lang = nextLang === 'zh' ? 'zh' : 'en';
+  if (persist) {
+    try {
+      localStorage.setItem('swarm-it.lang', state.lang);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+  applyStaticI18n();
+  if (state.swarm) {
+    renderRoster();
+    renderApprovals();
+    renderBoard();
+    renderTasks();
+    renderSharedMemory();
+    renderLinks();
+    renderTurns();
+    if (!$('project-modal-backdrop').classList.contains('hidden')) {
+      renderProjectsModal();
+    }
+  }
+}
+
+// ---- Helpers ----
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -109,9 +230,26 @@ async function api(method, path, body) {
 function engineLabel(engine) {
   if (engine === 'agy') return 'Gemini';
   if (engine === 'codex') return 'Codex';
-  if (engine === 'human') return 'Human';
+  if (engine === 'human') return t('engineHuman');
   return engine;
 }
+
+function renderConnectionPill() {
+  const pill = $('connection-pill');
+  if (!pill) return;
+  if (state.connectionStatus === 'live') {
+    pill.textContent = t('live');
+    pill.className = 'pill pill-ok';
+  } else if (state.connectionStatus === 'reconnecting') {
+    pill.textContent = t('reconnecting');
+    pill.className = 'pill pill-warn';
+  } else {
+    pill.textContent = t('connecting');
+    pill.className = 'pill pill-muted';
+  }
+}
+
+// ---- Topbar & Main Panels ----
 
 function renderTopbar() {
   if (!state.swarm) return;
@@ -127,7 +265,7 @@ function renderTopbar() {
   for (const p of projects) {
     const opt = document.createElement('option');
     opt.value = p.url;
-    opt.textContent = p === curEntry ? `${p.name} (current)` : `${p.name} · ${p.url}`;
+    opt.textContent = p === curEntry ? `${p.name} ${t('currentTag')}` : `${p.name} · ${p.url}`;
     switcher.appendChild(opt);
   }
   if (curEntry) switcher.value = curEntry.url;
@@ -139,15 +277,15 @@ function renderTopbar() {
   const used = state.swarm.autoDispatchesUsed;
   const max = state.swarm.maxAutoDispatches;
   const budgetEl = $('budget-pill');
-  budgetEl.textContent = `Auto-turns: ${used}/${max}`;
+  budgetEl.textContent = t('autoTurns', { used, max });
   budgetEl.className = `pill ${used >= max ? 'pill-warn' : 'pill-muted'}`;
 
   $('approval-mode-select').value = state.swarm.approvalMode || 'auto-safe';
-  $('btn-pause').textContent = state.swarm.paused ? 'Resume' : 'Pause';
+  $('btn-pause').textContent = state.swarm.paused ? t('resume') : t('pause');
 
   const leaderSel = $('leader-select');
   const alive = state.members.filter((m) => m.status !== 'killed');
-  leaderSel.innerHTML = '<option value="">Peer Mode (No Leader)</option>';
+  leaderSel.innerHTML = `<option value="">${escapeHtml(t('peerModeOption'))}</option>`;
   for (const m of alive) {
     const opt = document.createElement('option');
     opt.value = m.name;
@@ -161,20 +299,19 @@ function renderTopbar() {
     banner.classList.remove('hidden');
     $('pause-banner-text').textContent =
       state.swarm.pauseReason === 'budget'
-        ? `Auto-dispatch budget reached (${used}/${max}). Queued wakeups are preserved until you post or resume.`
-        : 'Swarm is paused. Queued wakeups will run once resumed.';
+        ? t('pauseBudgetMsg', { used, max })
+        : t('pauseManualMsg');
   } else {
     banner.classList.add('hidden');
   }
 
   $('git-badge').textContent = state.git.isGitRepo
     ? `git: ${state.git.currentBranch || 'HEAD'}`
-    : 'no git repo';
+    : t('noGitRepo');
 }
 
 function renderApprovals() {
   const box = $('approval-inbox');
-  // Preserve any in-progress typed replies before re-rendering
   for (const inp of box.querySelectorAll('[data-approval-q]')) {
     state.approvalDrafts[inp.dataset.approvalQ] = inp.value;
   }
@@ -207,7 +344,7 @@ function renderApprovals() {
             return `
               <div style="margin-top:4px">
                 <div class="tiny muted">${escapeHtml(q.question || qid)}${escapeHtml(optsHint)}</div>
-                <input data-approval-q="${escapeHtml(key)}" data-aid="${a.id}" data-qid="${escapeHtml(qid)}" value="${escapeHtml(draft)}" placeholder="Type reply..." style="width:100%;margin-top:2px" />
+                <input data-approval-q="${escapeHtml(key)}" data-aid="${a.id}" data-qid="${escapeHtml(qid)}" value="${escapeHtml(draft)}" placeholder="${escapeHtml(t('replyPlaceholder'))}" style="width:100%;margin-top:2px" />
               </div>
             `;
           })
@@ -233,10 +370,10 @@ function renderApprovals() {
       <div class="approval-actions">
         ${
           isInput
-            ? `<button class="btn btn-primary btn-xs" data-resolve="${a.id}" data-decision="accept">Send Reply</button>`
-            : `<button class="btn btn-primary btn-xs" data-resolve="${a.id}" data-decision="accept">Approve</button>
-               <button class="btn btn-secondary btn-xs" data-resolve="${a.id}" data-decision="acceptForSession">Session</button>
-               <button class="btn btn-danger btn-xs" data-resolve="${a.id}" data-decision="decline">Decline</button>`
+            ? `<button class="btn btn-primary btn-xs" data-resolve="${a.id}" data-decision="accept">${escapeHtml(t('sendReply'))}</button>`
+            : `<button class="btn btn-primary btn-xs" data-resolve="${a.id}" data-decision="accept">${escapeHtml(t('approve'))}</button>
+               <button class="btn btn-secondary btn-xs" data-resolve="${a.id}" data-decision="acceptForSession">${escapeHtml(t('approveSession'))}</button>
+               <button class="btn btn-danger btn-xs" data-resolve="${a.id}" data-decision="decline">${escapeHtml(t('decline'))}</button>`
         }
       </div>
     `;
@@ -263,7 +400,7 @@ function renderRoster() {
         <div class="member-name-wrap">
           <span class="status-dot ${m.status}"></span>
           <span>@${escapeHtml(m.name)}</span>
-          ${isLeader ? '<span class="pill pill-xs pill-leader">👑 Leader</span>' : ''}
+          ${isLeader ? `<span class="pill pill-xs pill-leader">${escapeHtml(t('leaderBadge'))}</span>` : ''}
         </div>
         <span class="pill pill-xs pill-${escapeHtml(m.engine)}">${escapeHtml(engineLabel(m.engine))}</span>
       </div>
@@ -274,20 +411,20 @@ function renderRoster() {
         <span>·</span>
         <span>${m.totalTurns}t (${fmtTokens(m.totalInputTokens)}/${fmtTokens(m.totalOutputTokens)})</span>
       </div>
-      <div class="muted tiny">${escapeHtml(m.role)}${m.forkedFrom ? ` · forked from @${escapeHtml(m.forkedFrom)}` : ''}</div>
+      <div class="muted tiny">${escapeHtml(m.role)}${m.forkedFrom ? ` · ${escapeHtml(t('forkedFrom', { src: m.forkedFrom }))}` : ''}</div>
       ${m.status === 'active' && liveActivity ? `<div class="member-activity">⚡ ${escapeHtml(liveActivity)}</div>` : ''}
-      ${m.pendingWake && m.status !== 'active' ? `<div class="muted tiny">Queued: ${escapeHtml(m.wakeReason || 'pending')}</div>` : ''}
+      ${m.pendingWake && m.status !== 'active' ? `<div class="muted tiny">${escapeHtml(t('queuedPrefix', { reason: m.wakeReason || 'pending' }))}</div>` : ''}
       ${m.lastError ? `<div class="member-error">${escapeHtml(m.lastError)}</div>` : ''}
       <div class="member-actions">
-        ${m.status === 'active' ? `<button class="btn btn-primary btn-xs" data-act="steer" data-name="${escapeHtml(m.name)}">Steer</button>` : ''}
-        ${m.status === 'active' ? `<button class="btn btn-danger btn-xs" data-act="abort" data-name="${escapeHtml(m.name)}">Abort</button>` : ''}
-        ${m.workspaceMode === 'worktree' ? `<button class="btn btn-secondary btn-xs" data-act="diff" data-name="${escapeHtml(m.name)}">Diff</button>` : ''}
-        ${m.status !== 'killed' ? `<button class="btn btn-ghost btn-xs" data-act="fork" data-name="${escapeHtml(m.name)}">Fork</button>` : ''}
-        ${m.status !== 'killed' ? `<button class="btn btn-ghost btn-xs" data-act="model" data-name="${escapeHtml(m.name)}">Model</button>` : ''}
-        ${m.status === 'waiting' ? `<button class="btn btn-ghost btn-xs" data-act="wake" data-name="${escapeHtml(m.name)}">Wake</button>` : ''}
-        ${m.status === 'waiting' ? `<button class="btn btn-ghost btn-xs" data-act="pause" data-name="${escapeHtml(m.name)}">Pause</button>` : ''}
-        ${m.status === 'paused' ? `<button class="btn btn-secondary btn-xs" data-act="resume" data-name="${escapeHtml(m.name)}">Resume</button>` : ''}
-        ${m.status !== 'killed' ? `<button class="btn btn-ghost btn-xs" data-act="kill" data-name="${escapeHtml(m.name)}">Kill</button>` : ''}
+        ${m.status === 'active' ? `<button class="btn btn-primary btn-xs" data-act="steer" data-name="${escapeHtml(m.name)}">${escapeHtml(t('actSteer'))}</button>` : ''}
+        ${m.status === 'active' ? `<button class="btn btn-danger btn-xs" data-act="abort" data-name="${escapeHtml(m.name)}">${escapeHtml(t('actAbort'))}</button>` : ''}
+        ${m.workspaceMode === 'worktree' ? `<button class="btn btn-secondary btn-xs" data-act="diff" data-name="${escapeHtml(m.name)}">${escapeHtml(t('actDiff'))}</button>` : ''}
+        ${m.status !== 'killed' ? `<button class="btn btn-ghost btn-xs" data-act="fork" data-name="${escapeHtml(m.name)}">${escapeHtml(t('actFork'))}</button>` : ''}
+        ${m.status !== 'killed' ? `<button class="btn btn-ghost btn-xs" data-act="model" data-name="${escapeHtml(m.name)}">${escapeHtml(t('actModel'))}</button>` : ''}
+        ${m.status === 'waiting' ? `<button class="btn btn-ghost btn-xs" data-act="wake" data-name="${escapeHtml(m.name)}">${escapeHtml(t('actWake'))}</button>` : ''}
+        ${m.status === 'waiting' ? `<button class="btn btn-ghost btn-xs" data-act="pause" data-name="${escapeHtml(m.name)}">${escapeHtml(t('actPause'))}</button>` : ''}
+        ${m.status === 'paused' ? `<button class="btn btn-secondary btn-xs" data-act="resume" data-name="${escapeHtml(m.name)}">${escapeHtml(t('actResume'))}</button>` : ''}
+        ${m.status !== 'killed' ? `<button class="btn btn-ghost btn-xs" data-act="kill" data-name="${escapeHtml(m.name)}">${escapeHtml(t('actKill'))}</button>` : ''}
       </div>
     `;
     list.appendChild(card);
@@ -346,19 +483,19 @@ function renderLiveActivityBar() {
 }
 
 function renderBoard({ scrollToBottom = false } = {}) {
-  $('post-count').textContent = `${state.posts.length} posts`;
+  $('post-count').textContent = t('postsCount', { n: state.posts.length });
   const feed = $('board-feed');
   const nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 90;
 
   if (state.posts.length === 0) {
     const leaderHint = state.swarm?.leaderMemberId
-      ? `Messages without @mentions automatically route to Leader <code>@${escapeHtml(state.swarm.leaderMemberId)}</code>.`
-      : 'Peer Mode active: mention <code>@all</code> or specific teammates, or add tasks on the Task Board.';
+      ? t('emptyLeaderHint', { leader: escapeHtml(state.swarm.leaderMemberId) })
+      : t('emptyPeerHint');
     feed.innerHTML = `
       <div class="empty-board">
-        <h3>Ready to Swarm (v2)</h3>
+        <h3>${escapeHtml(t('emptyTitle'))}</h3>
         <p>${leaderHint}</p>
-        <p class="small">Warm persistent sessions (AGY ACP × Codex App Server) with native MCP, live approvals, mid-turn steering, and native fork.</p>
+        <p class="small">${escapeHtml(t('emptySub'))}</p>
       </div>
     `;
     return;
@@ -400,31 +537,33 @@ function renderTasks() {
   const list = $('tasks-list');
   list.innerHTML = '';
   if (!state.tasks.length) {
-    list.innerHTML = '<p class="muted small">No shared tasks yet. Create one above or let the Swarm populate it via MCP.</p>';
+    list.innerHTML = `<p class="muted small">${escapeHtml(t('noTasks'))}</p>`;
     return;
   }
-  for (const t of state.tasks) {
+  for (const tsk of state.tasks) {
     const pillClass =
-      t.status === 'done'
+      tsk.status === 'done'
         ? 'pill-ok'
-        : t.status === 'in_progress'
+        : tsk.status === 'in_progress'
           ? 'pill-agy'
-          : t.status === 'blocked'
+          : tsk.status === 'blocked'
             ? 'pill-danger'
             : 'pill-muted';
     const card = document.createElement('div');
     card.className = 'task-card';
     card.innerHTML = `
       <div class="task-head">
-        <strong>#${t.id} ${escapeHtml(t.title)}</strong>
-        <span class="pill pill-xs ${pillClass}">${escapeHtml(t.status)}</span>
+        <strong>#${tsk.id} ${escapeHtml(tsk.title)}</strong>
+        <span class="pill pill-xs ${pillClass}">${escapeHtml(tsk.status)}</span>
       </div>
-      <div class="muted tiny">Owner: ${t.owner ? `@${escapeHtml(t.owner)}` : 'unassigned'} · by @${escapeHtml(t.createdBy)}</div>
-      ${t.description ? `<div class="small">${escapeHtml(t.description)}</div>` : ''}
-      ${t.result ? `<div class="muted tiny">Result: ${escapeHtml(t.result)}</div>` : ''}
+      <div class="muted tiny">${escapeHtml(
+        t('taskOwner', { owner: tsk.owner ? `@${tsk.owner}` : t('unassigned'), by: tsk.createdBy })
+      )}</div>
+      ${tsk.description ? `<div class="small">${escapeHtml(tsk.description)}</div>` : ''}
+      ${tsk.result ? `<div class="muted tiny">${escapeHtml(t('taskResult', { result: tsk.result }))}</div>` : ''}
       <div class="member-actions">
-        ${t.status !== 'done' ? `<button class="btn btn-secondary btn-xs" data-task-done="${t.id}">Mark Done</button>` : ''}
-        ${t.status === 'done' ? `<button class="btn btn-ghost btn-xs" data-task-reopen="${t.id}">Reopen</button>` : ''}
+        ${tsk.status !== 'done' ? `<button class="btn btn-secondary btn-xs" data-task-done="${tsk.id}">${escapeHtml(t('markDone'))}</button>` : ''}
+        ${tsk.status === 'done' ? `<button class="btn btn-ghost btn-xs" data-task-reopen="${tsk.id}">${escapeHtml(t('reopen'))}</button>` : ''}
       </div>
     `;
     list.appendChild(card);
@@ -432,7 +571,10 @@ function renderTasks() {
 }
 
 function renderSharedMemory() {
-  $('shared-rev').textContent = `rev ${state.sharedMemory.rev} · updated by ${state.sharedMemory.updatedBy || 'system'}`;
+  $('shared-rev').textContent = t('sharedRevMeta', {
+    rev: state.sharedMemory.rev,
+    by: state.sharedMemory.updatedBy || 'system',
+  });
   $('shared-view').innerHTML = renderMarkdown(state.sharedMemory.content);
   if (!state.editingShared) {
     $('shared-editor').value = state.sharedMemory.content;
@@ -441,7 +583,7 @@ function renderSharedMemory() {
 
 function renderLinks() {
   const datalist = $('running-project-paths');
-  const others = state.runningProjects.filter((p) => p.projectRoot !== state.swarm?.projectRoot);
+  const others = state.runningProjects.filter((p) => p.url !== (state.currentUrl || window.location.origin));
   datalist.innerHTML = others
     .map((p) => `<option value="${escapeHtml(p.projectRoot)}">${escapeHtml(p.name)} (${escapeHtml(p.url)})</option>`)
     .join('');
@@ -449,8 +591,7 @@ function renderLinks() {
   const list = $('links-list');
   list.innerHTML = '';
   if (!state.linkedProjects.length) {
-    list.innerHTML =
-      '<p class="muted small">No linked external projects. Add a directory above (or run <code>swarmit link &lt;dir&gt; --ro|--rw</code>) to grant cross-project access.</p>';
+    list.innerHTML = `<p class="muted small">${t('noLinks')}</p>`;
     return;
   }
   for (const l of state.linkedProjects) {
@@ -464,11 +605,54 @@ function renderLinks() {
       </div>
       <div class="muted tiny" style="font-family:var(--mono);word-break:break-all">${escapeHtml(l.path)}</div>
       <div class="member-actions">
-        ${live ? `<a class="btn btn-secondary btn-xs" href="${escapeHtml(live.url)}" target="_blank" style="text-decoration:none">Open Swarm ↗</a>` : ''}
-        <button class="btn btn-ghost btn-xs" data-unlink="${escapeHtml(l.alias)}">Revoke</button>
+        ${live ? `<a class="btn btn-secondary btn-xs" href="${escapeHtml(live.url)}" target="_blank" style="text-decoration:none">${escapeHtml(t('openSwarm'))}</a>` : ''}
+        <button class="btn btn-ghost btn-xs" data-unlink="${escapeHtml(l.alias)}">${escapeHtml(t('revoke'))}</button>
       </div>
     `;
     list.appendChild(card);
+  }
+}
+
+function renderProjectsModal() {
+  const list = $('modal-projects-list');
+  const currentOrigin = state.currentUrl || window.location.origin;
+  const projects = state.runningProjects.length
+    ? state.runningProjects
+    : state.swarm
+      ? [{ name: state.swarm.swarmName, projectRoot: state.swarm.projectRoot, url: currentOrigin }]
+      : [];
+
+  list.innerHTML = '';
+  for (const p of projects) {
+    const isCur = p.url === currentOrigin || p.projectRoot === state.swarm?.projectRoot;
+    const row = document.createElement('div');
+    row.className = 'project-row';
+    row.innerHTML = `
+      <div class="project-row-info">
+        <div>
+          <strong>${escapeHtml(p.name)}</strong>
+          ${isCur ? `<span class="pill pill-xs pill-ok">${escapeHtml(t('currentTag'))}</span>` : ''}
+          <span class="muted tiny" style="margin-left:4px">${escapeHtml(p.url)}</span>
+        </div>
+        <div class="muted tiny" style="font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(p.projectRoot)}</div>
+      </div>
+      <div class="project-row-actions">
+        ${
+          isCur
+            ? ''
+            : `<button class="btn btn-primary btn-xs" data-proj-switch="${escapeHtml(p.url)}">${escapeHtml(t('btnSwitch'))}</button>
+               <a class="btn btn-secondary btn-xs" href="${escapeHtml(p.url)}" target="_blank" style="text-decoration:none">${escapeHtml(t('btnNewTab'))}</a>
+               <button class="btn btn-danger btn-xs" data-proj-stop-url="${escapeHtml(p.url)}" data-proj-stop-root="${escapeHtml(p.projectRoot || '')}" data-proj-stop-pid="${escapeHtml(p.pid ?? '')}" data-proj-stop-name="${escapeHtml(p.name)}">${escapeHtml(t('btnStop'))}</button>`
+        }
+      </div>
+    `;
+    list.appendChild(row);
+  }
+  if (projects.length <= 1) {
+    const hint = document.createElement('div');
+    hint.className = 'muted tiny';
+    hint.textContent = t('noOtherProjects');
+    list.appendChild(hint);
   }
 }
 
@@ -476,12 +660,16 @@ async function loadDiff(memberName) {
   if (!memberName) return;
   try {
     const data = await api('GET', `/api/members/${encodeURIComponent(memberName)}/diff`);
-    $('diff-meta').textContent = `Workspace: ${data.workspaceMode} | Branch: ${data.branch || '(main)'} | Dirty: ${data.dirty ? 'yes' : 'no'}`;
+    $('diff-meta').textContent = t('diffMeta', {
+      mode: data.workspaceMode,
+      branch: data.branch || '(main)',
+      dirty: data.dirty ? t('yes') : t('no'),
+    });
     const parts = [];
     if (data.status) parts.push(`--- git status ---\n${data.status}`);
     if (data.diffStat) parts.push(`--- diff stat ---\n${data.diffStat}`);
     if (data.diff) parts.push(`--- diff ---\n${data.diff}`);
-    $('diff-output').textContent = parts.length ? parts.join('\n\n') : '(Clean — no changes relative to base commit)';
+    $('diff-output').textContent = parts.length ? parts.join('\n\n') : t('diffClean');
     $('btn-diff-merge').disabled = data.workspaceMode !== 'worktree';
   } catch (err) {
     $('diff-output').textContent = err.message;
@@ -492,21 +680,21 @@ function renderTurns() {
   const list = $('turns-list');
   list.innerHTML = '';
   if (!state.turns.length) {
-    list.innerHTML = '<p class="muted small">No turns recorded yet.</p>';
+    list.innerHTML = `<p class="muted small">${escapeHtml(t('noTurns'))}</p>`;
     return;
   }
-  for (const t of state.turns) {
+  for (const tr of state.turns) {
     const el = document.createElement('div');
     el.className = 'turn-card';
     const pillClass =
-      t.status === 'completed' ? 'pill-ok' : t.status === 'running' ? 'pill-agy' : 'pill-danger';
+      tr.status === 'completed' ? 'pill-ok' : tr.status === 'running' ? 'pill-agy' : 'pill-danger';
     el.innerHTML = `
       <div class="turn-head">
-        <strong>#${t.id} @${escapeHtml(t.memberName)}</strong>
-        <span class="pill pill-xs ${pillClass}">${escapeHtml(t.status)}</span>
+        <strong>#${tr.id} @${escapeHtml(tr.memberName)}</strong>
+        <span class="pill pill-xs ${pillClass}">${escapeHtml(tr.status)}</span>
       </div>
-      <div class="muted tiny">${fmtTime(t.startedAt)} · tokens ${fmtTokens(t.inputTokens)}/${fmtTokens(t.outputTokens)} · explicit posts: ${t.explicitPosts}</div>
-      ${t.error ? `<div class="member-error">${escapeHtml(t.error)}</div>` : ''}
+      <div class="muted tiny">${fmtTime(tr.startedAt)} · tokens ${fmtTokens(tr.inputTokens)}/${fmtTokens(tr.outputTokens)} · explicit posts: ${tr.explicitPosts}</div>
+      ${tr.error ? `<div class="member-error">${escapeHtml(tr.error)}</div>` : ''}
     `;
     list.appendChild(el);
   }
@@ -537,6 +725,9 @@ async function refreshProjectsAndLinks() {
     state.linkedProjects = lData.links || [];
     renderTopbar();
     renderLinks();
+    if (!$('project-modal-backdrop').classList.contains('hidden')) {
+      renderProjectsModal();
+    }
   } catch {
     // Ignore transient refresh errors
   }
@@ -596,7 +787,7 @@ function upsertMember(member) {
 }
 
 function upsertTask(task) {
-  const idx = state.tasks.findIndex((t) => t.id === task.id);
+  const idx = state.tasks.findIndex((x) => x.id === task.id);
   if (idx === -1) state.tasks.push(task);
   else state.tasks[idx] = task;
   renderTasks();
@@ -616,7 +807,6 @@ function upsertApproval(approval) {
 
 function connectSse() {
   const es = new EventSource(`/api/events?since=${state.lastEventId || 0}`);
-  const pill = $('connection-pill');
 
   const trackId = (e) => {
     const id = Number(e.lastEventId || 0);
@@ -624,12 +814,12 @@ function connectSse() {
   };
 
   es.onopen = () => {
-    pill.textContent = 'Live';
-    pill.className = 'pill pill-ok';
+    state.connectionStatus = 'live';
+    renderConnectionPill();
   };
   es.onerror = () => {
-    pill.textContent = 'Reconnecting...';
-    pill.className = 'pill pill-warn';
+    state.connectionStatus = 'reconnecting';
+    renderConnectionPill();
   };
 
   es.addEventListener('resync', () => bootstrap().catch(() => {}));
@@ -640,7 +830,7 @@ function connectSse() {
   });
   es.addEventListener('swarm.idle_with_open_tasks', (e) => {
     const d = JSON.parse(e.data);
-    showToast(`Swarm idle with ${d.openTaskCount} open task(s) on the Task Board.`);
+    showToast(t('toastIdleTasks', { n: d.openTaskCount }));
   });
   es.addEventListener('member.added', (e) => {
     trackId(e);
@@ -703,7 +893,128 @@ function updateModelSuggestions() {
   }
 }
 
-// Topbar controls
+// ---- Theme & Language Switcher Events ----
+
+$('btn-theme').addEventListener('click', () => {
+  const order = ['system', 'light', 'dark'];
+  const next = order[(order.indexOf(state.themePref) + 1) % order.length];
+  applyTheme(next);
+});
+
+$('btn-lang').addEventListener('click', () => {
+  setLang(state.lang === 'zh' ? 'en' : 'zh');
+});
+
+// ---- Projects Manager Modal ----
+
+async function openProjectsModal() {
+  $('project-modal-error').classList.add('hidden');
+  $('project-modal-backdrop').classList.remove('hidden');
+  renderProjectsModal();
+  await refreshProjectsAndLinks();
+  $('p-path').focus();
+}
+
+function closeProjectsModal() {
+  $('project-modal-backdrop').classList.add('hidden');
+}
+
+async function handleLaunchProject({ openInNewTab = false } = {}) {
+  const errEl = $('project-modal-error');
+  errEl.classList.add('hidden');
+  const projectPath = $('p-path').value.trim();
+  if (!projectPath) {
+    $('p-path').focus();
+    return;
+  }
+  const btnPrimary = $('btn-project-launch');
+  const btnTab = $('btn-project-launch-tab');
+  btnPrimary.disabled = true;
+  btnTab.disabled = true;
+  const prevPrimary = btnPrimary.textContent;
+  btnPrimary.textContent = t('launching');
+  // Open placeholder tab synchronously inside click handler to avoid popup blockers
+  const preOpenedTab = openInNewTab ? window.open('about:blank', '_blank') : null;
+  try {
+    const res = await api('POST', '/api/projects/spawn', {
+      projectPath,
+      createDir: $('p-create-dir').checked,
+      initGit: $('p-init-git').checked,
+      preset: $('p-preset').value,
+      approvalMode: $('p-approval-mode').value,
+      linkMode: $('p-link-mode').value,
+    });
+    state.runningProjects = res.projects || state.runningProjects;
+    if (res.links) state.linkedProjects = res.links;
+    renderTopbar();
+    renderLinks();
+    renderProjectsModal();
+    $('create-project-form').reset();
+    $('p-create-dir').checked = true;
+    const baseMsg = res.alreadyRunning
+      ? t('toastProjectAlready', { name: res.project.name, url: res.project.url })
+      : t('toastProjectLaunched', { name: res.project.name, url: res.project.url });
+    showToast(res.linkError ? `${baseMsg} (${res.linkError})` : baseMsg);
+    if (res.project?.url) {
+      if (openInNewTab) {
+        if (preOpenedTab && !preOpenedTab.closed) preOpenedTab.location.href = res.project.url;
+        else window.open(res.project.url, '_blank');
+      } else {
+        window.location.href = res.project.url;
+      }
+    } else if (preOpenedTab && !preOpenedTab.closed) {
+      preOpenedTab.close();
+    }
+  } catch (err) {
+    if (preOpenedTab && !preOpenedTab.closed) preOpenedTab.close();
+    errEl.textContent = err.message;
+    errEl.classList.remove('hidden');
+  } finally {
+    btnPrimary.disabled = false;
+    btnTab.disabled = false;
+    btnPrimary.textContent = prevPrimary;
+  }
+}
+
+$('btn-projects').addEventListener('click', openProjectsModal);
+$('btn-project-modal-close').addEventListener('click', closeProjectsModal);
+$('btn-project-modal-cancel').addEventListener('click', closeProjectsModal);
+$('create-project-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  handleLaunchProject({ openInNewTab: false });
+});
+$('btn-project-launch-tab').addEventListener('click', () => {
+  handleLaunchProject({ openInNewTab: true });
+});
+
+$('modal-projects-list').addEventListener('click', async (e) => {
+  const swBtn = e.target.closest('[data-proj-switch]');
+  if (swBtn) {
+    window.location.href = swBtn.dataset.projSwitch;
+    return;
+  }
+  const stopBtn = e.target.closest('[data-proj-stop-url]');
+  if (stopBtn) {
+    const url = stopBtn.dataset.projStopUrl;
+    const projectRoot = stopBtn.dataset.projStopRoot || undefined;
+    const pid = stopBtn.dataset.projStopPid ? Number(stopBtn.dataset.projStopPid) : undefined;
+    const name = stopBtn.dataset.projStopName;
+    if (!confirm(t('confirmStopProject', { name }))) return;
+    try {
+      const res = await api('POST', '/api/projects/stop', { url, projectRoot, pid });
+      state.runningProjects = res.projects || [];
+      renderTopbar();
+      renderLinks();
+      renderProjectsModal();
+      showToast(t('toastProjectStopped', { name }));
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+});
+
+// ---- Topbar Controls ----
+
 $('project-switcher').addEventListener('change', (e) => {
   const url = e.target.value;
   if (url && url !== window.location.origin && url !== state.currentUrl) {
@@ -715,7 +1026,7 @@ $('leader-select').addEventListener('change', async (e) => {
   try {
     const val = e.target.value || null;
     await api('PATCH', '/api/swarm', { leaderMemberId: val });
-    showToast(val ? `Leader switched to @${val}` : 'Switched to Leaderless Peer mode');
+    showToast(val ? t('toastLeaderSet', { name: val }) : t('toastPeerMode'));
   } catch (err) {
     showToast(err.message);
     renderTopbar();
@@ -725,7 +1036,7 @@ $('leader-select').addEventListener('change', async (e) => {
 $('approval-mode-select').addEventListener('change', async (e) => {
   try {
     await api('PATCH', '/api/swarm', { approvalMode: e.target.value });
-    showToast(`Approval mode: ${e.target.value}`);
+    showToast(t('toastApprovalMode', { mode: e.target.value }));
   } catch (err) {
     showToast(err.message);
   }
@@ -747,13 +1058,14 @@ $('approval-inbox').addEventListener('click', async (e) => {
       text: qInputs[0]?.value,
     });
     for (const inp of qInputs) delete state.approvalDrafts[inp.dataset.approvalQ];
-    showToast(`Approval #${id} -> ${decision}`);
+    showToast(t('toastApprovalResolved', { id, decision }));
   } catch (err) {
     showToast(err.message);
   }
 });
 
-// Composer & Steer
+// ---- Composer & Steer ----
+
 $('composer').addEventListener('submit', async (e) => {
   e.preventDefault();
   const input = $('composer-input');
@@ -795,7 +1107,7 @@ $('btn-steer-send').addEventListener('click', async () => {
     await api('POST', `/api/members/${encodeURIComponent(state.steerTarget)}/steer`, { text });
     $('steer-input').value = '';
     $('steer-bar').classList.add('hidden');
-    showToast(`Steered @${state.steerTarget}`);
+    showToast(t('toastSteered', { name: state.steerTarget }));
   } catch (err) {
     showToast(err.message);
   }
@@ -823,7 +1135,7 @@ $('preset-bar').addEventListener('click', async (e) => {
   try {
     await api('POST', '/api/preset', { preset: btn.dataset.preset });
     await bootstrap();
-    showToast(`Applied preset: ${btn.dataset.preset}`);
+    showToast(t('toastPresetApplied', { preset: btn.dataset.preset }));
   } catch (err) {
     showToast(err.message);
   }
@@ -842,14 +1154,14 @@ $('roster-list').addEventListener('click', async (e) => {
     }
     if (act === 'steer') {
       state.steerTarget = name;
-      $('steer-target-label').textContent = `Steer @${name}`;
+      $('steer-target-label').textContent = `${t('actSteer')} @${name}`;
       $('steer-bar').classList.remove('hidden');
       $('steer-input').focus();
       return;
     }
     if (act === 'fork') {
       $('f-source').value = name;
-      $('fork-modal-title').textContent = `Fork @${name} (Native Session Fork)`;
+      $('fork-modal-title').textContent = t('modalForkTitleFor', { name });
       $('f-name').value = `${name}-fork`;
       $('fork-error').classList.add('hidden');
       updateModelSuggestions();
@@ -861,7 +1173,7 @@ $('roster-list').addEventListener('click', async (e) => {
       const m = state.members.find((x) => x.name === name);
       if (!m) return;
       $('s-name').value = name;
-      $('model-modal-title').textContent = `Switch Model for @${name} (Keep Session)`;
+      $('model-modal-title').textContent = t('modalModelTitleFor', { name });
       $('s-model').value = m.model;
       $('s-effort').value = m.effort || 'high';
       const models = state.suggestedModels[m.engine] || [];
@@ -869,7 +1181,7 @@ $('roster-list').addEventListener('click', async (e) => {
       $('model-modal-backdrop').classList.remove('hidden');
       return;
     }
-    if (act === 'kill' && !confirm(`Retire @${name}? (Dirty worktrees are preserved on disk.)`)) {
+    if (act === 'kill' && !confirm(t('confirmKillMember', { name }))) {
       return;
     }
     await api('POST', `/api/members/${encodeURIComponent(name)}/${act}`, {});
@@ -879,7 +1191,8 @@ $('roster-list').addEventListener('click', async (e) => {
   }
 });
 
-// Tasks
+// ---- Tasks, Shared Memory, Links, Diff, Turns ----
+
 $('task-create-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const title = $('task-title-input').value.trim();
@@ -916,7 +1229,6 @@ document.querySelectorAll('.tab').forEach((btn) => {
   btn.addEventListener('click', () => switchTab(btn.dataset.tab));
 });
 
-// Shared Memory Editor
 $('btn-shared-edit').addEventListener('click', () => {
   state.editingShared = true;
   state.sharedEditBaseRev = state.sharedMemory.rev;
@@ -949,13 +1261,12 @@ $('btn-shared-save').addEventListener('click', async () => {
     state.sharedMemory = updated;
     closeSharedEditor();
     renderSharedMemory();
-    showToast(`Saved shared memory (rev ${updated.rev})`);
+    showToast(t('toastSharedSaved', { rev: updated.rev }));
   } catch (err) {
     showToast(err.message);
   }
 });
 
-// Cross-project links controls
 $('link-create-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const projectPath = $('link-path-input').value.trim();
@@ -968,7 +1279,7 @@ $('link-create-form').addEventListener('submit', async (e) => {
     $('link-alias-input').value = '';
     state.linkedProjects = res.links || [];
     renderLinks();
-    showToast(`Linked ${res.link.alias} [${res.link.mode.toUpperCase()}]`);
+    showToast(t('toastLinked', { alias: res.link.alias, mode: res.link.mode.toUpperCase() }));
   } catch (err) {
     showToast(err.message);
   }
@@ -981,13 +1292,12 @@ $('links-list').addEventListener('click', async (e) => {
     const res = await api('DELETE', `/api/links/${encodeURIComponent(btn.dataset.unlink)}`);
     state.linkedProjects = res.links || [];
     renderLinks();
-    showToast(`Revoked link ${btn.dataset.unlink}`);
+    showToast(t('toastUnlinked', { alias: btn.dataset.unlink }));
   } catch (err) {
     showToast(err.message);
   }
 });
 
-// Diff & Turns
 $('diff-member-select').addEventListener('change', (e) => {
   state.selectedDiffMember = e.target.value;
   loadDiff(state.selectedDiffMember);
@@ -997,7 +1307,7 @@ $('btn-diff-merge').addEventListener('click', async () => {
   if (!state.selectedDiffMember) return;
   try {
     const res = await api('POST', `/api/members/${encodeURIComponent(state.selectedDiffMember)}/merge`, {});
-    showToast(`Merged ${res.branchName}`);
+    showToast(t('toastMerged', { branch: res.branchName }));
     loadDiff(state.selectedDiffMember);
   } catch (err) {
     showToast(err.message);
@@ -1006,14 +1316,15 @@ $('btn-diff-merge').addEventListener('click', async () => {
 $('btn-diff-prune').addEventListener('click', async () => {
   try {
     const res = await api('POST', '/api/worktrees/prune', {});
-    showToast(`Pruned ${res.removed.length} worktree(s).`);
+    showToast(t('toastPruned', { n: res.removed.length }));
   } catch (err) {
     showToast(err.message);
   }
 });
 $('btn-turns-refresh').addEventListener('click', refreshTurns);
 
-// Modals
+// ---- Member / Fork / Model Modals ----
+
 function openModal() {
   $('modal-error').classList.add('hidden');
   updateModelSuggestions();
@@ -1046,14 +1357,13 @@ $('add-member-form').addEventListener('submit', async (e) => {
     });
     $('add-member-form').reset();
     closeModal();
-    showToast('Member spawned!');
+    showToast(t('toastMemberSpawned'));
   } catch (err) {
     errEl.textContent = err.message;
     errEl.classList.remove('hidden');
   }
 });
 
-// Fork modal
 $('btn-fork-close').addEventListener('click', () => $('fork-modal-backdrop').classList.add('hidden'));
 $('btn-fork-cancel').addEventListener('click', () => $('fork-modal-backdrop').classList.add('hidden'));
 $('fork-member-form').addEventListener('submit', async (e) => {
@@ -1069,14 +1379,19 @@ $('fork-member-form').addEventListener('submit', async (e) => {
       wakeImmediately: $('f-wake').checked,
     });
     $('fork-modal-backdrop').classList.add('hidden');
-    showToast(`Forked @${source} -> @${res.member.name} (${res.nativeForked ? 'native session fork' : 'fresh session'})`);
+    showToast(
+      t('toastForked', {
+        src: source,
+        dst: res.member.name,
+        mode: res.nativeForked ? t('nativeForkLabel') : t('freshForkLabel'),
+      })
+    );
   } catch (err) {
     errEl.textContent = err.message;
     errEl.classList.remove('hidden');
   }
 });
 
-// Model switch modal
 $('btn-model-close').addEventListener('click', () => $('model-modal-backdrop').classList.add('hidden'));
 $('btn-model-cancel').addEventListener('click', () => $('model-modal-backdrop').classList.add('hidden'));
 $('model-switch-form').addEventListener('submit', async (e) => {
@@ -1088,11 +1403,26 @@ $('model-switch-form').addEventListener('submit', async (e) => {
       effort: $('s-effort').value,
     });
     $('model-modal-backdrop').classList.add('hidden');
-    showToast(`Switched @${target} -> ${res.member.model} (session kept)`);
+    showToast(t('toastModelSwitched', { name: target, model: res.member.model }));
   } catch (err) {
     showToast(err.message);
   }
 });
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    closeModal();
+    closeProjectsModal();
+    $('fork-modal-backdrop').classList.add('hidden');
+    $('model-modal-backdrop').classList.add('hidden');
+  }
+});
+
+// ---- Init ----
+state.lang = detectInitialLang();
+state.themePref = detectInitialTheme();
+applyTheme(state.themePref, { persist: false });
+applyStaticI18n();
 
 bootstrap().then(connectSse).catch((err) => {
   showToast(`Failed to connect: ${err.message}`);

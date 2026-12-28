@@ -487,7 +487,7 @@ export async function handleHubMcpRpc({ rpc, identity, store, dispatcher }) {
       result: {
         protocolVersion: params?.protocolVersion || '2025-03-26',
         capabilities: { tools: {} },
-        serverInfo: { name: 'swarm-it', version: '2.1.0' },
+        serverInfo: { name: 'swarm-it', version: '2.2.0' },
       },
     };
   }

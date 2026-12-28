@@ -170,6 +170,14 @@ export class SwarmClient {
     return this.request('GET', '/api/projects');
   }
 
+  spawnProject(payload) {
+    return this.request('POST', '/api/projects/spawn', payload);
+  }
+
+  stopProject(payload) {
+    return this.request('POST', '/api/projects/stop', payload);
+  }
+
   listLinks() {
     return this.request('GET', '/api/links');
   }

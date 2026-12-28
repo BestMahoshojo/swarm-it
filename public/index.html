@@ -3,7 +3,21 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Swarm it v2 — Peer-Equal Gemini × Codex Swarm</title>
+    <title>Swarm it — Peer-Equal Gemini × Codex Swarm</title>
+    <script>
+      (function () {
+        try {
+          var pref = localStorage.getItem('swarm-it.theme') || 'system';
+          var resolved =
+            pref === 'system'
+              ? window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches
+                ? 'light'
+                : 'dark'
+              : pref;
+          document.documentElement.setAttribute('data-theme', resolved);
+        } catch (e) {}
+      })();
+    </script>
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
@@ -14,38 +28,71 @@
           <div>
             <div class="brand-title">
               Swarm it
-              <select id="project-switcher" class="select-sm project-switcher" title="Switch between parallel running Swarm projects"></select>
-              <span id="runtime-pill" class="pill pill-xs pill-muted">v2.1</span>
+              <select
+                id="project-switcher"
+                class="select-sm project-switcher"
+                data-i18n-title="switchProjectTitle"
+                title="Switch between parallel running Swarm projects"
+              ></select>
+              <button
+                id="btn-projects"
+                class="btn btn-secondary btn-xs"
+                data-i18n="btnProjects"
+                data-i18n-title="btnProjectsTitle"
+                title="Create, open, switch, or stop Swarm projects"
+              >
+                Projects
+              </button>
+              <span id="runtime-pill" class="pill pill-xs pill-muted">v2.2</span>
             </div>
             <div id="project-root" class="project-root"></div>
           </div>
         </div>
 
         <div class="topbar-controls">
-          <label class="inline-control" title="Choose Codex Leader, AGY Leader, or Leaderless Peer mode">
-            <span class="muted small">Leader</span>
+          <label class="inline-control" data-i18n-title="leaderTitle" title="Choose Codex Leader, AGY Leader, or Leaderless Peer mode">
+            <span class="muted small" data-i18n="leaderLabel">Leader</span>
             <select id="leader-select" class="select-sm"></select>
           </label>
-          <label class="inline-control" title="Interactive approval routing for native agent actions">
-            <span class="muted small">Approvals</span>
+          <label class="inline-control" data-i18n-title="approvalsTitle" title="Interactive approval routing for native agent actions">
+            <span class="muted small" data-i18n="approvalsLabel">Approvals</span>
             <select id="approval-mode-select" class="select-sm">
-              <option value="auto-safe">Auto-Safe</option>
-              <option value="ask-human">Ask Human</option>
-              <option value="auto-all">Auto-All</option>
+              <option value="auto-safe" data-i18n="approvalAutoSafe">Auto-Safe</option>
+              <option value="ask-human" data-i18n="approvalAskHuman">Ask Human</option>
+              <option value="auto-all" data-i18n="approvalAutoAll">Auto-All</option>
             </select>
           </label>
-          <div id="connection-pill" class="pill pill-muted">Connecting...</div>
-          <div id="budget-pill" class="pill pill-muted" title="Auto-dispatches used since last human message">
+          <div id="connection-pill" class="pill pill-muted" data-i18n="connecting">Connecting...</div>
+          <div id="budget-pill" class="pill pill-muted" data-i18n-title="budgetTitle" title="Auto-dispatches used since last human message">
             Auto-turns: 0/12
           </div>
-          <button id="btn-pause" class="btn btn-secondary btn-sm">Pause</button>
-          <button id="btn-add-member" class="btn btn-primary btn-sm">+ Add Member</button>
+          <button id="btn-pause" class="btn btn-secondary btn-sm" data-i18n="pause">Pause</button>
+          <button id="btn-add-member" class="btn btn-primary btn-sm" data-i18n="addMember">+ Member</button>
+          <div class="ui-pref-group">
+            <button
+              id="btn-theme"
+              class="btn btn-secondary btn-sm"
+              data-i18n-title="themeTitle"
+              title="Switch theme: System / Light / Dark"
+            >
+              ◐ Auto
+            </button>
+            <button
+              id="btn-lang"
+              class="btn btn-secondary btn-sm"
+              data-i18n="langToggle"
+              data-i18n-title="langTitle"
+              title="Switch interface language (English / 中文)"
+            >
+              中文
+            </button>
+          </div>
         </div>
       </header>
 
       <div id="pause-banner" class="banner hidden">
         <span id="pause-banner-text"></span>
-        <button id="btn-banner-resume" class="btn btn-primary btn-sm">Resume &amp; Reset Budget</button>
+        <button id="btn-banner-resume" class="btn btn-primary btn-sm" data-i18n="resumeReset">Resume &amp; Reset Budget</button>
       </div>
 
       <div id="approval-inbox" class="approval-inbox hidden"></div>
@@ -54,15 +101,15 @@
         <!-- Left Sidebar: Roster -->
         <aside class="panel panel-roster">
           <div class="panel-header">
-            <h2>Team Roster</h2>
+            <h2 data-i18n="teamRoster">Team Roster</h2>
             <span id="roster-count" class="muted">0/8</span>
           </div>
           <div id="preset-bar" class="preset-bar hidden">
-            <p class="muted small">Pick a peer-equal or leader preset:</p>
+            <p class="muted small" data-i18n="pickPreset">Pick a peer-equal or leader preset:</p>
             <div class="preset-actions">
-              <button class="btn btn-secondary btn-xs" data-preset="codex-lead">Codex Lead</button>
-              <button class="btn btn-secondary btn-xs" data-preset="agy-lead">AGY Lead</button>
-              <button class="btn btn-secondary btn-xs" data-preset="peers">Peer Swarm</button>
+              <button class="btn btn-secondary btn-xs" data-preset="codex-lead" data-i18n="presetCodex">Codex Lead</button>
+              <button class="btn btn-secondary btn-xs" data-preset="agy-lead" data-i18n="presetAgy">AGY Lead</button>
+              <button class="btn btn-secondary btn-xs" data-preset="peers" data-i18n="presetPeers">Peer Swarm</button>
             </div>
           </div>
           <div id="roster-list" class="roster-list"></div>
@@ -71,7 +118,7 @@
         <!-- Center Panel: Shared Message Board -->
         <section class="panel panel-board">
           <div class="panel-header">
-            <h2>Shared Message Board</h2>
+            <h2 data-i18n="sharedBoard">Shared Message Board</h2>
             <div class="board-meta">
               <span id="post-count" class="muted">0 posts</span>
               <span id="git-badge" class="pill pill-xs pill-muted"></span>
@@ -84,8 +131,8 @@
 
           <div id="steer-bar" class="steer-bar hidden">
             <span id="steer-target-label" class="pill pill-xs pill-warn">Steer</span>
-            <input id="steer-input" placeholder="Send mid-turn guidance without aborting the session..." />
-            <button id="btn-steer-send" class="btn btn-primary btn-xs">Send Steer</button>
+            <input id="steer-input" data-i18n-placeholder="steerPlaceholder" placeholder="Send mid-turn guidance without aborting the session..." />
+            <button id="btn-steer-send" class="btn btn-primary btn-xs" data-i18n="sendSteer">Send Steer</button>
             <button id="btn-steer-close" class="btn btn-ghost btn-xs">✕</button>
           </div>
 
@@ -95,9 +142,10 @@
               <textarea
                 id="composer-input"
                 rows="3"
+                data-i18n-placeholder="composerPlaceholder"
                 placeholder="Post to the board... @mention any member, @all, or omit @mention to route to the active Leader (Cmd/Ctrl + Enter to send)"
               ></textarea>
-              <button type="submit" class="btn btn-primary composer-send">Send</button>
+              <button type="submit" class="btn btn-primary composer-send" data-i18n="send">Send</button>
             </div>
           </form>
         </section>
@@ -105,18 +153,18 @@
         <!-- Right Panel: Tasks, Memory & Inspector -->
         <aside class="panel panel-inspector">
           <div class="tabs">
-            <button class="tab active" data-tab="tasks">Tasks</button>
-            <button class="tab" data-tab="shared">Shared</button>
-            <button class="tab" data-tab="links">Links</button>
-            <button class="tab" data-tab="diff">Diff</button>
-            <button class="tab" data-tab="turns">Turns</button>
+            <button class="tab active" data-tab="tasks" data-i18n="tabTasks">Tasks</button>
+            <button class="tab" data-tab="shared" data-i18n="tabShared">Shared</button>
+            <button class="tab" data-tab="links" data-i18n="tabLinks">Links</button>
+            <button class="tab" data-tab="diff" data-i18n="tabDiff">Diff</button>
+            <button class="tab" data-tab="turns" data-i18n="tabTurns">Turns</button>
           </div>
 
           <!-- Tab: Shared Task Board -->
           <div id="tab-tasks" class="tab-pane active">
             <form id="task-create-form" class="task-form">
-              <input id="task-title-input" placeholder="Add shared task..." required />
-              <button type="submit" class="btn btn-primary btn-xs">Add</button>
+              <input id="task-title-input" data-i18n-placeholder="addTaskPlaceholder" placeholder="Add shared task..." required />
+              <button type="submit" class="btn btn-primary btn-xs" data-i18n="add">Add</button>
             </form>
             <div id="tasks-list" class="tasks-list"></div>
           </div>
@@ -126,29 +174,39 @@
             <div class="pane-toolbar">
               <span id="shared-rev" class="muted small">rev 1</span>
               <div>
-                <button id="btn-shared-edit" class="btn btn-secondary btn-xs">Edit</button>
-                <button id="btn-shared-save" class="btn btn-primary btn-xs hidden">Save</button>
-                <button id="btn-shared-cancel" class="btn btn-ghost btn-xs hidden">Cancel</button>
+                <button id="btn-shared-edit" class="btn btn-secondary btn-xs" data-i18n="edit">Edit</button>
+                <button id="btn-shared-save" class="btn btn-primary btn-xs hidden" data-i18n="save">Save</button>
+                <button id="btn-shared-cancel" class="btn btn-ghost btn-xs hidden" data-i18n="cancel">Cancel</button>
               </div>
             </div>
-            <p class="muted tiny" style="margin-bottom:6px">Team shared memory only — private memories, skills &amp; MCPs run natively via AGY / Codex.</p>
+            <p class="muted tiny" style="margin-bottom:6px" data-i18n="sharedMemHint">
+              Team shared memory only — private memories, skills &amp; MCPs run natively via AGY / Codex.
+            </p>
             <div id="shared-view" class="memory-view markdown-body"></div>
             <textarea id="shared-editor" class="memory-editor hidden"></textarea>
           </div>
 
           <!-- Tab: Cross-Project Links -->
           <div id="tab-links" class="tab-pane">
-            <p class="muted tiny" style="margin-bottom:8px">Explicitly authorize this Swarm to read (RO) or read/write (RW) another project’s files, shared memory, board &amp; tasks.</p>
+            <p class="muted tiny" style="margin-bottom:8px" data-i18n="linksHint">
+              Explicitly authorize this Swarm to read (RO) or read/write (RW) another project’s files, shared memory, board &amp; tasks.
+            </p>
             <form id="link-create-form" class="link-form">
-              <input id="link-path-input" list="running-project-paths" placeholder="Project directory path or pick live Swarm..." required />
+              <input
+                id="link-path-input"
+                list="running-project-paths"
+                data-i18n-placeholder="linkPathPlaceholder"
+                placeholder="Project directory path or pick live Swarm..."
+                required
+              />
               <datalist id="running-project-paths"></datalist>
               <div class="link-form-row">
-                <input id="link-alias-input" placeholder="Alias (optional)" />
+                <input id="link-alias-input" data-i18n-placeholder="linkAliasPlaceholder" placeholder="Alias (optional)" />
                 <select id="link-mode-select" class="select-sm">
-                  <option value="ro">Read-Only (RO)</option>
-                  <option value="rw">Read-Write (RW)</option>
+                  <option value="ro" data-i18n="linkRo">Read-Only (RO)</option>
+                  <option value="rw" data-i18n="linkRw">Read-Write (RW)</option>
                 </select>
-                <button type="submit" class="btn btn-primary btn-xs">Authorize</button>
+                <button type="submit" class="btn btn-primary btn-xs" data-i18n="authorize">Authorize</button>
               </div>
             </form>
             <div id="links-list" class="tasks-list"></div>
@@ -159,20 +217,28 @@
             <div class="pane-toolbar">
               <select id="diff-member-select" class="select-sm"></select>
               <div>
-                <button id="btn-diff-refresh" class="btn btn-secondary btn-xs">Refresh</button>
-                <button id="btn-diff-merge" class="btn btn-primary btn-xs">Merge</button>
-                <button id="btn-diff-prune" class="btn btn-ghost btn-xs" title="Remove clean inactive worktrees">Prune</button>
+                <button id="btn-diff-refresh" class="btn btn-secondary btn-xs" data-i18n="refresh">Refresh</button>
+                <button id="btn-diff-merge" class="btn btn-primary btn-xs" data-i18n="merge">Merge</button>
+                <button
+                  id="btn-diff-prune"
+                  class="btn btn-ghost btn-xs"
+                  data-i18n="prune"
+                  data-i18n-title="pruneTitle"
+                  title="Remove clean inactive worktrees"
+                >
+                  Prune
+                </button>
               </div>
             </div>
             <div id="diff-meta" class="muted small"></div>
-            <pre id="diff-output" class="diff-output">Select a member to inspect workspace changes.</pre>
+            <pre id="diff-output" class="diff-output" data-i18n="diffSelectHint">Select a member to inspect workspace changes.</pre>
           </div>
 
           <!-- Tab: Turns Log -->
           <div id="tab-turns" class="tab-pane">
             <div class="pane-toolbar">
-              <span class="muted small">Recent execution turns</span>
-              <button id="btn-turns-refresh" class="btn btn-secondary btn-xs">Refresh</button>
+              <span class="muted small" data-i18n="recentTurns">Recent execution turns</span>
+              <button id="btn-turns-refresh" class="btn btn-secondary btn-xs" data-i18n="refresh">Refresh</button>
             </div>
             <div id="turns-list" class="turns-list"></div>
           </div>
@@ -180,21 +246,104 @@
       </main>
     </div>
 
+    <!-- Modal: Projects Manager (Create & Switch Parallel Projects) -->
+    <div id="project-modal-backdrop" class="modal-backdrop hidden">
+      <div class="modal">
+        <div class="modal-header">
+          <h3 data-i18n="modalProjectsTitle">Projects — Switch &amp; Create</h3>
+          <button id="btn-project-modal-close" class="btn btn-ghost btn-xs">✕</button>
+        </div>
+        <div class="modal-body">
+          <div>
+            <h4 class="modal-section-title" data-i18n="runningProjectsHeading">Running Swarm Projects</h4>
+            <div id="modal-projects-list" class="project-list-stack"></div>
+          </div>
+
+          <hr class="modal-divider" />
+
+          <form id="create-project-form" style="display:flex;flex-direction:column;gap:10px">
+            <h4 class="modal-section-title" data-i18n="createProjectHeading">Create or Open a Project Swarm</h4>
+            <label>
+              <span data-i18n="fieldProjectPath">Project Directory Path</span>
+              <input
+                id="p-path"
+                required
+                data-i18n-placeholder="projectPathPlaceholder"
+                placeholder="e.g. ~/code/my-app or /abs/path/to/repo"
+              />
+            </label>
+
+            <div class="checkbox-row">
+              <label class="checkbox-label">
+                <input id="p-create-dir" type="checkbox" checked />
+                <span data-i18n="chkCreateDir">Create folder if missing</span>
+              </label>
+              <label class="checkbox-label">
+                <input id="p-init-git" type="checkbox" />
+                <span data-i18n="chkInitGit">Initialize git repo</span>
+              </label>
+            </div>
+
+            <div class="form-grid">
+              <label>
+                <span data-i18n="fieldPreset">Team Preset</span>
+                <select id="p-preset">
+                  <option value="codex" data-i18n="presetCodex">Codex Lead</option>
+                  <option value="agy" data-i18n="presetAgy">AGY Lead</option>
+                  <option value="peers" data-i18n="presetPeers">Peer Swarm</option>
+                  <option value="empty" data-i18n="presetEmpty">Empty</option>
+                </select>
+              </label>
+              <label>
+                <span data-i18n="approvalsLabel">Approvals</span>
+                <select id="p-approval-mode">
+                  <option value="auto-safe" data-i18n="approvalAutoSafe">Auto-Safe</option>
+                  <option value="ask-human" data-i18n="approvalAskHuman">Ask Human</option>
+                  <option value="auto-all" data-i18n="approvalAutoAll">Auto-All</option>
+                </select>
+              </label>
+            </div>
+
+            <label>
+              <span data-i18n="fieldAutoLink">Cross-Project Link</span>
+              <select id="p-link-mode">
+                <option value="none" data-i18n="optLinkNone">Do not link</option>
+                <option value="ro" data-i18n="optLinkRo">Link Read-Only (RO)</option>
+                <option value="rw" data-i18n="optLinkRw">Link Read-Write (RW)</option>
+              </select>
+            </label>
+
+            <div id="project-modal-error" class="error-text hidden"></div>
+
+            <div class="modal-footer">
+              <button type="button" id="btn-project-modal-cancel" class="btn btn-ghost" data-i18n="cancel">Cancel</button>
+              <button type="button" id="btn-project-launch-tab" class="btn btn-secondary" data-i18n="btnLaunchNewTab">
+                Launch in New Tab
+              </button>
+              <button type="submit" id="btn-project-launch" class="btn btn-primary" data-i18n="btnLaunchSwitch">
+                Launch &amp; Switch
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+
     <!-- Modal: Add / Spawn Member -->
     <div id="modal-backdrop" class="modal-backdrop hidden">
       <div class="modal">
         <div class="modal-header">
-          <h3>Add Swarm Member</h3>
+          <h3 data-i18n="modalAddTitle">Add Swarm Member</h3>
           <button id="btn-modal-close" class="btn btn-ghost btn-xs">✕</button>
         </div>
         <form id="add-member-form" class="modal-body">
           <div class="form-grid">
             <label>
-              <span>Name (@handle)</span>
+              <span data-i18n="fieldName">Name (@handle)</span>
               <input id="m-name" required placeholder="e.g. codex-tester" pattern="[a-zA-Z0-9][a-zA-Z0-9_\-]{0,31}" />
             </label>
             <label>
-              <span>Engine</span>
+              <span data-i18n="fieldEngine">Engine</span>
               <select id="m-engine">
                 <option value="agy">Gemini / Antigravity (agy acp)</option>
                 <option value="codex">GPT / OpenAI Codex (app-server)</option>
@@ -204,12 +353,12 @@
 
           <div class="form-grid">
             <label>
-              <span>Model</span>
+              <span data-i18n="fieldModel">Model</span>
               <input id="m-model" list="model-suggestions" placeholder="Leave default or pick/type model ID" />
               <datalist id="model-suggestions"></datalist>
             </label>
             <label>
-              <span>Reasoning Effort</span>
+              <span data-i18n="fieldEffort">Reasoning Effort</span>
               <select id="m-effort">
                 <option value="medium">medium</option>
                 <option value="high" selected>high</option>
@@ -221,39 +370,39 @@
 
           <div class="form-grid">
             <label>
-              <span>Workspace Isolation</span>
+              <span data-i18n="fieldWorkspace">Workspace Isolation</span>
               <select id="m-workspace">
-                <option value="inherit">inherit (shared repo root)</option>
-                <option value="worktree">worktree (isolated git branch)</option>
+                <option value="inherit" data-i18n="optInherit">inherit (shared repo root)</option>
+                <option value="worktree" data-i18n="optWorktree">worktree (isolated git branch)</option>
               </select>
             </label>
             <label>
-              <span>Role Title</span>
+              <span data-i18n="fieldRole">Role Title</span>
               <input id="m-role" placeholder="e.g. Backend Verifier" />
             </label>
           </div>
 
           <label>
-            <span>Brief (Ownership &amp; Definition of Done)</span>
+            <span data-i18n="fieldBrief">Brief (Ownership &amp; Definition of Done)</span>
             <textarea id="m-brief" rows="3" required placeholder="Describe what this member owns, what it should not touch, and how it collaborates."></textarea>
           </label>
 
           <div class="checkbox-row">
             <label class="checkbox-label">
               <input id="m-readonly" type="checkbox" />
-              <span>Read-only reviewer / explorer</span>
+              <span data-i18n="chkReadonly">Read-only reviewer / explorer</span>
             </label>
             <label class="checkbox-label">
               <input id="m-wake" type="checkbox" checked />
-              <span>Wake immediately</span>
+              <span data-i18n="chkWake">Wake immediately</span>
             </label>
           </div>
 
           <div id="modal-error" class="error-text hidden"></div>
 
           <div class="modal-footer">
-            <button type="button" id="btn-modal-cancel" class="btn btn-ghost">Cancel</button>
-            <button type="submit" class="btn btn-primary">Spawn Member</button>
+            <button type="button" id="btn-modal-cancel" class="btn btn-ghost" data-i18n="cancel">Cancel</button>
+            <button type="submit" class="btn btn-primary" data-i18n="btnSpawnMember">Spawn Member</button>
           </div>
         </form>
       </div>
@@ -263,36 +412,36 @@
     <div id="fork-modal-backdrop" class="modal-backdrop hidden">
       <div class="modal">
         <div class="modal-header">
-          <h3 id="fork-modal-title">Fork Member Session</h3>
+          <h3 id="fork-modal-title" data-i18n="modalForkTitle">Fork Member Session</h3>
           <button id="btn-fork-close" class="btn btn-ghost btn-xs">✕</button>
         </div>
         <form id="fork-member-form" class="modal-body">
           <input type="hidden" id="f-source" />
           <div class="form-grid">
             <label>
-              <span>New Member Name (@handle)</span>
+              <span data-i18n="fieldNewName">New Member Name (@handle)</span>
               <input id="f-name" required placeholder="e.g. codex-alt" pattern="[a-zA-Z0-9][a-zA-Z0-9_\-]{0,31}" />
             </label>
             <label>
-              <span>Workspace</span>
+              <span data-i18n="fieldWorkspace">Workspace</span>
               <select id="f-workspace">
-                <option value="inherit">inherit (shared repo root)</option>
-                <option value="worktree">worktree (isolated git branch)</option>
+                <option value="inherit" data-i18n="optInherit">inherit (shared repo root)</option>
+                <option value="worktree" data-i18n="optWorktree">worktree (isolated git branch)</option>
               </select>
             </label>
           </div>
           <label>
-            <span>New Brief (inherits source context via native session/thread fork)</span>
+            <span data-i18n="fieldForkBrief">New Brief (inherits source context via native session/thread fork)</span>
             <textarea id="f-brief" rows="3" placeholder="What should this forked teammate focus on?"></textarea>
           </label>
           <label class="checkbox-label">
             <input id="f-wake" type="checkbox" checked />
-            <span>Wake immediately</span>
+            <span data-i18n="chkWake">Wake immediately</span>
           </label>
           <div id="fork-error" class="error-text hidden"></div>
           <div class="modal-footer">
-            <button type="button" id="btn-fork-cancel" class="btn btn-ghost">Cancel</button>
-            <button type="submit" class="btn btn-primary">Fork Session</button>
+            <button type="button" id="btn-fork-cancel" class="btn btn-ghost" data-i18n="cancel">Cancel</button>
+            <button type="submit" class="btn btn-primary" data-i18n="btnForkSession">Fork Session</button>
           </div>
         </form>
       </div>
@@ -302,19 +451,19 @@
     <div id="model-modal-backdrop" class="modal-backdrop hidden">
       <div class="modal">
         <div class="modal-header">
-          <h3 id="model-modal-title">Switch Model (Keep Session)</h3>
+          <h3 id="model-modal-title" data-i18n="modalModelTitle">Switch Model (Keep Session)</h3>
           <button id="btn-model-close" class="btn btn-ghost btn-xs">✕</button>
         </div>
         <form id="model-switch-form" class="modal-body">
           <input type="hidden" id="s-name" />
           <div class="form-grid">
             <label>
-              <span>Model</span>
+              <span data-i18n="fieldModel">Model</span>
               <input id="s-model" list="switch-model-suggestions" required />
               <datalist id="switch-model-suggestions"></datalist>
             </label>
             <label>
-              <span>Reasoning Effort</span>
+              <span data-i18n="fieldEffort">Reasoning Effort</span>
               <select id="s-effort">
                 <option value="low">low</option>
                 <option value="medium">medium</option>
@@ -324,8 +473,8 @@
             </label>
           </div>
           <div class="modal-footer">
-            <button type="button" id="btn-model-cancel" class="btn btn-ghost">Cancel</button>
-            <button type="submit" class="btn btn-primary">Apply Model</button>
+            <button type="button" id="btn-model-cancel" class="btn btn-ghost" data-i18n="cancel">Cancel</button>
+            <button type="submit" class="btn btn-primary" data-i18n="btnApplyModel">Apply Model</button>
           </div>
         </form>
       </div>
@@ -333,6 +482,7 @@
 
     <div id="toast" class="toast hidden"></div>
 
-    <script type="module" src="/app.js"></script>
+    <script src="/i18n.js"></script>
+    <script src="/app.js"></script>
   </body>
 </html>
