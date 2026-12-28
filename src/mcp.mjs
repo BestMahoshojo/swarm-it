@@ -119,7 +119,7 @@ export function runMcpStdioServer() {
           result: {
             protocolVersion: params?.protocolVersion || '2025-03-26',
             capabilities: { tools: {} },
-            serverInfo: { name: 'swarm-it', version: '2.4.0' },
+            serverInfo: { name: 'swarm-it', version: '2.5.0' },
           },
         });
         return;

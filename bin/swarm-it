@@ -246,7 +246,7 @@ function printHelp(topic = null) {
       return;
     }
   }
-  console.log(`🐝 Swarm it v2.4 — Gemini (agy acp) × GPT (codex app-server) Peer Swarm
+  console.log(`🐝 Swarm it v2.5 — Gemini (agy acp) × GPT (codex app-server) Peer Swarm
 
 ┌─ Welcome Home & Multi-Pane Console ────────────────────────────────────────────┐
 │  swarmit up                    Open VS Code-style Welcome Home (no cwd setup)  │
@@ -295,7 +295,7 @@ async function cmdHome(flags) {
     });
     const { url, reused } = await server.start();
     if (reused) return;
-    console.log(`\n🐝 Swarm it v2.4 Welcome Launcher running at ${url}`);
+    console.log(`\n🐝 Swarm it v2.5 Welcome Launcher running at ${url}`);
     if ((flags.open || flags.o) && !flags['no-open']) openBrowser(url);
     let stopping = false;
     const shutdown = async () => {
@@ -447,7 +447,7 @@ async function cmdUp(positionalRest, flags) {
   const members = hub.store.listMembers({ includeKilled: false });
   const links = hub.store.listLinkedProjects();
 
-  console.log(`\n🐝 Swarm it v2.4 running for ${state.swarmName}`);
+  console.log(`\n🐝 Swarm it v2.5 running for ${state.swarmName}`);
   console.log(`   Project:   ${state.projectRoot}`);
   console.log(`   Dashboard: ${url}`);
   console.log(`   Runtime:   ${state.runtimeMode} (native agent memories & skills enabled)`);
@@ -1063,7 +1063,7 @@ async function cmdDoctor() {
   const codexVer = probeBinary('codex', ['--version']);
   const gitVer = probeBinary('git', ['--version']);
   const running = listRunningProjects();
-  console.log('Swarm it v2.4 Doctor');
+  console.log('Swarm it v2.5 Doctor');
   console.log(`  node:  ${process.version} ${Number(process.versions.node.split('.')[0]) >= 22 ? '✓' : '✗ (need >= 22.5)'}`);
   console.log(`  agy:   ${agyVer || 'not found ✗'}`);
   console.log(`  codex: ${codexVer || 'not found ✗'}`);

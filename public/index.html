@@ -24,102 +24,134 @@
   </head>
   <body>
     <div id="app" class="app-shell">
+      <!-- Minimal 44px Calm Studio Topbar (AGY × Codex style) -->
       <header class="topbar">
-        <div class="brand">
-          <span class="brand-mark">🐝</span>
-          <div>
-            <div class="brand-title">
-              <span id="brand-name-text">Swarm it</span>
-              <a
-                id="btn-home"
-                class="btn btn-ghost btn-xs hidden"
-                data-i18n="btnHome"
-                data-i18n-title="btnHomeTitle"
-                title="Back to Swarm it Welcome Home"
-                style="text-decoration:none"
-              >
-                🏠
-              </a>
-              <select
-                id="project-switcher"
-                class="select-sm project-switcher"
-                data-i18n-title="switchProjectTitle"
-                title="Switch between parallel running Swarm projects"
-              ></select>
-              <button
-                id="btn-projects"
-                class="btn btn-secondary btn-xs"
-                data-i18n="btnProjects"
-                data-i18n-title="btnProjectsTitle"
-                title="Create, import, switch, or stop Swarm projects"
-              >
-                Projects
-              </button>
-              <button
-                id="btn-split"
-                class="btn btn-secondary btn-xs"
-                data-i18n="btnSplit"
-                data-i18n-title="btnSplitTitle"
-                title="Tile multiple Swarm projects in split panes (tmux-style)"
-              >
-                ⊞ Split
-              </button>
-              <span id="runtime-pill" class="pill pill-xs pill-muted">v2.4</span>
-              <span class="pane-drawer-btns">
-                <button id="btn-pane-roster" class="btn btn-secondary btn-xs" data-i18n="paneToggleTeam">Team</button>
-                <button id="btn-pane-inspector" class="btn btn-secondary btn-xs" data-i18n="paneToggleInspector">Panel</button>
-              </span>
-            </div>
-            <div id="project-root" class="project-root"></div>
+        <div class="topbar-left">
+          <button
+            id="btn-toggle-roster"
+            type="button"
+            class="icon-btn active"
+            data-i18n-title="btnToggleLeftTitle"
+            title="Toggle left sidebar"
+            aria-label="Toggle left sidebar"
+          >
+            <svg class="icon" viewBox="0 0 24 24">
+              <rect x="3" y="3" width="18" height="18" rx="2.5"></rect>
+              <line x1="9" y1="3" x2="9" y2="21"></line>
+            </svg>
+          </button>
+
+          <a
+            id="btn-home"
+            class="icon-btn hidden"
+            data-i18n-title="btnHomeTitle"
+            title="Open Swarm it Welcome Home"
+            aria-label="Welcome Home"
+          >
+            <svg class="icon" viewBox="0 0 24 24">
+              <path d="M3 10.5 12 3l9 7.5"></path>
+              <path d="M5.5 9.5V20h13V9.5"></path>
+            </svg>
+          </a>
+
+          <select
+            id="project-switcher"
+            class="project-switcher-clean"
+            data-i18n-title="switchProjectTitle"
+            title="Switch between parallel running Swarm projects"
+          ></select>
+
+          <div class="topbar-meta">
+            <span class="status-inline">
+              <span id="connection-dot" class="live-dot"></span>
+              <span id="connection-pill" data-i18n="connecting">Connecting...</span>
+            </span>
+            <button
+              id="budget-pill"
+              type="button"
+              class="metric-btn"
+              data-i18n-title="budgetTitle"
+              title="Auto-dispatches used since last human message"
+            >
+              Turns 0/12
+            </button>
           </div>
         </div>
 
-        <div class="topbar-controls">
-          <label class="inline-control" data-i18n-title="leaderTitle" title="Choose Codex Leader, AGY Leader, or Leaderless Peer mode">
-            <span class="muted small" data-i18n="leaderLabel">Leader</span>
-            <select id="leader-select" class="select-sm"></select>
-          </label>
-          <label class="inline-control" data-i18n-title="approvalsTitle" title="Interactive approval routing for native agent actions">
-            <span class="muted small" data-i18n="approvalsLabel">Approvals</span>
-            <select id="approval-mode-select" class="select-sm">
-              <option value="auto-safe" data-i18n="approvalAutoSafe">Auto-Safe</option>
-              <option value="ask-human" data-i18n="approvalAskHuman">Ask Human</option>
-              <option value="auto-all" data-i18n="approvalAutoAll">Auto-All</option>
-            </select>
-          </label>
-          <div id="connection-pill" class="pill pill-muted" data-i18n="connecting">Connecting...</div>
+        <div class="topbar-right">
           <button
-            id="budget-pill"
+            id="btn-split"
             type="button"
-            class="pill pill-muted clickable-pill"
-            data-i18n-title="btnSettingsTitle"
-            title="Adjust auto-turn limit, max members, turn timeout & Swarm goal"
+            class="icon-btn"
+            data-i18n-title="btnSplitTitle"
+            title="Tile multiple Swarm projects in split panes"
           >
-            Auto-turns: 0/12
+            <svg class="icon" viewBox="0 0 24 24">
+              <rect x="3" y="4" width="18" height="16" rx="2.5"></rect>
+              <line x1="12" y1="4" x2="12" y2="20"></line>
+            </svg>
+            <span data-i18n="btnSplit">Split</span>
           </button>
+
+          <button
+            id="btn-projects"
+            type="button"
+            class="icon-btn"
+            data-i18n-title="btnProjectsTitle"
+            title="Create, import, switch, or stop Swarm projects"
+          >
+            <svg class="icon" viewBox="0 0 24 24">
+              <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
+            </svg>
+            <span data-i18n="btnProjects">Projects</span>
+          </button>
+
+          <button id="btn-pause" type="button" class="icon-btn">
+            <svg id="pause-icon" class="icon" viewBox="0 0 24 24">
+              <rect x="6" y="4" width="4" height="16" rx="1"></rect>
+              <rect x="14" y="4" width="4" height="16" rx="1"></rect>
+            </svg>
+            <span id="pause-label" data-i18n="pause">Pause</span>
+          </button>
+
           <button
             id="btn-settings"
-            class="btn btn-secondary btn-sm"
-            data-i18n="btnSettings"
+            type="button"
+            class="icon-btn"
             data-i18n-title="btnSettingsTitle"
-            title="Adjust auto-turn limit, max members, turn timeout & Swarm goal"
+            title="Swarm settings & limits"
+            aria-label="Settings"
           >
-            ⚙
+            <svg class="icon" viewBox="0 0 24 24">
+              <line x1="4" y1="6" x2="20" y2="6"></line>
+              <circle cx="9" cy="6" r="2"></circle>
+              <line x1="4" y1="12" x2="20" y2="12"></line>
+              <circle cx="15" cy="12" r="2"></circle>
+              <line x1="4" y1="18" x2="20" y2="18"></line>
+              <circle cx="10" cy="18" r="2"></circle>
+            </svg>
           </button>
-          <button id="btn-pause" class="btn btn-secondary btn-sm" data-i18n="pause">Pause</button>
-          <button id="btn-add-member" class="btn btn-primary btn-sm" data-i18n="addMember">+ Member</button>
-          <div class="ui-pref-group">
+
+          <span class="topbar-divider topbar-divider-outer"></span>
+
+          <div class="topbar-pref-group" style="display:flex;align-items:center;gap:2px">
             <button
               id="btn-theme"
-              class="btn btn-secondary btn-sm"
+              type="button"
+              class="icon-btn"
               data-i18n-title="themeTitle"
               title="Switch theme: System / Light / Dark"
             >
-              ◐ Auto
+              <svg id="theme-icon" class="icon" viewBox="0 0 24 24">
+                <circle cx="12" cy="12" r="8"></circle>
+                <path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor" stroke="none"></path>
+              </svg>
+              <span id="theme-label">Auto</span>
             </button>
             <button
               id="btn-lang"
-              class="btn btn-secondary btn-sm"
+              type="button"
+              class="icon-btn"
               data-i18n="langToggle"
               data-i18n-title="langTitle"
               title="Switch interface language (English / 中文)"
@@ -127,24 +159,42 @@
               中文
             </button>
           </div>
+
+          <span id="topbar-divider-inspector" class="topbar-divider"></span>
+
+          <button
+            id="btn-toggle-inspector"
+            type="button"
+            class="icon-btn active"
+            data-i18n-title="btnToggleRightTitle"
+            title="Toggle right sidebar"
+            aria-label="Toggle right sidebar"
+          >
+            <svg class="icon" viewBox="0 0 24 24">
+              <rect x="3" y="3" width="18" height="18" rx="2.5"></rect>
+              <line x1="15" y1="3" x2="15" y2="21"></line>
+            </svg>
+          </button>
         </div>
       </header>
 
       <div id="pause-banner" class="banner hidden">
         <span id="pause-banner-text"></span>
-        <button id="btn-banner-resume" class="btn btn-primary btn-sm" data-i18n="resumeReset">Resume &amp; Reset Budget</button>
+        <button id="btn-banner-resume" class="btn btn-primary btn-xs" data-i18n="resumeReset">
+          Resume &amp; Reset Budget
+        </button>
       </div>
 
       <div id="approval-inbox" class="approval-inbox hidden"></div>
 
-      <!-- Multi-Pane Split Workspace (tmux-style tiled iframes with drag resizers) -->
+      <!-- Multi-Pane Split Workspace (drag divider to resize, drag to edge to close pane) -->
       <section id="split-shell" class="split-shell hidden">
         <div class="split-toolbar">
           <div class="split-toolbar-group">
             <button class="btn btn-secondary btn-xs" data-split-layout="cols" data-i18n="splitLayoutCols">2-Col</button>
             <button class="btn btn-secondary btn-xs" data-split-layout="rows" data-i18n="splitLayoutRows">2-Row</button>
             <button class="btn btn-secondary btn-xs" data-split-layout="grid" data-i18n="splitLayoutGrid">2×2 Grid</button>
-            <button id="btn-split-add" class="btn btn-primary btn-xs" data-i18n="splitAddPane">+ Pane</button>
+            <button id="btn-split-add" class="btn btn-secondary btn-xs" data-i18n="splitAddPane">+ Pane</button>
           </div>
           <div class="split-toolbar-group">
             <button id="btn-split-exit" class="btn btn-ghost btn-xs" data-i18n="splitExit">Exit Split</button>
@@ -152,168 +202,252 @@
         </div>
         <div id="split-stage" class="split-stage">
           <div id="split-grid" class="split-grid layout-cols"></div>
-          <div id="split-resizer-v" class="split-resizer split-resizer-v hidden" title="Drag to resize columns · Double-click to reset"></div>
-          <div id="split-resizer-h" class="split-resizer split-resizer-h hidden" title="Drag to resize rows · Double-click to reset"></div>
+          <div
+            id="split-resizer-v"
+            class="split-resizer split-resizer-v hidden"
+            data-i18n-title="splitResizerTitle"
+            title="Drag to resize · Drag to edge to close pane · Double-click to reset"
+          ></div>
+          <div
+            id="split-resizer-h"
+            class="split-resizer split-resizer-h hidden"
+            data-i18n-title="splitResizerTitle"
+            title="Drag to resize · Drag to edge to close pane · Double-click to reset"
+          ></div>
         </div>
       </section>
 
-      <main id="single-workspace" class="workspace-grid">
-        <!-- Left Sidebar: Roster -->
-        <aside class="panel panel-roster">
-          <div class="panel-header">
-            <h2 data-i18n="teamRoster">Team Roster</h2>
-            <span id="roster-count" class="muted">0/8</span>
-          </div>
-          <div id="preset-bar" class="preset-bar hidden">
-            <p class="muted small" data-i18n="pickPreset">Pick a peer-equal or leader preset:</p>
-            <div class="preset-actions">
-              <button class="btn btn-secondary btn-xs" data-preset="peers" data-i18n="presetPeers">Peer Swarm</button>
-              <button class="btn btn-secondary btn-xs" data-preset="codex-lead" data-i18n="presetCodex">Codex Lead</button>
-              <button class="btn btn-secondary btn-xs" data-preset="agy-lead" data-i18n="presetAgy">AGY Lead</button>
+      <!-- Workspace Stage with Edge Grab Strips for Drag-to-Reopen -->
+      <div id="workspace-stage" class="workspace-stage">
+        <div
+          id="edge-grab-left"
+          class="edge-grab edge-grab-left hidden"
+          data-i18n-title="edgeGrabLeftTitle"
+          title="Drag right or click to expand left sidebar"
+        ></div>
+
+        <main id="single-workspace" class="workspace-grid">
+          <!-- Left Sidebar: Calm Borderless AGY / Codex Rail -->
+          <aside class="panel panel-roster">
+            <div class="rail-top-actions">
+              <button id="btn-add-member" type="button" class="rail-action-row">
+                <svg class="icon" viewBox="0 0 24 24">
+                  <line x1="12" y1="5" x2="12" y2="19"></line>
+                  <line x1="5" y1="12" x2="19" y2="12"></line>
+                </svg>
+                <span data-i18n="addMember">Add Member</span>
+              </button>
             </div>
-          </div>
-          <div id="roster-list" class="roster-list"></div>
-        </aside>
 
-        <div id="resize-left" class="resizer resizer-v" title="Drag to resize · Double-click to reset"></div>
-
-        <!-- Center Panel: Shared Message Board -->
-        <section class="panel panel-board">
-          <div class="panel-header">
-            <div style="display:flex;align-items:center;gap:6px">
-              <span class="sidebar-toggle-group">
-                <button id="btn-toggle-roster" type="button" class="btn btn-ghost btn-xs" title="Toggle left roster sidebar">◧</button>
-                <button id="btn-toggle-inspector" type="button" class="btn btn-ghost btn-xs" title="Toggle right inspector sidebar">◨</button>
-              </span>
-              <h2 data-i18n="sharedBoard">Shared Message Board</h2>
+            <div class="rail-section-head">
+              <span data-i18n="teamRoster">Team Roster</span>
+              <span id="roster-count" class="muted">0/8</span>
             </div>
-            <div class="board-meta">
-              <span id="post-count" class="muted">0 posts</span>
-              <span id="git-badge" class="pill pill-xs pill-muted"></span>
-            </div>
-          </div>
 
-          <div id="board-feed" class="board-feed"></div>
-
-          <div id="live-activity-bar" class="live-activity-bar hidden"></div>
-
-          <div id="steer-bar" class="steer-bar hidden">
-            <span id="steer-target-label" class="pill pill-xs pill-warn">Steer</span>
-            <input id="steer-input" data-i18n-placeholder="steerPlaceholder" placeholder="Send mid-turn guidance without aborting the session..." />
-            <button id="btn-steer-send" class="btn btn-primary btn-xs" data-i18n="sendSteer">Send Steer</button>
-            <button id="btn-steer-close" class="btn btn-ghost btn-xs">✕</button>
-          </div>
-
-          <form id="composer" class="composer">
-            <div id="mention-chips" class="mention-chips"></div>
-            <div class="composer-row">
-              <textarea
-                id="composer-input"
-                rows="3"
-                data-i18n-placeholder="composerPlaceholder"
-                placeholder="Post to the board... @mention any member, @all, or omit @mention to route to the active Leader (Cmd/Ctrl + Enter to send)"
-              ></textarea>
-              <button type="submit" class="btn btn-primary composer-send" data-i18n="send">Send</button>
-            </div>
-          </form>
-        </section>
-
-        <div id="resize-right" class="resizer resizer-v" title="Drag to resize · Double-click to reset"></div>
-
-        <!-- Right Panel: Tasks, Memory & Inspector -->
-        <aside class="panel panel-inspector">
-          <div class="tabs">
-            <button class="tab active" data-tab="tasks" data-i18n="tabTasks">Tasks</button>
-            <button class="tab" data-tab="shared" data-i18n="tabShared">Shared</button>
-            <button class="tab" data-tab="links" data-i18n="tabLinks">Links</button>
-            <button class="tab" data-tab="diff" data-i18n="tabDiff">Diff</button>
-            <button class="tab" data-tab="turns" data-i18n="tabTurns">Turns</button>
-          </div>
-
-          <!-- Tab: Shared Task Board -->
-          <div id="tab-tasks" class="tab-pane active">
-            <form id="task-create-form" class="task-form">
-              <input id="task-title-input" data-i18n-placeholder="addTaskPlaceholder" placeholder="Add shared task..." required />
-              <button type="submit" class="btn btn-primary btn-xs" data-i18n="add">Add</button>
-            </form>
-            <div id="tasks-list" class="tasks-list"></div>
-          </div>
-
-          <!-- Tab: Shared Memory -->
-          <div id="tab-shared" class="tab-pane">
-            <div class="pane-toolbar">
-              <span id="shared-rev" class="muted small">rev 1</span>
-              <div>
-                <button id="btn-shared-edit" class="btn btn-secondary btn-xs" data-i18n="edit">Edit</button>
-                <button id="btn-shared-save" class="btn btn-primary btn-xs hidden" data-i18n="save">Save</button>
-                <button id="btn-shared-cancel" class="btn btn-ghost btn-xs hidden" data-i18n="cancel">Cancel</button>
+            <div id="preset-bar" class="preset-bar hidden">
+              <p class="muted small" style="margin:0" data-i18n="pickPreset">Pick a peer-equal or leader preset:</p>
+              <div class="preset-actions">
+                <button class="btn btn-secondary btn-xs" data-preset="peers" data-i18n="presetPeers">Peer Swarm</button>
+                <button class="btn btn-secondary btn-xs" data-preset="codex-lead" data-i18n="presetCodex">Codex Lead</button>
+                <button class="btn btn-secondary btn-xs" data-preset="agy-lead" data-i18n="presetAgy">AGY Lead</button>
               </div>
             </div>
-            <p class="muted tiny" style="margin-bottom:6px" data-i18n="sharedMemHint">
-              Team shared memory only — private memories, skills &amp; MCPs run natively via AGY / Codex.
-            </p>
-            <div id="shared-view" class="memory-view markdown-body"></div>
-            <textarea id="shared-editor" class="memory-editor hidden"></textarea>
-          </div>
 
-          <!-- Tab: Cross-Project Links -->
-          <div id="tab-links" class="tab-pane">
-            <p class="muted tiny" style="margin-bottom:8px" data-i18n="linksHint">
-              Explicitly authorize this Swarm to read (RO) or read/write (RW) another project’s files, shared memory, board &amp; tasks.
-            </p>
-            <form id="link-create-form" class="link-form">
-              <input
-                id="link-path-input"
-                list="running-project-paths"
-                data-i18n-placeholder="linkPathPlaceholder"
-                placeholder="Project directory path or pick live Swarm..."
-                required
-              />
-              <datalist id="running-project-paths"></datalist>
-              <div class="link-form-row">
-                <input id="link-alias-input" data-i18n-placeholder="linkAliasPlaceholder" placeholder="Alias (optional)" />
-                <select id="link-mode-select" class="select-sm">
-                  <option value="ro" data-i18n="linkRo">Read-Only (RO)</option>
-                  <option value="rw" data-i18n="linkRw">Read-Write (RW)</option>
+            <div id="roster-list" class="roster-list"></div>
+
+            <div class="rail-footer">
+              <label
+                class="rail-control-row"
+                data-i18n-title="leaderTitle"
+                title="Choose Codex Leader, AGY Leader, or Leaderless Peer mode"
+              >
+                <span data-i18n="leaderLabel">Leader</span>
+                <select id="leader-select"></select>
+              </label>
+              <label
+                class="rail-control-row"
+                data-i18n-title="approvalsTitle"
+                title="Interactive approval routing for native agent actions"
+              >
+                <span data-i18n="approvalsLabel">Approvals</span>
+                <select id="approval-mode-select">
+                  <option value="auto-safe" data-i18n="approvalAutoSafe">Auto-Safe</option>
+                  <option value="ask-human" data-i18n="approvalAskHuman">Ask Human</option>
+                  <option value="auto-all" data-i18n="approvalAutoAll">Auto-All</option>
                 </select>
-                <button type="submit" class="btn btn-primary btn-xs" data-i18n="authorize">Authorize</button>
-              </div>
-            </form>
-            <div id="links-list" class="tasks-list"></div>
-          </div>
-
-          <!-- Tab: Worktree Diff -->
-          <div id="tab-diff" class="tab-pane">
-            <div class="pane-toolbar">
-              <select id="diff-member-select" class="select-sm"></select>
-              <div>
-                <button id="btn-diff-refresh" class="btn btn-secondary btn-xs" data-i18n="refresh">Refresh</button>
-                <button id="btn-diff-merge" class="btn btn-primary btn-xs" data-i18n="merge">Merge</button>
-                <button
-                  id="btn-diff-prune"
-                  class="btn btn-ghost btn-xs"
-                  data-i18n="prune"
-                  data-i18n-title="pruneTitle"
-                  title="Remove clean inactive worktrees"
-                >
-                  Prune
-                </button>
+              </label>
+              <div class="rail-control-row" style="padding-top:2px">
+                <span id="git-badge" class="tiny muted" style="font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
+                <span id="post-count" class="tiny muted" style="white-space:nowrap">0 posts</span>
               </div>
             </div>
-            <div id="diff-meta" class="muted small"></div>
-            <pre id="diff-output" class="diff-output" data-i18n="diffSelectHint">Select a member to inspect workspace changes.</pre>
-          </div>
+          </aside>
 
-          <!-- Tab: Turns Log -->
-          <div id="tab-turns" class="tab-pane">
-            <div class="pane-toolbar">
-              <span class="muted small" data-i18n="recentTurns">Recent execution turns</span>
-              <button id="btn-turns-refresh" class="btn btn-secondary btn-xs" data-i18n="refresh">Refresh</button>
+          <div
+            id="resize-left"
+            class="resizer"
+            data-i18n-title="resizerLeftTitle"
+            title="Drag to resize · Drag to left edge to hide · Double-click to reset"
+          ></div>
+
+          <!-- Center Panel: Spacious Editorial Canvas + Floating Composer -->
+          <section class="panel panel-board">
+            <div id="board-feed" class="board-feed"></div>
+
+            <div id="live-activity-bar" class="live-activity-bar hidden"></div>
+
+            <div id="steer-bar" class="steer-bar hidden">
+              <span id="steer-target-label" class="pill pill-xs pill-warn">Steer</span>
+              <input
+                id="steer-input"
+                data-i18n-placeholder="steerPlaceholder"
+                placeholder="Send mid-turn guidance without aborting the session..."
+              />
+              <button id="btn-steer-send" class="btn btn-primary btn-xs" data-i18n="sendSteer">Send Steer</button>
+              <button id="btn-steer-close" class="btn btn-ghost btn-xs">✕</button>
             </div>
-            <div id="turns-list" class="turns-list"></div>
-          </div>
-        </aside>
-      </main>
+
+            <div class="composer-wrap">
+              <form id="composer" class="composer">
+                <div id="mention-chips" class="mention-chips"></div>
+                <textarea
+                  id="composer-input"
+                  rows="2"
+                  data-i18n-placeholder="composerPlaceholder"
+                  placeholder="Post to the board... @mention any member, @all, or omit @mention to route to the active Leader (Cmd/Ctrl + Enter to send)"
+                ></textarea>
+                <div class="composer-footer">
+                  <div class="composer-footer-left">
+                    <span id="composer-route-hint" class="tiny muted"></span>
+                  </div>
+                  <button
+                    type="submit"
+                    class="composer-send-circle"
+                    data-i18n-title="send"
+                    title="Send"
+                    aria-label="Send"
+                  >
+                    <svg class="icon" viewBox="0 0 24 24">
+                      <line x1="12" y1="19" x2="12" y2="5"></line>
+                      <polyline points="5 12 12 5 19 12"></polyline>
+                    </svg>
+                  </button>
+                </div>
+              </form>
+            </div>
+          </section>
+
+          <div
+            id="resize-right"
+            class="resizer"
+            data-i18n-title="resizerRightTitle"
+            title="Drag to resize · Drag to right edge to hide · Double-click to reset"
+          ></div>
+
+          <!-- Right Panel: Calm Segmented Inspector -->
+          <aside class="panel panel-inspector">
+            <div class="tabs-wrap">
+              <div class="tabs">
+                <button class="tab active" data-tab="tasks" data-i18n="tabTasks">Tasks</button>
+                <button class="tab" data-tab="shared" data-i18n="tabShared">Shared</button>
+                <button class="tab" data-tab="links" data-i18n="tabLinks">Links</button>
+                <button class="tab" data-tab="diff" data-i18n="tabDiff">Diff</button>
+                <button class="tab" data-tab="turns" data-i18n="tabTurns">Turns</button>
+              </div>
+            </div>
+
+            <!-- Tab: Shared Task Board -->
+            <div id="tab-tasks" class="tab-pane active">
+              <form id="task-create-form" class="task-form">
+                <input id="task-title-input" data-i18n-placeholder="addTaskPlaceholder" placeholder="Add shared task..." required />
+                <button type="submit" class="btn btn-primary btn-xs" data-i18n="add">Add</button>
+              </form>
+              <div id="tasks-list" class="tasks-list"></div>
+            </div>
+
+            <!-- Tab: Shared Memory -->
+            <div id="tab-shared" class="tab-pane">
+              <div class="pane-toolbar">
+                <span id="shared-rev" class="muted small">rev 1</span>
+                <div>
+                  <button id="btn-shared-edit" class="btn btn-secondary btn-xs" data-i18n="edit">Edit</button>
+                  <button id="btn-shared-save" class="btn btn-primary btn-xs hidden" data-i18n="save">Save</button>
+                  <button id="btn-shared-cancel" class="btn btn-ghost btn-xs hidden" data-i18n="cancel">Cancel</button>
+                </div>
+              </div>
+              <p class="muted tiny" style="margin-bottom:8px" data-i18n="sharedMemHint">
+                Team shared memory only — private memories, skills &amp; MCPs run natively via AGY / Codex.
+              </p>
+              <div id="shared-view" class="memory-view markdown-body"></div>
+              <textarea id="shared-editor" class="memory-editor hidden"></textarea>
+            </div>
+
+            <!-- Tab: Cross-Project Links -->
+            <div id="tab-links" class="tab-pane">
+              <p class="muted tiny" style="margin-bottom:8px" data-i18n="linksHint">
+                Explicitly authorize this Swarm to read (RO) or read/write (RW) another project’s files, shared memory, board &amp; tasks.
+              </p>
+              <form id="link-create-form" class="link-form">
+                <input
+                  id="link-path-input"
+                  list="running-project-paths"
+                  data-i18n-placeholder="linkPathPlaceholder"
+                  placeholder="Project directory path or pick live Swarm..."
+                  required
+                />
+                <datalist id="running-project-paths"></datalist>
+                <div class="link-form-row">
+                  <input id="link-alias-input" data-i18n-placeholder="linkAliasPlaceholder" placeholder="Alias (optional)" />
+                  <select id="link-mode-select" class="select-sm">
+                    <option value="ro" data-i18n="linkRo">Read-Only (RO)</option>
+                    <option value="rw" data-i18n="linkRw">Read-Write (RW)</option>
+                  </select>
+                  <button type="submit" class="btn btn-primary btn-xs" data-i18n="authorize">Authorize</button>
+                </div>
+              </form>
+              <div id="links-list" class="tasks-list"></div>
+            </div>
+
+            <!-- Tab: Worktree Diff -->
+            <div id="tab-diff" class="tab-pane">
+              <div class="pane-toolbar">
+                <select id="diff-member-select" class="select-sm"></select>
+                <div>
+                  <button id="btn-diff-refresh" class="btn btn-secondary btn-xs" data-i18n="refresh">Refresh</button>
+                  <button id="btn-diff-merge" class="btn btn-primary btn-xs" data-i18n="merge">Merge</button>
+                  <button
+                    id="btn-diff-prune"
+                    class="btn btn-ghost btn-xs"
+                    data-i18n="prune"
+                    data-i18n-title="pruneTitle"
+                    title="Remove clean inactive worktrees"
+                  >
+                    Prune
+                  </button>
+                </div>
+              </div>
+              <div id="diff-meta" class="muted small"></div>
+              <pre id="diff-output" class="diff-output" data-i18n="diffSelectHint">Select a member to inspect workspace changes.</pre>
+            </div>
+
+            <!-- Tab: Turns Log -->
+            <div id="tab-turns" class="tab-pane">
+              <div class="pane-toolbar">
+                <span class="muted small" data-i18n="recentTurns">Recent execution turns</span>
+                <button id="btn-turns-refresh" class="btn btn-secondary btn-xs" data-i18n="refresh">Refresh</button>
+              </div>
+              <div id="turns-list" class="turns-list"></div>
+            </div>
+          </aside>
+        </main>
+
+        <div
+          id="edge-grab-right"
+          class="edge-grab edge-grab-right hidden"
+          data-i18n-title="edgeGrabRightTitle"
+          title="Drag left or click to expand right sidebar"
+        ></div>
+      </div>
     </div>
 
     <!-- Modal: Projects Manager (Running / Create / Import from Codex & AGY) -->

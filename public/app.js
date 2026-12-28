@@ -36,6 +36,8 @@ const state = {
   splitRowRatio: 50,
   nextPaneId: 1,
   launcherUrl: null,
+  lastRosterW: IS_PANE_MODE ? 205 : 256,
+  lastInspectorW: IS_PANE_MODE ? 256 : 308,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -91,13 +93,27 @@ function resolveTheme(pref) {
 function renderThemeButton() {
   const btn = $('btn-theme');
   if (!btn) return;
+  const label = $('theme-label');
+  const icon = $('theme-icon');
   const key =
     state.themePref === 'light'
       ? 'themeLight'
       : state.themePref === 'dark'
         ? 'themeDark'
         : 'themeSystem';
-  btn.textContent = t(key);
+  if (label) label.textContent = t(key);
+  else btn.textContent = t(key);
+  if (icon) {
+    if (state.themePref === 'light') {
+      icon.innerHTML =
+        '<circle cx="12" cy="12" r="4"></circle><line x1="12" y1="2" x2="12" y2="5"></line><line x1="12" y1="19" x2="12" y2="22"></line><line x1="4.93" y1="4.93" x2="7.05" y2="7.05"></line><line x1="16.95" y1="16.95" x2="19.07" y2="19.07"></line><line x1="2" y1="12" x2="5" y2="12"></line><line x1="19" y1="12" x2="22" y2="12"></line><line x1="4.93" y1="19.07" x2="7.05" y2="16.95"></line><line x1="16.95" y1="7.05" x2="19.07" y2="4.93"></line>';
+    } else if (state.themePref === 'dark') {
+      icon.innerHTML = '<path d="M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5 7 7 0 0 0 20.5 14.5z"></path>';
+    } else {
+      icon.innerHTML =
+        '<circle cx="12" cy="12" r="8"></circle><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor" stroke="none"></path>';
+    }
+  }
   btn.title = t('themeTitle');
 }
 
@@ -149,7 +165,9 @@ function applyStaticI18n() {
     el.placeholder = t(el.dataset.i18nPlaceholder);
   }
   for (const el of document.querySelectorAll('[data-i18n-title]')) {
-    el.title = t(el.dataset.i18nTitle);
+    const label = t(el.dataset.i18nTitle);
+    el.title = label;
+    if (el.hasAttribute('aria-label')) el.setAttribute('aria-label', label);
   }
   renderThemeButton();
   renderConnectionPill();
@@ -287,16 +305,17 @@ function engineLabel(engine) {
 
 function renderConnectionPill() {
   const pill = $('connection-pill');
+  const dot = $('connection-dot');
   if (!pill) return;
   if (state.connectionStatus === 'live') {
     pill.textContent = t('live');
-    pill.className = 'pill pill-ok';
+    if (dot) dot.className = 'live-dot ok';
   } else if (state.connectionStatus === 'reconnecting') {
     pill.textContent = t('reconnecting');
-    pill.className = 'pill pill-warn';
+    if (dot) dot.className = 'live-dot warn';
   } else {
     pill.textContent = t('connecting');
-    pill.className = 'pill pill-muted';
+    if (dot) dot.className = 'live-dot';
   }
 }
 
@@ -355,10 +374,12 @@ function openSplitWorkspace({ initialUrls = null, layout = null } = {}) {
 
   state.splitActive = true;
   state.splitZoomId = null;
-  $('single-workspace').classList.add('hidden');
+  $('workspace-stage')?.classList.add('hidden');
   $('split-shell').classList.remove('hidden');
-  $('btn-split').classList.add('btn-primary');
-  $('btn-split').classList.remove('btn-secondary');
+  $('btn-split').classList.add('active');
+  $('btn-toggle-roster')?.classList.add('hidden');
+  $('btn-toggle-inspector')?.classList.add('hidden');
+  $('topbar-divider-inspector')?.classList.add('hidden');
   renderSplitWorkspace();
 }
 
@@ -366,10 +387,13 @@ function closeSplitWorkspace() {
   state.splitActive = false;
   state.splitZoomId = null;
   $('split-shell').classList.add('hidden');
-  $('single-workspace').classList.remove('hidden');
+  $('workspace-stage')?.classList.remove('hidden');
+  $('btn-split').classList.remove('active');
+  $('btn-toggle-roster')?.classList.remove('hidden');
+  $('btn-toggle-inspector')?.classList.remove('hidden');
+  $('topbar-divider-inspector')?.classList.remove('hidden');
   $('split-grid').innerHTML = '';
-  $('btn-split').classList.remove('btn-primary');
-  $('btn-split').classList.add('btn-secondary');
+  clampPanelWidths();
 }
 
 function renderSplitWorkspace() {
@@ -472,16 +496,13 @@ function renderTopbar() {
     switcher.appendChild(opt);
   }
   if (curEntry) switcher.value = curEntry.url;
-
-  $('project-root').textContent = state.swarm.projectRoot;
-  $('runtime-pill').textContent =
-    state.swarm.runtimeMode === 'persistent' ? 'ACP × App-Server' : 'Batch CLI';
+  switcher.title = `${state.swarm.projectRoot} — ${t('switchProjectTitle')}`;
 
   const used = state.swarm.autoDispatchesUsed;
   const max = state.swarm.maxAutoDispatches;
   const budgetEl = $('budget-pill');
   budgetEl.textContent = IS_PANE_MODE ? `${used}/${max}` : t('autoTurns', { used, max });
-  budgetEl.className = `pill clickable-pill ${used >= max ? 'pill-warn' : 'pill-muted'}`;
+  budgetEl.className = `metric-btn ${used >= max ? 'warn' : ''}`.trim();
 
   const homeBtn = $('btn-home');
   if (homeBtn) {
@@ -494,7 +515,15 @@ function renderTopbar() {
   }
 
   $('approval-mode-select').value = state.swarm.approvalMode || 'auto-safe';
-  $('btn-pause').textContent = state.swarm.paused ? t('resume') : t('pause');
+  const pauseLabel = $('pause-label');
+  const pauseIcon = $('pause-icon');
+  if (pauseLabel) pauseLabel.textContent = state.swarm.paused ? t('resume') : t('pause');
+  if (pauseIcon) {
+    pauseIcon.innerHTML = state.swarm.paused
+      ? '<polygon points="6 4 20 12 6 20 6 4"></polygon>'
+      : '<rect x="6" y="4" width="4" height="16" rx="1"></rect><rect x="14" y="4" width="4" height="16" rx="1"></rect>';
+  }
+  $('btn-pause').classList.toggle('active', Boolean(state.swarm.paused));
 
   const leaderSel = $('leader-select');
   const alive = state.members.filter((m) => m.status !== 'killed');
@@ -506,6 +535,13 @@ function renderTopbar() {
     leaderSel.appendChild(opt);
   }
   leaderSel.value = state.swarm.leaderMemberId || '';
+
+  const routeHint = $('composer-route-hint');
+  if (routeHint) {
+    routeHint.textContent = state.swarm.leaderMemberId
+      ? `${t('leaderLabel')}: @${state.swarm.leaderMemberId}`
+      : t('peerModeOption');
+  }
 
   const banner = $('pause-banner');
   if (state.swarm.paused) {
@@ -624,8 +660,8 @@ function renderRoster() {
         <span>·</span>
         <span>${m.totalTurns}t (${fmtTokens(m.totalInputTokens)}/${fmtTokens(m.totalOutputTokens)})</span>
       </div>
-      <div class="muted tiny">${escapeHtml(m.role)}${m.forkedFrom ? ` · ${escapeHtml(t('forkedFrom', { src: m.forkedFrom }))}` : ''}</div>
-      ${m.status === 'active' && liveActivity ? `<div class="member-activity">⚡ ${escapeHtml(liveActivity)}</div>` : ''}
+      <div class="member-role-line">${escapeHtml(m.role)}${m.forkedFrom ? ` · ${escapeHtml(t('forkedFrom', { src: m.forkedFrom }))}` : ''}</div>
+      ${m.status === 'active' && liveActivity ? `<div class="member-activity">${escapeHtml(liveActivity)}</div>` : ''}
       ${m.pendingWake && m.status !== 'active' ? `<div class="muted tiny">${escapeHtml(t('queuedPrefix', { reason: m.wakeReason || 'pending' }))}</div>` : ''}
       ${m.lastError ? `<div class="member-error">${escapeHtml(m.lastError)}</div>` : ''}
       <div class="member-actions">
@@ -725,16 +761,28 @@ function renderBoard({ scrollToBottom = false } = {}) {
       p.authorEngine === 'agy' || p.authorEngine === 'codex' || p.authorEngine === 'human'
         ? `pill-${p.authorEngine}`
         : 'pill-muted';
+    const avatarClass =
+      p.authorEngine === 'agy' || p.authorEngine === 'codex' || p.authorEngine === 'human'
+        ? p.authorEngine
+        : 'system';
+    const avatarChar =
+      p.authorEngine === 'agy'
+        ? 'G'
+        : p.authorEngine === 'codex'
+          ? 'C'
+          : p.authorEngine === 'human'
+            ? 'H'
+            : 'S';
     card.innerHTML = `
       <div class="post-header">
         <div class="post-author-group">
-          <span class="post-id">#${p.id}</span>
+          <span class="avatar-dot ${avatarClass}">${avatarChar}</span>
           <span class="post-author">@${escapeHtml(p.author)}</span>
           <span class="pill pill-xs ${badgeClass}">${escapeHtml(engineLabel(p.authorEngine))}</span>
-          ${p.kind === 'auto_reply' ? '<span class="pill pill-xs pill-muted">auto-post</span>' : ''}
+          ${p.kind === 'auto_reply' ? '<span class="pill pill-xs pill-muted">auto</span>' : ''}
           ${mentionsHtml ? `<span class="muted">→</span> ${mentionsHtml}` : ''}
         </div>
-        <span class="post-time">${escapeHtml(fmtTime(p.createdAt))}</span>
+        <span class="post-time">#${p.id} · ${escapeHtml(fmtTime(p.createdAt))}</span>
       </div>
       <div class="markdown-body">${renderMarkdown(p.body)}</div>
     `;
@@ -1186,26 +1234,6 @@ $('btn-theme').addEventListener('click', () => {
 
 $('btn-lang').addEventListener('click', () => {
   setLang(state.lang === 'zh' ? 'en' : 'zh');
-});
-
-$('btn-pane-roster')?.addEventListener('click', () => {
-  if (window.innerWidth <= 820) {
-    document.body.classList.toggle('pane-show-roster');
-    document.body.classList.remove('pane-show-inspector');
-  } else {
-    $('single-workspace')?.classList.toggle('hide-roster');
-    clampPanelWidths();
-  }
-});
-
-$('btn-pane-inspector')?.addEventListener('click', () => {
-  if (window.innerWidth <= 820) {
-    document.body.classList.toggle('pane-show-inspector');
-    document.body.classList.remove('pane-show-roster');
-  } else {
-    $('single-workspace')?.classList.toggle('hide-inspector');
-    clampPanelWidths();
-  }
 });
 
 $('btn-split').addEventListener('click', async () => {
@@ -1928,46 +1956,109 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-// ---- Drag-to-Resize Panels & Split Panes (Codex / VS Code style) ----
+// ---- Drag-to-Resize & Drag-to-Collapse Sidebars + Split Panes (AGY × Codex × VS Code) ----
 
-function clampPanelWidths() {
-  if (IS_PANE_MODE) return;
+const LEFT_MIN = 176;
+const LEFT_COLLAPSE = 120;
+const LEFT_MAX = 480;
+const RIGHT_MIN = 250;
+const RIGHT_COLLAPSE = 145;
+const RIGHT_MAX = 580;
+
+function syncSidebarControls() {
   const ws = $('single-workspace');
   if (!ws) return;
-  const total = ws.getBoundingClientRect().width || window.innerWidth;
-  if (total < 400) return;
-  const minBoard = 280;
-  let rW = parseFloat(ws.style.getPropertyValue('--roster-w')) || 290;
-  let iW = parseFloat(ws.style.getPropertyValue('--inspector-w')) || 355;
+  const isNarrowPane = IS_PANE_MODE && window.innerWidth <= 780;
   const hideR = ws.classList.contains('hide-roster');
   const hideI = ws.classList.contains('hide-inspector');
-  const maxAvail = Math.max(200, total - minBoard - 10);
-  if (!hideR && !hideI && rW + iW > maxAvail) {
+  const showLeftBtnActive = isNarrowPane ? document.body.classList.contains('pane-show-roster') : !hideR;
+  const showRightBtnActive = isNarrowPane ? document.body.classList.contains('pane-show-inspector') : !hideI;
+
+  $('btn-toggle-roster')?.classList.toggle('active', showLeftBtnActive);
+  $('btn-toggle-inspector')?.classList.toggle('active', showRightBtnActive);
+  $('edge-grab-left')?.classList.toggle('hidden', isNarrowPane || !hideR);
+  $('edge-grab-right')?.classList.toggle('hidden', isNarrowPane || !hideI);
+}
+
+function clampPanelWidths() {
+  const ws = $('single-workspace');
+  if (!ws) return;
+  if (IS_PANE_MODE && window.innerWidth <= 780) {
+    syncSidebarControls();
+    return;
+  }
+  const stage = $('workspace-stage');
+  const total = (stage?.getBoundingClientRect().width || ws.getBoundingClientRect().width || window.innerWidth);
+  if (total < 400) {
+    syncSidebarControls();
+    return;
+  }
+  const minBoard = 260;
+  let rW = parseFloat(ws.style.getPropertyValue('--roster-w')) || state.lastRosterW || 256;
+  let iW = parseFloat(ws.style.getPropertyValue('--inspector-w')) || state.lastInspectorW || 308;
+  const hideR = ws.classList.contains('hide-roster');
+  const hideI = ws.classList.contains('hide-inspector');
+  const maxAvail = Math.max(0, total - minBoard - 8);
+  if (!hideR && !hideI && maxAvail < LEFT_MIN + RIGHT_MIN) {
+    // Narrow standalone viewport: give center board room by shrinking/fitting gracefully
+    const avail = Math.max(200, total - 180 - 8);
+    const scale = avail / Math.max(1, rW + iW);
+    rW = Math.max(140, Math.floor(rW * scale));
+    iW = Math.max(160, Math.floor(avail - rW));
+  } else if (!hideR && !hideI && rW + iW > maxAvail) {
     const scale = maxAvail / (rW + iW);
-    rW = Math.max(170, Math.floor(rW * scale));
-    iW = Math.max(200, Math.floor(maxAvail - rW));
+    rW = Math.max(LEFT_MIN, Math.floor(rW * scale));
+    iW = Math.max(RIGHT_MIN, Math.floor(maxAvail - rW));
   } else {
-    if (!hideR) rW = Math.max(170, Math.min(520, Math.min(rW, maxAvail)));
-    if (!hideI) iW = Math.max(200, Math.min(640, Math.min(iW, maxAvail)));
+    const avail = Math.max(200, maxAvail);
+    if (!hideR) rW = Math.max(LEFT_MIN, Math.min(LEFT_MAX, Math.min(rW, avail)));
+    if (!hideI) iW = Math.max(RIGHT_MIN, Math.min(RIGHT_MAX, Math.min(iW, avail)));
   }
   ws.style.setProperty('--roster-w', `${Math.round(rW)}px`);
   ws.style.setProperty('--inspector-w', `${Math.round(iW)}px`);
+  syncSidebarControls();
+}
+
+function setSidebarCollapsed(side, collapsed, { persist = true } = {}) {
+  const ws = $('single-workspace');
+  if (!ws) return;
+  if (side === 'left') {
+    ws.classList.toggle('hide-roster', collapsed);
+    if (!collapsed) {
+      ws.style.setProperty('--roster-w', `${Math.round(state.lastRosterW || 256)}px`);
+    }
+    if (persist) savePanelWidths({ rosterHidden: collapsed });
+  } else {
+    ws.classList.toggle('hide-inspector', collapsed);
+    if (!collapsed) {
+      ws.style.setProperty('--inspector-w', `${Math.round(state.lastInspectorW || 308)}px`);
+    }
+    if (persist) savePanelWidths({ inspectorHidden: collapsed });
+  }
+  clampPanelWidths();
 }
 
 function loadSavedLayout() {
-  if (IS_PANE_MODE) return;
+  if (IS_PANE_MODE) {
+    syncSidebarControls();
+    return;
+  }
   try {
     const raw = JSON.parse(localStorage.getItem('swarm-it.panel-widths') || '{}');
     const ws = $('single-workspace');
-    if (ws && Number(raw.rosterW) >= 170 && Number(raw.rosterW) <= 520) {
-      ws.style.setProperty('--roster-w', `${Math.round(raw.rosterW)}px`);
+    if (ws && Number(raw.rosterW) >= LEFT_MIN && Number(raw.rosterW) <= LEFT_MAX) {
+      state.lastRosterW = Math.round(raw.rosterW);
+      ws.style.setProperty('--roster-w', `${state.lastRosterW}px`);
     }
-    if (ws && Number(raw.inspectorW) >= 200 && Number(raw.inspectorW) <= 640) {
-      ws.style.setProperty('--inspector-w', `${Math.round(raw.inspectorW)}px`);
+    if (ws && Number(raw.inspectorW) >= RIGHT_MIN && Number(raw.inspectorW) <= RIGHT_MAX) {
+      state.lastInspectorW = Math.round(raw.inspectorW);
+      ws.style.setProperty('--inspector-w', `${state.lastInspectorW}px`);
     }
+    if (ws && raw.rosterHidden === true) ws.classList.add('hide-roster');
+    if (ws && raw.inspectorHidden === true) ws.classList.add('hide-inspector');
     const sr = JSON.parse(localStorage.getItem('swarm-it.split-ratios') || '{}');
-    if (Number(sr.col) >= 20 && Number(sr.col) <= 80) state.splitColRatio = Number(sr.col);
-    if (Number(sr.row) >= 20 && Number(sr.row) <= 80) state.splitRowRatio = Number(sr.row);
+    if (Number(sr.col) >= 15 && Number(sr.col) <= 85) state.splitColRatio = Number(sr.col);
+    if (Number(sr.row) >= 15 && Number(sr.row) <= 85) state.splitRowRatio = Number(sr.row);
   } catch {
     // Ignore storage errors
   }
@@ -2000,70 +2091,196 @@ function bindSidebarResizers() {
   const ws = $('single-workspace');
   const leftHandle = $('resize-left');
   const rightHandle = $('resize-right');
+  const leftEdge = $('edge-grab-left');
+  const rightEdge = $('edge-grab-right');
+  const rosterPanel = ws?.querySelector('.panel-roster');
+  const inspectorPanel = ws?.querySelector('.panel-inspector');
 
-  const attachDrag = (handle, side) => {
-    if (!handle || !ws) return;
-    handle.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      handle.setPointerCapture(e.pointerId);
-      handle.classList.add('dragging');
-      document.body.classList.add('is-resizing');
-      const rect = ws.getBoundingClientRect();
+  const startDrag = (side, handleEl, startClientX, activePointerId, { fromCollapsedEdge = false } = {}) => {
+    if (!ws) return;
+    handleEl?.classList.add('dragging');
+    document.body.classList.add('is-resizing');
+    const rect = ($('workspace-stage') || ws).getBoundingClientRect();
+    let moved = false;
+    let hasReachedFullOpen = !fromCollapsedEdge;
+    const preDragW = side === 'left' ? state.lastRosterW : state.lastInspectorW;
+    const preDragHidden = side === 'left' ? ws.classList.contains('hide-roster') : ws.classList.contains('hide-inspector');
 
-      const onMove = (ev) => {
+    const onMove = (ev) => {
+      if (ev.pointerId !== activePointerId) return;
+      if (Math.abs(ev.clientX - startClientX) > 4) moved = true;
+
+      if (side === 'left') {
+        const raw = ev.clientX - rect.left;
         const curInspector = ws.classList.contains('hide-inspector')
           ? 0
-          : parseFloat(ws.style.getPropertyValue('--inspector-w')) || 355;
+          : parseFloat(ws.style.getPropertyValue('--inspector-w')) || state.lastInspectorW || 308;
+        const maxLeft = Math.max(LEFT_MIN, Math.min(LEFT_MAX, rect.width - curInspector - 268));
+
+        if (!hasReachedFullOpen) {
+          if (raw < 40) {
+            if (!ws.classList.contains('hide-roster')) setSidebarCollapsed('left', true, { persist: false });
+            return;
+          }
+          if (ws.classList.contains('hide-roster')) ws.classList.remove('hide-roster');
+          const next = Math.max(LEFT_MIN, Math.min(maxLeft, raw));
+          ws.style.setProperty('--roster-w', `${Math.round(next)}px`);
+          state.lastRosterW = Math.round(next);
+          if (raw >= LEFT_MIN) hasReachedFullOpen = true;
+          syncSidebarControls();
+          return;
+        }
+
+        if (raw < LEFT_COLLAPSE) {
+          rosterPanel?.classList.remove('collapsing');
+          if (!ws.classList.contains('hide-roster')) {
+            setSidebarCollapsed('left', true, { persist: false });
+          }
+          return;
+        }
+        if (ws.classList.contains('hide-roster') && raw >= LEFT_COLLAPSE + 24) {
+          ws.classList.remove('hide-roster');
+        }
+        if (!ws.classList.contains('hide-roster')) {
+          rosterPanel?.classList.toggle('collapsing', raw < LEFT_MIN - 8);
+          const next = Math.max(LEFT_MIN, Math.min(maxLeft, raw));
+          ws.style.setProperty('--roster-w', `${Math.round(next)}px`);
+          state.lastRosterW = Math.round(next);
+          syncSidebarControls();
+        }
+      } else {
+        const raw = rect.right - ev.clientX;
         const curRoster = ws.classList.contains('hide-roster')
           ? 0
-          : parseFloat(ws.style.getPropertyValue('--roster-w')) || 290;
-        if (side === 'left') {
-          const maxLeft = Math.max(170, Math.min(520, rect.width - curInspector - 290));
-          const next = Math.max(170, Math.min(maxLeft, ev.clientX - rect.left));
-          ws.style.setProperty('--roster-w', `${Math.round(next)}px`);
-          savePanelWidths({ rosterW: Math.round(next) });
-        } else {
-          const maxRight = Math.max(200, Math.min(640, rect.width - curRoster - 290));
-          const next = Math.max(200, Math.min(maxRight, rect.right - ev.clientX));
+          : parseFloat(ws.style.getPropertyValue('--roster-w')) || state.lastRosterW || 256;
+        const maxRight = Math.max(RIGHT_MIN, Math.min(RIGHT_MAX, rect.width - curRoster - 268));
+
+        if (!hasReachedFullOpen) {
+          if (raw < 40) {
+            if (!ws.classList.contains('hide-inspector')) setSidebarCollapsed('right', true, { persist: false });
+            return;
+          }
+          if (ws.classList.contains('hide-inspector')) ws.classList.remove('hide-inspector');
+          const next = Math.max(RIGHT_MIN, Math.min(maxRight, raw));
           ws.style.setProperty('--inspector-w', `${Math.round(next)}px`);
-          savePanelWidths({ inspectorW: Math.round(next) });
+          state.lastInspectorW = Math.round(next);
+          if (raw >= RIGHT_MIN) hasReachedFullOpen = true;
+          syncSidebarControls();
+          return;
         }
-      };
 
-      const onUp = () => {
-        handle.classList.remove('dragging');
-        document.body.classList.remove('is-resizing');
-        handle.removeEventListener('pointermove', onMove);
-        handle.removeEventListener('pointerup', onUp);
-        handle.removeEventListener('pointercancel', onUp);
-      };
-
-      handle.addEventListener('pointermove', onMove);
-      handle.addEventListener('pointerup', onUp);
-      handle.addEventListener('pointercancel', onUp);
-    });
-
-    handle.addEventListener('dblclick', () => {
-      if (side === 'left') {
-        ws.style.setProperty('--roster-w', '290px');
-        savePanelWidths({ rosterW: 290 });
-      } else {
-        ws.style.setProperty('--inspector-w', '355px');
-        savePanelWidths({ inspectorW: 355 });
+        if (raw < RIGHT_COLLAPSE) {
+          inspectorPanel?.classList.remove('collapsing');
+          if (!ws.classList.contains('hide-inspector')) {
+            setSidebarCollapsed('right', true, { persist: false });
+          }
+          return;
+        }
+        if (ws.classList.contains('hide-inspector') && raw >= RIGHT_COLLAPSE + 24) {
+          ws.classList.remove('hide-inspector');
+        }
+        if (!ws.classList.contains('hide-inspector')) {
+          inspectorPanel?.classList.toggle('collapsing', raw < RIGHT_MIN - 10);
+          const next = Math.max(RIGHT_MIN, Math.min(maxRight, raw));
+          ws.style.setProperty('--inspector-w', `${Math.round(next)}px`);
+          state.lastInspectorW = Math.round(next);
+          syncSidebarControls();
+        }
       }
-    });
+    };
+
+    const cleanup = () => {
+      handleEl?.classList.remove('dragging');
+      rosterPanel?.classList.remove('collapsing');
+      inspectorPanel?.classList.remove('collapsing');
+      document.body.classList.remove('is-resizing');
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+    };
+
+    const onCancel = (ev) => {
+      if (ev.pointerId !== activePointerId) return;
+      cleanup();
+      if (side === 'left') state.lastRosterW = preDragW;
+      else state.lastInspectorW = preDragW;
+      setSidebarCollapsed(side, preDragHidden, { persist: false });
+    };
+
+    const onUp = (ev) => {
+      if (ev.pointerId !== activePointerId) return;
+      cleanup();
+
+      if (fromCollapsedEdge && !moved) {
+        if (side === 'left') state.lastRosterW = preDragW;
+        else state.lastInspectorW = preDragW;
+        setSidebarCollapsed(side, false);
+        return;
+      }
+      if (side === 'left') {
+        const hidden = ws.classList.contains('hide-roster');
+        if (hidden) state.lastRosterW = preDragW;
+        savePanelWidths({ rosterW: state.lastRosterW, rosterHidden: hidden });
+      } else {
+        const hidden = ws.classList.contains('hide-inspector');
+        if (hidden) state.lastInspectorW = preDragW;
+        savePanelWidths({ inspectorW: state.lastInspectorW, inspectorHidden: hidden });
+      }
+      syncSidebarControls();
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
   };
 
-  attachDrag(leftHandle, 'left');
-  attachDrag(rightHandle, 'right');
+  leftHandle?.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    startDrag('left', leftHandle, e.clientX, e.pointerId);
+  });
+  rightHandle?.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    startDrag('right', rightHandle, e.clientX, e.pointerId);
+  });
+  leftEdge?.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    startDrag('left', leftEdge, e.clientX, e.pointerId, { fromCollapsedEdge: true });
+  });
+  rightEdge?.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    startDrag('right', rightEdge, e.clientX, e.pointerId, { fromCollapsedEdge: true });
+  });
+
+  leftHandle?.addEventListener('dblclick', () => {
+    state.lastRosterW = 256;
+    setSidebarCollapsed('left', false);
+    savePanelWidths({ rosterW: 256, rosterHidden: false });
+  });
+  rightHandle?.addEventListener('dblclick', () => {
+    state.lastInspectorW = 308;
+    setSidebarCollapsed('right', false);
+    savePanelWidths({ inspectorW: 308, inspectorHidden: false });
+  });
 
   $('btn-toggle-roster')?.addEventListener('click', () => {
-    ws?.classList.toggle('hide-roster');
-    clampPanelWidths();
+    if (state.splitActive) return;
+    if (IS_PANE_MODE && window.innerWidth <= 780) {
+      document.body.classList.toggle('pane-show-roster');
+      document.body.classList.remove('pane-show-inspector');
+      syncSidebarControls();
+    } else {
+      setSidebarCollapsed('left', !ws.classList.contains('hide-roster'));
+    }
   });
   $('btn-toggle-inspector')?.addEventListener('click', () => {
-    ws?.classList.toggle('hide-inspector');
-    clampPanelWidths();
+    if (state.splitActive) return;
+    if (IS_PANE_MODE && window.innerWidth <= 780) {
+      document.body.classList.toggle('pane-show-inspector');
+      document.body.classList.remove('pane-show-roster');
+      syncSidebarControls();
+    } else {
+      setSidebarCollapsed('right', !ws.classList.contains('hide-inspector'));
+    }
   });
   window.addEventListener('resize', clampPanelWidths);
 }
@@ -2078,38 +2295,108 @@ function bindSplitResizers() {
     if (!handle || !stage || !grid) return;
     handle.addEventListener('pointerdown', (e) => {
       e.preventDefault();
-      handle.setPointerCapture(e.pointerId);
+      const activePointerId = e.pointerId;
+      const preColRatio = state.splitColRatio;
+      const preRowRatio = state.splitRowRatio;
       handle.classList.add('dragging');
       document.body.classList.add('is-resizing');
       if (axis === 'row') document.body.classList.add('is-resizing-row');
       const rect = stage.getBoundingClientRect();
+      let collapseIdx = null;
 
-      const onMove = (ev) => {
-        if (axis === 'col') {
-          const pct = Math.max(20, Math.min(80, ((ev.clientX - rect.left) / Math.max(1, rect.width)) * 100));
-          state.splitColRatio = Math.round(pct * 10) / 10;
-          grid.style.setProperty('--split-col', `${state.splitColRatio}%`);
-          stage.style.setProperty('--split-col', `${state.splitColRatio}%`);
-        } else {
-          const pct = Math.max(20, Math.min(80, ((ev.clientY - rect.top) / Math.max(1, rect.height)) * 100));
-          state.splitRowRatio = Math.round(pct * 10) / 10;
-          grid.style.setProperty('--split-row', `${state.splitRowRatio}%`);
-          stage.style.setProperty('--split-row', `${state.splitRowRatio}%`);
+      const effectiveLayout =
+        state.splitPanes.length <= 1
+          ? 'single'
+          : state.splitPanes.length === 2 && state.splitLayout === 'grid'
+            ? 'cols'
+            : state.splitLayout;
+      const canEdgeClose =
+        state.splitPanes.length === 2 &&
+        ((axis === 'col' && effectiveLayout === 'cols') || (axis === 'row' && effectiveLayout === 'rows'));
+
+      const clearWillClose = () => {
+        for (const el of grid.querySelectorAll('.split-pane.will-close')) {
+          el.classList.remove('will-close');
         }
       };
 
-      const onUp = () => {
-        handle.classList.remove('dragging');
-        document.body.classList.remove('is-resizing', 'is-resizing-row');
-        saveSplitRatios();
-        handle.removeEventListener('pointermove', onMove);
-        handle.removeEventListener('pointerup', onUp);
-        handle.removeEventListener('pointercancel', onUp);
+      const onMove = (ev) => {
+        if (ev.pointerId !== activePointerId) return;
+        const rawPct =
+          axis === 'col'
+            ? ((ev.clientX - rect.left) / Math.max(1, rect.width)) * 100
+            : ((ev.clientY - rect.top) / Math.max(1, rect.height)) * 100;
+
+        clearWillClose();
+        collapseIdx = null;
+
+        let displayPct;
+        if (canEdgeClose && rawPct < 10) {
+          collapseIdx = 0;
+          displayPct = 4;
+          grid.querySelectorAll('.split-pane')[0]?.classList.add('will-close');
+        } else if (canEdgeClose && rawPct > 90) {
+          collapseIdx = 1;
+          displayPct = 96;
+          grid.querySelectorAll('.split-pane')[1]?.classList.add('will-close');
+        } else {
+          displayPct = Math.round(Math.max(15, Math.min(85, rawPct)) * 10) / 10;
+        }
+
+        if (axis === 'col') {
+          state.splitColRatio = displayPct;
+          grid.style.setProperty('--split-col', `${displayPct}%`);
+          stage.style.setProperty('--split-col', `${displayPct}%`);
+        } else {
+          state.splitRowRatio = displayPct;
+          grid.style.setProperty('--split-row', `${displayPct}%`);
+          stage.style.setProperty('--split-row', `${displayPct}%`);
+        }
       };
 
-      handle.addEventListener('pointermove', onMove);
-      handle.addEventListener('pointerup', onUp);
-      handle.addEventListener('pointercancel', onUp);
+      const cleanup = () => {
+        handle.classList.remove('dragging');
+        clearWillClose();
+        document.body.classList.remove('is-resizing', 'is-resizing-row');
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onCancel);
+      };
+
+      const onCancel = (ev) => {
+        if (ev.pointerId !== activePointerId) return;
+        cleanup();
+        state.splitColRatio = preColRatio;
+        state.splitRowRatio = preRowRatio;
+        grid.style.setProperty('--split-col', `${preColRatio}%`);
+        stage.style.setProperty('--split-col', `${preColRatio}%`);
+        grid.style.setProperty('--split-row', `${preRowRatio}%`);
+        stage.style.setProperty('--split-row', `${preRowRatio}%`);
+      };
+
+      const onUp = (ev) => {
+        if (ev.pointerId !== activePointerId) return;
+        cleanup();
+
+        if (collapseIdx !== null && state.splitPanes[collapseIdx]) {
+          const closingId = state.splitPanes[collapseIdx].id;
+          state.splitPanes = state.splitPanes.filter((p) => p.id !== closingId);
+          state.splitColRatio = 50;
+          state.splitRowRatio = 50;
+          saveSplitRatios();
+          if (state.splitPanes.length === 0) {
+            closeSplitWorkspace();
+          } else {
+            renderSplitWorkspace();
+          }
+          return;
+        }
+        saveSplitRatios();
+      };
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onCancel);
     });
 
     handle.addEventListener('dblclick', () => {

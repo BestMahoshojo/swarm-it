@@ -19,222 +19,246 @@
       })();
     </script>
     <link rel="stylesheet" href="/styles.css" />
-    <style>
-      body {
-        overflow-y: auto;
-      }
-      .welcome-shell {
-        min-height: 100vh;
-        display: flex;
-        flex-direction: column;
-        background: var(--bg);
-      }
-      .welcome-main {
-        flex: 1;
-        max-width: 1180px;
-        width: 100%;
-        margin: 0 auto;
-        padding: 26px 22px 42px;
-        display: grid;
-        grid-template-columns: minmax(320px, 430px) minmax(0, 1fr);
-        gap: 22px;
-        align-items: start;
-      }
-      @media (max-width: 860px) {
-        .welcome-main {
-          grid-template-columns: 1fr;
-        }
-      }
-      .welcome-card {
-        background: var(--panel);
-        border: 1px solid var(--border);
-        border-radius: 12px;
-        padding: 18px 20px;
-        display: flex;
-        flex-direction: column;
-        gap: 12px;
-      }
-      .welcome-card h2 {
-        margin: 0;
-        font-size: 14px;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-      }
-      .welcome-hero {
-        margin-bottom: 4px;
-      }
-      .welcome-hero h1 {
-        margin: 0 0 4px 0;
-        font-size: 22px;
-        letter-spacing: -0.02em;
-      }
-      .welcome-hero p {
-        margin: 0;
-        color: var(--muted);
-        font-size: 13px;
-      }
-      .welcome-form {
-        display: flex;
-        flex-direction: column;
-        gap: 10px;
-      }
-      .welcome-form label {
-        display: flex;
-        flex-direction: column;
-        gap: 4px;
-        font-size: 12px;
-        color: var(--muted);
-      }
-      .welcome-right-col {
-        display: flex;
-        flex-direction: column;
-        gap: 16px;
-      }
-      .welcome-list {
-        display: flex;
-        flex-direction: column;
-        gap: 7px;
-        max-height: 270px;
-        overflow-y: auto;
-      }
-      .kbd-row {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 8px;
-        font-size: 11.5px;
-        color: var(--muted);
-      }
-      .kbd-row code {
-        background: var(--panel-alt);
-        border: 1px solid var(--border);
-        border-radius: 4px;
-        padding: 1px 5px;
-        color: var(--text);
-        font-family: var(--mono);
-      }
-    </style>
   </head>
-  <body>
+  <body class="welcome-page">
     <div class="welcome-shell">
+      <!-- Minimal 44px Header -->
       <header class="topbar">
-        <div class="brand">
-          <span class="brand-mark">🐝</span>
-          <div>
-            <div class="brand-title">
-              <span>Swarm it</span>
-              <span class="pill pill-xs pill-muted">v2.4 · Welcome</span>
-            </div>
-            <div id="welcome-subtitle" class="project-root"></div>
+        <div class="topbar-left">
+          <div class="welcome-brand">
+            <span class="welcome-brand-mark" aria-hidden="true">
+              <svg class="icon icon-sm" viewBox="0 0 24 24">
+                <circle cx="8" cy="8" r="2.5"></circle>
+                <circle cx="16" cy="8" r="2.5"></circle>
+                <circle cx="12" cy="16" r="2.5"></circle>
+                <line x1="10.2" y1="9.2" x2="13.8" y2="9.2"></line>
+                <line x1="9.2" y1="10.2" x2="11" y2="13.8"></line>
+                <line x1="14.8" y1="10.2" x2="13" y2="13.8"></line>
+              </svg>
+            </span>
+            <span>Swarm it</span>
           </div>
         </div>
-        <div class="topbar-controls">
-          <button id="btn-welcome-split" class="btn btn-primary btn-sm hidden"></button>
-          <button id="btn-welcome-refresh" class="btn btn-secondary btn-sm"></button>
-          <div class="ui-pref-group">
-            <button id="btn-theme" class="btn btn-secondary btn-sm">◐ Auto</button>
-            <button id="btn-lang" class="btn btn-secondary btn-sm">中文</button>
-          </div>
+        <div class="topbar-right">
+          <button id="btn-welcome-refresh" type="button" class="icon-btn" title="Refresh">
+            <svg class="icon" viewBox="0 0 24 24">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
+              <polyline points="21 3 21 9 15 9"></polyline>
+            </svg>
+            <span id="lbl-refresh">Refresh</span>
+          </button>
+          <span class="topbar-divider"></span>
+          <button id="btn-theme" type="button" class="icon-btn">
+            <svg id="theme-icon" class="icon" viewBox="0 0 24 24">
+              <circle cx="12" cy="12" r="8"></circle>
+              <path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor" stroke="none"></path>
+            </svg>
+            <span id="theme-label">Auto</span>
+          </button>
+          <button id="btn-lang" type="button" class="icon-btn">中文</button>
         </div>
       </header>
 
-      <main class="welcome-main">
-        <!-- Left column: Create / Open Project -->
-        <div style="display:flex;flex-direction:column;gap:16px">
-          <section class="welcome-card">
-            <div class="welcome-hero">
-              <h1 id="hero-title"></h1>
-              <p id="hero-desc"></p>
-            </div>
-
-            <form id="welcome-open-form" class="welcome-form">
-              <label>
-                <span id="lbl-path"></span>
-                <div style="display:flex;gap:6px">
-                  <input id="w-path" required style="flex:1;min-width:0" />
-                  <button type="button" id="btn-fill-cwd" class="btn btn-secondary btn-xs hidden"></button>
-                </div>
-              </label>
-
-              <div class="checkbox-row">
-                <label class="checkbox-label">
-                  <input id="w-create-dir" type="checkbox" checked />
-                  <span id="lbl-create-dir"></span>
-                </label>
-                <label class="checkbox-label">
-                  <input id="w-init-git" type="checkbox" />
-                  <span id="lbl-init-git"></span>
-                </label>
-              </div>
-
-              <div class="form-grid">
-                <label>
-                  <span id="lbl-preset"></span>
-                  <select id="w-preset">
-                    <option value="empty" selected id="opt-empty"></option>
-                    <option value="peers" id="opt-peers"></option>
-                    <option value="codex" id="opt-codex"></option>
-                    <option value="agy" id="opt-agy"></option>
-                  </select>
-                </label>
-                <label>
-                  <span id="lbl-approvals"></span>
-                  <select id="w-approvals">
-                    <option value="auto-safe" id="opt-safe"></option>
-                    <option value="ask-human" id="opt-ask"></option>
-                    <option value="auto-all" id="opt-all"></option>
-                  </select>
-                </label>
-              </div>
-
-              <div id="w-error" class="error-text hidden"></div>
-
-              <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:4px">
-                <button type="button" id="btn-w-newtab" class="btn btn-secondary"></button>
-                <button type="submit" id="btn-w-open" class="btn btn-primary"></button>
-              </div>
-            </form>
-          </section>
-
-          <section class="welcome-card">
-            <h2 id="tips-title"></h2>
-            <div id="tips-body" class="kbd-row"></div>
-          </section>
+      <!-- Spacious Centered VS Code-style Welcome Canvas -->
+      <main class="welcome-container">
+        <div class="welcome-hero-head">
+          <h1>Swarm it</h1>
+          <p id="welcome-subtitle"></p>
         </div>
 
-        <!-- Right column: Running Swarms, Recent Projects, Import from Codex / AGY -->
-        <div class="welcome-right-col">
-          <section class="welcome-card">
-            <h2>
-              <span id="sec-running"></span>
-              <span id="running-count" class="pill pill-xs pill-muted">0</span>
-            </h2>
-            <div id="running-list" class="welcome-list"></div>
-          </section>
+        <!-- Spotlight Banner (inspired by VS Code Agents window card) -->
+        <section class="welcome-spotlight">
+          <div>
+            <div class="welcome-spotlight-eyebrow">
+              <svg class="icon icon-sm" viewBox="0 0 24 24">
+                <rect x="3" y="4" width="18" height="16" rx="2.5"></rect>
+                <line x1="9" y1="4" x2="9" y2="20"></line>
+              </svg>
+              <span id="spotlight-eyebrow"></span>
+              <span class="pill pill-xs pill-muted">v2.5</span>
+            </div>
+            <h2 id="spotlight-title"></h2>
+            <p id="spotlight-desc"></p>
+            <div class="welcome-spotlight-actions">
+              <button id="btn-spotlight-primary" type="button" class="btn btn-primary"></button>
+              <button id="btn-spotlight-secondary" type="button" class="btn btn-secondary hidden"></button>
+            </div>
+          </div>
 
-          <section class="welcome-card">
-            <h2>
-              <span id="sec-recent"></span>
-              <span id="recent-count" class="pill pill-xs pill-muted">0</span>
-            </h2>
-            <div id="recent-list" class="welcome-list"></div>
-          </section>
+          <div class="welcome-spotlight-art" aria-hidden="true">
+            <svg width="232" height="124" viewBox="0 0 232 124" fill="none">
+              <!-- Left mini sidebar -->
+              <rect x="4" y="4" width="60" height="116" rx="7" fill="var(--bg-sidebar)" stroke="var(--border-hairline)" />
+              <rect x="11" y="13" width="38" height="6" rx="3" fill="var(--btn-primary-bg)" opacity="0.82" />
+              <circle cx="15" cy="32" r="3" fill="var(--gemini)" />
+              <rect x="22" y="29" width="34" height="5" rx="2.5" fill="var(--muted)" opacity="0.45" />
+              <circle cx="15" cy="46" r="3" fill="var(--codex)" />
+              <rect x="22" y="43" width="30" height="5" rx="2.5" fill="var(--muted)" opacity="0.45" />
+              <circle cx="15" cy="60" r="3" fill="var(--human)" />
+              <rect x="22" y="57" width="26" height="5" rx="2.5" fill="var(--muted)" opacity="0.35" />
+              <rect x="11" y="96" width="46" height="5" rx="2.5" fill="var(--border-subtle)" />
+              <rect x="11" y="106" width="36" height="5" rx="2.5" fill="var(--border-subtle)" />
+              <!-- Center canvas -->
+              <rect x="70" y="4" width="158" height="116" rx="7" fill="var(--bg-canvas)" stroke="var(--border-hairline)" />
+              <rect x="82" y="14" width="96" height="16" rx="6" fill="var(--bg-bubble-human)" />
+              <rect x="88" y="20" width="64" height="4" rx="2" fill="var(--muted)" opacity="0.55" />
+              <circle cx="86" cy="44" r="3.5" fill="var(--gemini)" />
+              <rect x="94" y="41" width="108" height="4.5" rx="2.2" fill="var(--text)" opacity="0.22" />
+              <rect x="94" y="50" width="84" height="4" rx="2" fill="var(--muted)" opacity="0.32" />
+              <circle cx="86" cy="67" r="3.5" fill="var(--codex)" />
+              <rect x="94" y="64" width="114" height="4.5" rx="2.2" fill="var(--text)" opacity="0.22" />
+              <rect x="94" y="73" width="76" height="4" rx="2" fill="var(--muted)" opacity="0.32" />
+              <!-- Floating composer pill -->
+              <rect x="80" y="92" width="138" height="20" rx="10" fill="var(--bg-elevated)" stroke="var(--border-subtle)" />
+              <rect x="90" y="100" width="62" height="4" rx="2" fill="var(--muted)" opacity="0.4" />
+              <circle cx="207" cy="102" r="6" fill="var(--btn-primary-bg)" />
+            </svg>
+          </div>
+        </section>
 
-          <section class="welcome-card">
-            <h2>
-              <span id="sec-import"></span>
-              <div style="display:flex;gap:4px">
-                <button type="button" class="btn btn-primary btn-xs" data-filter="all" id="flt-all"></button>
-                <button type="button" class="btn btn-secondary btn-xs" data-filter="codex">Codex</button>
-                <button type="button" class="btn btn-secondary btn-xs" data-filter="agy">AGY / Gemini</button>
+        <!-- Airy 2-Column VS Code Grid -->
+        <div class="welcome-columns">
+          <!-- Left Column: Start + Recent -->
+          <div>
+            <section class="welcome-section">
+              <div class="welcome-section-head">
+                <h3 id="sec-start"></h3>
               </div>
-            </h2>
-            <p id="import-note" class="muted tiny"></p>
-            <div id="import-list" class="welcome-list"></div>
-          </section>
+              <div class="welcome-start-list">
+                <button id="act-open-folder" type="button" class="welcome-start-link">
+                  <svg class="icon" viewBox="0 0 24 24">
+                    <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
+                  </svg>
+                  <span id="lbl-start-open"></span>
+                </button>
+                <button id="act-new-folder" type="button" class="welcome-start-link">
+                  <svg class="icon" viewBox="0 0 24 24">
+                    <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
+                    <line x1="12" y1="10" x2="12" y2="16"></line>
+                    <line x1="9" y1="13" x2="15" y2="13"></line>
+                  </svg>
+                  <span id="lbl-start-new"></span>
+                </button>
+                <button id="act-import-jump" type="button" class="welcome-start-link">
+                  <svg class="icon" viewBox="0 0 24 24">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                    <polyline points="7 10 12 15 17 10"></polyline>
+                    <line x1="12" y1="15" x2="12" y2="3"></line>
+                  </svg>
+                  <span id="lbl-start-import"></span>
+                </button>
+                <button id="act-open-split" type="button" class="welcome-start-link hidden">
+                  <svg class="icon" viewBox="0 0 24 24">
+                    <rect x="3" y="4" width="18" height="16" rx="2.5"></rect>
+                    <line x1="12" y1="4" x2="12" y2="20"></line>
+                  </svg>
+                  <span id="lbl-start-split"></span>
+                </button>
+              </div>
+            </section>
+
+            <section class="welcome-section">
+              <div class="welcome-section-head">
+                <h3 id="sec-recent"></h3>
+              </div>
+              <div id="recent-list" class="welcome-recent-list"></div>
+            </section>
+          </div>
+
+          <!-- Right Column: Running Swarms + Walkthrough-style Codex / AGY Import -->
+          <div>
+            <section id="sec-running-wrap" class="welcome-section hidden">
+              <div class="welcome-section-head">
+                <h3 id="sec-running"></h3>
+                <span id="running-count" class="pill pill-xs pill-ok">0</span>
+              </div>
+              <div id="running-list" class="welcome-cards-stack"></div>
+            </section>
+
+            <section id="sec-import-wrap" class="welcome-section">
+              <div class="welcome-section-head">
+                <h3 id="sec-import"></h3>
+                <div class="welcome-filter-pills">
+                  <button type="button" class="welcome-filter-pill active" data-filter="all" id="flt-all"></button>
+                  <button type="button" class="welcome-filter-pill" data-filter="codex">Codex</button>
+                  <button type="button" class="welcome-filter-pill" data-filter="agy">AGY</button>
+                </div>
+              </div>
+              <div id="import-list" class="welcome-cards-stack"></div>
+              <div id="import-more-wrap" style="margin-top:8px" class="hidden">
+                <button id="btn-import-more" type="button" class="welcome-start-link" style="font-size:12.5px;padding:4px 6px"></button>
+              </div>
+            </section>
+          </div>
         </div>
       </main>
+
+      <!-- Subtle VS Code-style Bottom Status Strip -->
+      <footer class="welcome-statusbar">
+        <div style="display:flex;align-items:center;gap:8px">
+          <span id="status-dot" class="live-dot"></span>
+          <span id="status-left"></span>
+        </div>
+        <div id="status-right"></div>
+      </footer>
+    </div>
+
+    <!-- Clean Modal: Open / Create Project (triggered from Start links) -->
+    <div id="welcome-open-modal" class="modal-backdrop hidden">
+      <div class="modal">
+        <div class="modal-header">
+          <h3 id="modal-open-title"></h3>
+          <button id="btn-w-modal-close" type="button" class="btn btn-ghost btn-xs">✕</button>
+        </div>
+        <form id="welcome-open-form" class="modal-body">
+          <label>
+            <span id="lbl-path"></span>
+            <div style="display:flex;gap:6px">
+              <input id="w-path" required style="flex:1;min-width:0" />
+              <button type="button" id="btn-fill-cwd" class="btn btn-secondary btn-xs hidden"></button>
+            </div>
+          </label>
+
+          <div class="checkbox-row">
+            <label class="checkbox-label">
+              <input id="w-create-dir" type="checkbox" checked />
+              <span id="lbl-create-dir"></span>
+            </label>
+            <label class="checkbox-label">
+              <input id="w-init-git" type="checkbox" />
+              <span id="lbl-init-git"></span>
+            </label>
+          </div>
+
+          <div class="form-grid">
+            <label>
+              <span id="lbl-preset"></span>
+              <select id="w-preset">
+                <option value="empty" selected id="opt-empty"></option>
+                <option value="peers" id="opt-peers"></option>
+                <option value="codex" id="opt-codex"></option>
+                <option value="agy" id="opt-agy"></option>
+              </select>
+            </label>
+            <label>
+              <span id="lbl-approvals"></span>
+              <select id="w-approvals">
+                <option value="auto-safe" id="opt-safe"></option>
+                <option value="ask-human" id="opt-ask"></option>
+                <option value="auto-all" id="opt-all"></option>
+              </select>
+            </label>
+          </div>
+
+          <div id="w-error" class="error-text hidden"></div>
+
+          <div class="modal-footer">
+            <button type="button" id="btn-w-modal-cancel" class="btn btn-ghost"></button>
+            <button type="button" id="btn-w-newtab" class="btn btn-secondary"></button>
+            <button type="submit" id="btn-w-open" class="btn btn-primary"></button>
+          </div>
+        </form>
+      </div>
     </div>
 
     <div id="toast" class="toast hidden"></div>

@@ -1,4 +1,4 @@
-# Swarm it v2.4 🐝
+# Swarm it v2.5 🐝
 
 **Peer-equal, leader-selectable, multi-project local Swarm bridging Google Antigravity (`agy acp` / Gemini) and OpenAI Codex (`codex app-server` / GPT) — without duplicating native agent memory or losing any official agent superpower.**
 
@@ -6,14 +6,14 @@ Zero runtime npm dependencies. Built on Node.js `node:sqlite`, `node:http` (REST
 
 ---
 
-## Design Philosophy (v2.3)
+## Design Philosophy (v2.5)
 
 - **Native Agent Assets Stay Native**: Codex keeps its official `~/.codex/memories/`, skills, plugins, configured MCPs, and OS sandbox; AGY keeps its official skills, plugins, rules, MCPs, `/browser`, and subagents. **Swarm it only maintains the shared team layer**: Shared Message Board, Shared Task Board, Shared Project Memory (`shared.md`), Roster, Worktrees, and Approvals.
 - **Leaderless Peer Mode by Default · Imported Projects Keep Original AI as Leader**: Fresh Swarms default to **Peer Mode (`peers`, no Leader)** so Gemini & Codex collaborate as equals. Projects imported from **Codex (`~/.codex`)** or **Antigravity (`~/.gemini/antigravity`)** via `swarmit import` or the Web UI automatically assign the original AI as default Leader and attach its native session ID.
 - **Dynamic Team Self-Organization & Tunable Limits**: Humans *and* AIs (via `member_add`, `member_fork`, `member_update`, `member_remove`, `leader_set`) can rename AI handles, switch role identities/briefs/models, or retire teammates. Auto-turn limits, max team size, per-turn timeout, and project goals are live-tunable in Web UI (`⚙`), CLI (`swarmit set`), and TUI (`/config`).
 - **True Multi-Pane Tiling (Terminal + Web) + Bilingual & 3-Mode Theme**:
   - **tmux-Style Terminal TUI (`swarmit attach --split` / `Ctrl+B %` / `"`)**: Tile up to 4 live Swarm Hubs side-by-side, top-bottom, or in a 2×2 grid inside one terminal with CJK alignment, `Ctrl+B z` zoom, `Ctrl+B x` close pane, `Ctrl+B w/i` switch/import, and `Ctrl+B d` detach.
-  - **Web Dashboard**: Instant **English / 中文** switcher, **System / Light / Dark** theme toggle, **⊞ Split** multi-project tiled workspace (2-Col / 2-Row / 2×2 Grid), **Projects** manager (Running / Create / Import from Codex & AGY), **Member Edit** modal, and **⚙ Settings** modal.
+  - **Calm Studio Web Workspace & VS Code-Style Welcome Home (v2.5)**: Minimal 44px monochrome header, borderless AGY/Codex-inspired sidebars with **drag-to-collapse** (drag all the way to edge to hide; drag back out from the screen edge or click the sidebar icon to restore pre-drag width), floating rounded composer card, segmented inspector rail, **drag-to-close split panes** (2-Col / 2-Row / 2×2 Grid), instant **English / 中文** switcher, **System / Light / Dark** theme toggle, and clean VS Code-inspired Welcome Launcher.
 
 ---
 
