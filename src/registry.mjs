@@ -13,6 +13,14 @@ export function getProjectsRegistryDir() {
   return path.join(getGlobalHomeDir(), 'projects');
 }
 
+export function getLauncherFilePath() {
+  return path.join(getGlobalHomeDir(), 'launcher.json');
+}
+
+export function getRecentDir() {
+  return path.join(getGlobalHomeDir(), 'recent');
+}
+
 export function isPidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
@@ -102,7 +110,118 @@ export function registerProject({ name, projectRoot, port, url, pid, startedAt }
     startedAt: startedAt || new Date().toISOString(),
   };
   atomicWriteJson(entryFilePath(root), entry);
+  recordRecentProject({ name: entry.name, projectRoot: root, lastOpenedAt: entry.startedAt });
   return entry;
+}
+
+export function recordRecentProject({ name, projectRoot, lastOpenedAt } = {}) {
+  if (!projectRoot) return;
+  const root = canonicalPath(projectRoot);
+  const hash = crypto.createHash('sha256').update(root).digest('hex').slice(0, 20);
+  const file = path.join(getRecentDir(), `${hash}.json`);
+  try {
+    atomicWriteJson(file, {
+      name: name || path.basename(root),
+      projectRoot: root,
+      lastOpenedAt: lastOpenedAt || new Date().toISOString(),
+    });
+  } catch {
+    // Non-fatal
+  }
+}
+
+export function listRecentProjects() {
+  const dir = getRecentDir();
+  if (!fs.existsSync(dir)) return [];
+  let files;
+  try {
+    files = fs.readdirSync(dir).filter((f) => f.endsWith('.json'));
+  } catch {
+    return [];
+  }
+  const running = listRunningProjects();
+  const out = [];
+  for (const f of files) {
+    const full = path.join(dir, f);
+    let item;
+    try {
+      item = JSON.parse(fs.readFileSync(full, 'utf8'));
+    } catch {
+      continue;
+    }
+    if (!item?.projectRoot) continue;
+    try {
+      if (!fs.existsSync(item.projectRoot) || !fs.statSync(item.projectRoot).isDirectory()) {
+        fs.unlinkSync(full);
+        continue;
+      }
+    } catch {
+      continue;
+    }
+    const root = canonicalPath(item.projectRoot);
+    const live = running.find((r) => canonicalPath(r.projectRoot) === root);
+    out.push({
+      name: item.name || path.basename(root),
+      projectRoot: root,
+      lastOpenedAt: item.lastOpenedAt || '',
+      alreadyRunning: Boolean(live),
+      liveUrl: live?.url || null,
+    });
+  }
+  out.sort((a, b) => String(b.lastOpenedAt || '').localeCompare(String(a.lastOpenedAt || '')));
+  return out.slice(0, 30);
+}
+
+export function removeRecentProject(projectRoot) {
+  if (!projectRoot) return;
+  const root = canonicalPath(projectRoot);
+  const hash = crypto.createHash('sha256').update(root).digest('hex').slice(0, 20);
+  const file = path.join(getRecentDir(), `${hash}.json`);
+  try {
+    if (fs.existsSync(file)) fs.unlinkSync(file);
+  } catch {
+    // Ignore
+  }
+}
+
+export function registerLauncher({ port, url, pid, startedAt }) {
+  const entry = {
+    port: Number(port),
+    url,
+    pid: Number(pid),
+    startedAt: startedAt || new Date().toISOString(),
+  };
+  atomicWriteJson(getLauncherFilePath(), entry);
+  return entry;
+}
+
+export function getRunningLauncher() {
+  const file = getLauncherFilePath();
+  if (!fs.existsSync(file)) return null;
+  try {
+    const entry = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (entry?.pid && isPidAlive(entry.pid) && entry.url) return entry;
+    fs.unlinkSync(file);
+  } catch {
+    try {
+      fs.unlinkSync(file);
+    } catch {
+      // Ignore
+    }
+  }
+  return null;
+}
+
+export function unregisterLauncher(pid = process.pid) {
+  const file = getLauncherFilePath();
+  try {
+    if (!fs.existsSync(file)) return;
+    const existing = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (pid != null && existing?.pid && existing.pid !== pid) return;
+    fs.unlinkSync(file);
+  } catch {
+    // Ignore
+  }
 }
 
 export function unregisterProject(projectRoot, pid = process.pid) {

@@ -37,9 +37,9 @@ test('v2.2 CLI -help and per-command -help + detached daemon launch (`up -d`)', 
 
   try {
     const mainHelp = await runCli(['-help'], { cwd: projDir, homeDir: regHome });
-    assert.match(mainHelp, /Interactive.*Console \(tmux-style\)/);
+    assert.match(mainHelp, /Welcome Home & Multi-Pane Console/);
     assert.match(mainHelp, /swarmit attach/);
-    assert.match(mainHelp, /\^B %\/" Split/);
+    assert.match(mainHelp, /swarmit up\s+Open VS Code-style Welcome Home/);
 
     const attachHelp = await runCli(['attach', '-help'], { cwd: projDir, homeDir: regHome });
     assert.match(attachHelp, /Ctrl\+B w/);

@@ -29,7 +29,17 @@
           <span class="brand-mark">🐝</span>
           <div>
             <div class="brand-title">
-              Swarm it
+              <span id="brand-name-text">Swarm it</span>
+              <a
+                id="btn-home"
+                class="btn btn-ghost btn-xs hidden"
+                data-i18n="btnHome"
+                data-i18n-title="btnHomeTitle"
+                title="Back to Swarm it Welcome Home"
+                style="text-decoration:none"
+              >
+                🏠
+              </a>
               <select
                 id="project-switcher"
                 class="select-sm project-switcher"
@@ -54,7 +64,7 @@
               >
                 ⊞ Split
               </button>
-              <span id="runtime-pill" class="pill pill-xs pill-muted">v2.3</span>
+              <span id="runtime-pill" class="pill pill-xs pill-muted">v2.4</span>
               <span class="pane-drawer-btns">
                 <button id="btn-pane-roster" class="btn btn-secondary btn-xs" data-i18n="paneToggleTeam">Team</button>
                 <button id="btn-pane-inspector" class="btn btn-secondary btn-xs" data-i18n="paneToggleInspector">Panel</button>
@@ -127,7 +137,7 @@
 
       <div id="approval-inbox" class="approval-inbox hidden"></div>
 
-      <!-- Multi-Pane Split Workspace (tmux-style tiled iframes) -->
+      <!-- Multi-Pane Split Workspace (tmux-style tiled iframes with drag resizers) -->
       <section id="split-shell" class="split-shell hidden">
         <div class="split-toolbar">
           <div class="split-toolbar-group">
@@ -140,7 +150,11 @@
             <button id="btn-split-exit" class="btn btn-ghost btn-xs" data-i18n="splitExit">Exit Split</button>
           </div>
         </div>
-        <div id="split-grid" class="split-grid layout-cols"></div>
+        <div id="split-stage" class="split-stage">
+          <div id="split-grid" class="split-grid layout-cols"></div>
+          <div id="split-resizer-v" class="split-resizer split-resizer-v hidden" title="Drag to resize columns · Double-click to reset"></div>
+          <div id="split-resizer-h" class="split-resizer split-resizer-h hidden" title="Drag to resize rows · Double-click to reset"></div>
+        </div>
       </section>
 
       <main id="single-workspace" class="workspace-grid">
@@ -161,10 +175,18 @@
           <div id="roster-list" class="roster-list"></div>
         </aside>
 
+        <div id="resize-left" class="resizer resizer-v" title="Drag to resize · Double-click to reset"></div>
+
         <!-- Center Panel: Shared Message Board -->
         <section class="panel panel-board">
           <div class="panel-header">
-            <h2 data-i18n="sharedBoard">Shared Message Board</h2>
+            <div style="display:flex;align-items:center;gap:6px">
+              <span class="sidebar-toggle-group">
+                <button id="btn-toggle-roster" type="button" class="btn btn-ghost btn-xs" title="Toggle left roster sidebar">◧</button>
+                <button id="btn-toggle-inspector" type="button" class="btn btn-ghost btn-xs" title="Toggle right inspector sidebar">◨</button>
+              </span>
+              <h2 data-i18n="sharedBoard">Shared Message Board</h2>
+            </div>
             <div class="board-meta">
               <span id="post-count" class="muted">0 posts</span>
               <span id="git-badge" class="pill pill-xs pill-muted"></span>
@@ -195,6 +217,8 @@
             </div>
           </form>
         </section>
+
+        <div id="resize-right" class="resizer resizer-v" title="Drag to resize · Double-click to reset"></div>
 
         <!-- Right Panel: Tasks, Memory & Inspector -->
         <aside class="panel panel-inspector">
@@ -338,10 +362,10 @@
               <label>
                 <span data-i18n="fieldPreset">Team Preset</span>
                 <select id="p-preset">
-                  <option value="peers" selected data-i18n="presetPeers">Peer Swarm</option>
+                  <option value="empty" selected data-i18n="presetEmptyStart">Blank (Choose Roles Inside)</option>
+                  <option value="peers" data-i18n="presetPeers">Peer Swarm</option>
                   <option value="codex" data-i18n="presetCodex">Codex Lead</option>
                   <option value="agy" data-i18n="presetAgy">AGY Lead</option>
-                  <option value="empty" data-i18n="presetEmpty">Empty</option>
                 </select>
               </label>
               <label>

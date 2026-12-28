@@ -2,6 +2,9 @@ window.SWARM_I18N = {
   en: {
     pageTitle: 'Swarm it — Peer-Equal Gemini × Codex Swarm',
     switchProjectTitle: 'Switch between parallel running Swarm projects',
+    btnHome: '🏠',
+    btnHomeTitle: 'Open Swarm it Welcome Home',
+    presetEmptyStart: 'Blank (Choose Roles Inside)',
     btnProjects: 'Projects',
     btnProjectsTitle: 'Create, import, switch, or stop Swarm projects',
     btnSplit: '⊞ Split',
@@ -217,6 +220,9 @@ window.SWARM_I18N = {
   zh: {
     pageTitle: 'Swarm it — Gemini × Codex 平权多智能体协作',
     switchProjectTitle: '在多个并行运行的 Swarm 项目之间快速切换',
+    btnHome: '🏠',
+    btnHomeTitle: '返回 Swarm it 启动主页',
+    presetEmptyStart: '空白进入（稍后自选角色）',
     btnProjects: '项目',
     btnProjectsTitle: '新建、导入、切换或停止并行项目',
     btnSplit: '⊞ 分屏',

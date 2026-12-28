@@ -32,7 +32,10 @@ const state = {
   splitLayout: 'cols', // 'cols' | 'rows' | 'grid'
   splitPanes: [], // [{ id, url }]
   splitZoomId: null,
+  splitColRatio: 50,
+  splitRowRatio: 50,
   nextPaneId: 1,
+  launcherUrl: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -372,6 +375,7 @@ function closeSplitWorkspace() {
 function renderSplitWorkspace() {
   if (!state.splitActive) return;
   const grid = $('split-grid');
+  const stage = $('split-stage');
   const effectiveLayout =
     state.splitPanes.length <= 1
       ? 'single'
@@ -379,6 +383,15 @@ function renderSplitWorkspace() {
         ? 'cols'
         : state.splitLayout;
   grid.className = `split-grid layout-${effectiveLayout}${state.splitZoomId != null ? ' has-zoom' : ''}`;
+  grid.style.setProperty('--split-col', `${state.splitColRatio}%`);
+  grid.style.setProperty('--split-row', `${state.splitRowRatio}%`);
+  stage.style.setProperty('--split-col', `${state.splitColRatio}%`);
+  stage.style.setProperty('--split-row', `${state.splitRowRatio}%`);
+
+  const showV = state.splitZoomId == null && (effectiveLayout === 'cols' || effectiveLayout === 'grid');
+  const showH = state.splitZoomId == null && (effectiveLayout === 'rows' || effectiveLayout === 'grid');
+  $('split-resizer-v').classList.toggle('hidden', !showV);
+  $('split-resizer-h').classList.toggle('hidden', !showH);
 
   for (const btn of document.querySelectorAll('[data-split-layout]')) {
     btn.classList.toggle('btn-primary', btn.dataset.splitLayout === state.splitLayout);
@@ -409,7 +422,7 @@ function renderSplitWorkspace() {
       el.innerHTML = `
         <div class="split-pane-bar">
           <select class="select-sm split-pane-select" data-pane-select="${pane.id}"></select>
-          <div style="display:flex;gap:4px">
+          <div class="split-pane-bar-actions">
             <a class="btn btn-ghost btn-xs split-pane-popout" target="_blank" style="text-decoration:none"></a>
             <button type="button" class="btn btn-ghost btn-xs" data-pane-zoom="${pane.id}"></button>
             <button type="button" class="btn btn-ghost btn-xs" data-pane-close="${pane.id}">✕</button>
@@ -467,8 +480,18 @@ function renderTopbar() {
   const used = state.swarm.autoDispatchesUsed;
   const max = state.swarm.maxAutoDispatches;
   const budgetEl = $('budget-pill');
-  budgetEl.textContent = t('autoTurns', { used, max });
+  budgetEl.textContent = IS_PANE_MODE ? `${used}/${max}` : t('autoTurns', { used, max });
   budgetEl.className = `pill clickable-pill ${used >= max ? 'pill-warn' : 'pill-muted'}`;
+
+  const homeBtn = $('btn-home');
+  if (homeBtn) {
+    if (state.launcherUrl && !IS_PANE_MODE) {
+      homeBtn.href = state.launcherUrl;
+      homeBtn.classList.remove('hidden');
+    } else {
+      homeBtn.classList.add('hidden');
+    }
+  }
 
   $('approval-mode-select').value = state.swarm.approvalMode || 'auto-safe';
   $('btn-pause').textContent = state.swarm.paused ? t('resume') : t('pause');
@@ -1016,6 +1039,7 @@ async function bootstrap() {
   state.rolePresets = data.rolePresets || [];
   state.suggestedModels = data.suggestedModels || { agy: [], codex: [] };
   state.git = data.git || state.git;
+  state.launcherUrl = data.launcherUrl || null;
 
   renderRolePresetButtons();
   renderRoster();
@@ -1165,13 +1189,23 @@ $('btn-lang').addEventListener('click', () => {
 });
 
 $('btn-pane-roster')?.addEventListener('click', () => {
-  document.body.classList.toggle('pane-show-roster');
-  document.body.classList.remove('pane-show-inspector');
+  if (window.innerWidth <= 820) {
+    document.body.classList.toggle('pane-show-roster');
+    document.body.classList.remove('pane-show-inspector');
+  } else {
+    $('single-workspace')?.classList.toggle('hide-roster');
+    clampPanelWidths();
+  }
 });
 
 $('btn-pane-inspector')?.addEventListener('click', () => {
-  document.body.classList.toggle('pane-show-inspector');
-  document.body.classList.remove('pane-show-roster');
+  if (window.innerWidth <= 820) {
+    document.body.classList.toggle('pane-show-inspector');
+    document.body.classList.remove('pane-show-roster');
+  } else {
+    $('single-workspace')?.classList.toggle('hide-inspector');
+    clampPanelWidths();
+  }
 });
 
 $('btn-split').addEventListener('click', async () => {
@@ -1894,12 +1928,220 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
+// ---- Drag-to-Resize Panels & Split Panes (Codex / VS Code style) ----
+
+function clampPanelWidths() {
+  if (IS_PANE_MODE) return;
+  const ws = $('single-workspace');
+  if (!ws) return;
+  const total = ws.getBoundingClientRect().width || window.innerWidth;
+  if (total < 400) return;
+  const minBoard = 280;
+  let rW = parseFloat(ws.style.getPropertyValue('--roster-w')) || 290;
+  let iW = parseFloat(ws.style.getPropertyValue('--inspector-w')) || 355;
+  const hideR = ws.classList.contains('hide-roster');
+  const hideI = ws.classList.contains('hide-inspector');
+  const maxAvail = Math.max(200, total - minBoard - 10);
+  if (!hideR && !hideI && rW + iW > maxAvail) {
+    const scale = maxAvail / (rW + iW);
+    rW = Math.max(170, Math.floor(rW * scale));
+    iW = Math.max(200, Math.floor(maxAvail - rW));
+  } else {
+    if (!hideR) rW = Math.max(170, Math.min(520, Math.min(rW, maxAvail)));
+    if (!hideI) iW = Math.max(200, Math.min(640, Math.min(iW, maxAvail)));
+  }
+  ws.style.setProperty('--roster-w', `${Math.round(rW)}px`);
+  ws.style.setProperty('--inspector-w', `${Math.round(iW)}px`);
+}
+
+function loadSavedLayout() {
+  if (IS_PANE_MODE) return;
+  try {
+    const raw = JSON.parse(localStorage.getItem('swarm-it.panel-widths') || '{}');
+    const ws = $('single-workspace');
+    if (ws && Number(raw.rosterW) >= 170 && Number(raw.rosterW) <= 520) {
+      ws.style.setProperty('--roster-w', `${Math.round(raw.rosterW)}px`);
+    }
+    if (ws && Number(raw.inspectorW) >= 200 && Number(raw.inspectorW) <= 640) {
+      ws.style.setProperty('--inspector-w', `${Math.round(raw.inspectorW)}px`);
+    }
+    const sr = JSON.parse(localStorage.getItem('swarm-it.split-ratios') || '{}');
+    if (Number(sr.col) >= 20 && Number(sr.col) <= 80) state.splitColRatio = Number(sr.col);
+    if (Number(sr.row) >= 20 && Number(sr.row) <= 80) state.splitRowRatio = Number(sr.row);
+  } catch {
+    // Ignore storage errors
+  }
+  clampPanelWidths();
+}
+
+function savePanelWidths(patch) {
+  if (IS_PANE_MODE) return;
+  try {
+    const cur = JSON.parse(localStorage.getItem('swarm-it.panel-widths') || '{}');
+    localStorage.setItem('swarm-it.panel-widths', JSON.stringify({ ...cur, ...patch }));
+  } catch {
+    // Ignore
+  }
+}
+
+function saveSplitRatios() {
+  if (IS_PANE_MODE) return;
+  try {
+    localStorage.setItem(
+      'swarm-it.split-ratios',
+      JSON.stringify({ col: state.splitColRatio, row: state.splitRowRatio })
+    );
+  } catch {
+    // Ignore
+  }
+}
+
+function bindSidebarResizers() {
+  const ws = $('single-workspace');
+  const leftHandle = $('resize-left');
+  const rightHandle = $('resize-right');
+
+  const attachDrag = (handle, side) => {
+    if (!handle || !ws) return;
+    handle.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      handle.setPointerCapture(e.pointerId);
+      handle.classList.add('dragging');
+      document.body.classList.add('is-resizing');
+      const rect = ws.getBoundingClientRect();
+
+      const onMove = (ev) => {
+        const curInspector = ws.classList.contains('hide-inspector')
+          ? 0
+          : parseFloat(ws.style.getPropertyValue('--inspector-w')) || 355;
+        const curRoster = ws.classList.contains('hide-roster')
+          ? 0
+          : parseFloat(ws.style.getPropertyValue('--roster-w')) || 290;
+        if (side === 'left') {
+          const maxLeft = Math.max(170, Math.min(520, rect.width - curInspector - 290));
+          const next = Math.max(170, Math.min(maxLeft, ev.clientX - rect.left));
+          ws.style.setProperty('--roster-w', `${Math.round(next)}px`);
+          savePanelWidths({ rosterW: Math.round(next) });
+        } else {
+          const maxRight = Math.max(200, Math.min(640, rect.width - curRoster - 290));
+          const next = Math.max(200, Math.min(maxRight, rect.right - ev.clientX));
+          ws.style.setProperty('--inspector-w', `${Math.round(next)}px`);
+          savePanelWidths({ inspectorW: Math.round(next) });
+        }
+      };
+
+      const onUp = () => {
+        handle.classList.remove('dragging');
+        document.body.classList.remove('is-resizing');
+        handle.removeEventListener('pointermove', onMove);
+        handle.removeEventListener('pointerup', onUp);
+        handle.removeEventListener('pointercancel', onUp);
+      };
+
+      handle.addEventListener('pointermove', onMove);
+      handle.addEventListener('pointerup', onUp);
+      handle.addEventListener('pointercancel', onUp);
+    });
+
+    handle.addEventListener('dblclick', () => {
+      if (side === 'left') {
+        ws.style.setProperty('--roster-w', '290px');
+        savePanelWidths({ rosterW: 290 });
+      } else {
+        ws.style.setProperty('--inspector-w', '355px');
+        savePanelWidths({ inspectorW: 355 });
+      }
+    });
+  };
+
+  attachDrag(leftHandle, 'left');
+  attachDrag(rightHandle, 'right');
+
+  $('btn-toggle-roster')?.addEventListener('click', () => {
+    ws?.classList.toggle('hide-roster');
+    clampPanelWidths();
+  });
+  $('btn-toggle-inspector')?.addEventListener('click', () => {
+    ws?.classList.toggle('hide-inspector');
+    clampPanelWidths();
+  });
+  window.addEventListener('resize', clampPanelWidths);
+}
+
+function bindSplitResizers() {
+  const stage = $('split-stage');
+  const grid = $('split-grid');
+  const vHandle = $('split-resizer-v');
+  const hHandle = $('split-resizer-h');
+
+  const attachSplitDrag = (handle, axis) => {
+    if (!handle || !stage || !grid) return;
+    handle.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      handle.setPointerCapture(e.pointerId);
+      handle.classList.add('dragging');
+      document.body.classList.add('is-resizing');
+      if (axis === 'row') document.body.classList.add('is-resizing-row');
+      const rect = stage.getBoundingClientRect();
+
+      const onMove = (ev) => {
+        if (axis === 'col') {
+          const pct = Math.max(20, Math.min(80, ((ev.clientX - rect.left) / Math.max(1, rect.width)) * 100));
+          state.splitColRatio = Math.round(pct * 10) / 10;
+          grid.style.setProperty('--split-col', `${state.splitColRatio}%`);
+          stage.style.setProperty('--split-col', `${state.splitColRatio}%`);
+        } else {
+          const pct = Math.max(20, Math.min(80, ((ev.clientY - rect.top) / Math.max(1, rect.height)) * 100));
+          state.splitRowRatio = Math.round(pct * 10) / 10;
+          grid.style.setProperty('--split-row', `${state.splitRowRatio}%`);
+          stage.style.setProperty('--split-row', `${state.splitRowRatio}%`);
+        }
+      };
+
+      const onUp = () => {
+        handle.classList.remove('dragging');
+        document.body.classList.remove('is-resizing', 'is-resizing-row');
+        saveSplitRatios();
+        handle.removeEventListener('pointermove', onMove);
+        handle.removeEventListener('pointerup', onUp);
+        handle.removeEventListener('pointercancel', onUp);
+      };
+
+      handle.addEventListener('pointermove', onMove);
+      handle.addEventListener('pointerup', onUp);
+      handle.addEventListener('pointercancel', onUp);
+    });
+
+    handle.addEventListener('dblclick', () => {
+      if (axis === 'col') state.splitColRatio = 50;
+      else state.splitRowRatio = 50;
+      saveSplitRatios();
+      renderSplitWorkspace();
+    });
+  };
+
+  attachSplitDrag(vHandle, 'col');
+  attachSplitDrag(hHandle, 'row');
+}
+
 // ---- Init ----
 state.lang = detectInitialLang();
 state.themePref = detectInitialTheme();
 applyTheme(state.themePref, { persist: false });
 applyStaticI18n();
+loadSavedLayout();
+bindSidebarResizers();
+bindSplitResizers();
 
-bootstrap().then(connectSse).catch((err) => {
-  showToast(`Failed to connect: ${err.message}`);
-});
+bootstrap()
+  .then(() => {
+    connectSse();
+    if (!IS_PANE_MODE && urlParams.get('split') === '1') {
+      const qUrls = urlParams.get('urls');
+      const initialUrls = qUrls ? qUrls.split(',').filter(Boolean) : null;
+      openSplitWorkspace({ initialUrls });
+    }
+  })
+  .catch((err) => {
+    showToast(`Failed to connect: ${err.message}`);
+  });

@@ -232,11 +232,11 @@ test('v2.3 default peer mode vs Codex & AGY project discovery/import (original A
     const { url: hostUrl } = await hostHub.start();
     const hostClient = new SwarmClient({ url: hostUrl });
 
-    // 2. Normal spawned project defaults to Leaderless Peer Mode (leaderMemberId === null)!
+    // 2. Normal spawned project defaults to Blank & Leaderless (no forced roles, no leader)!
     const freshRes = await hostClient.spawnProject({ projectPath: freshDir });
     const freshState = await new SwarmClient({ url: freshRes.project.url }).getState();
     assert.equal(freshState.swarm.leaderMemberId, null);
-    assert.equal(freshState.members.length, 2);
+    assert.equal(freshState.members.length, 0);
 
     // 3. Imported from Codex -> @codex-lead is default Leader with native sessionId attached!
     const codexImp = await hostClient.importProject({

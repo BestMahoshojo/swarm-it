@@ -12,7 +12,14 @@ import { SwarmDispatcher } from './dispatcher.mjs';
 import { discoverImportableProjects } from './importer.mjs';
 import { handleHubMcpRpc } from './mcp-handler.mjs';
 import { spawnDetachedProjectHub } from './launcher.mjs';
-import { findRunningProject, isPidAlive, listRunningProjects, registerProject, unregisterProject } from './registry.mjs';
+import {
+  findRunningProject,
+  getRunningLauncher,
+  isPidAlive,
+  listRunningProjects,
+  registerProject,
+  unregisterProject,
+} from './registry.mjs';
 import { SwarmStore } from './store.mjs';
 import {
   getWorktreeStatusAndDiff,
@@ -314,6 +321,7 @@ export class SwarmHub {
       );
       sendJson(res, 200, {
         url: this.url,
+        launcherUrl: getRunningLauncher()?.url || null,
         latestEventId: this.store.getLatestEventId(),
         swarm: this.store.getSwarmState(),
         members,
@@ -358,7 +366,7 @@ export class SwarmHub {
         projectPath: body.projectPath || body.path,
         createDir: isImport ? false : Boolean(body.createDir),
         initGit: isImport ? false : Boolean(body.initGit),
-        preset: isImport ? 'empty' : body.preset || 'peers',
+        preset: isImport ? 'empty' : body.preset || 'empty',
         approvalMode: body.approvalMode || 'auto-safe',
         port: body.port || null,
         leader: body.leader || null,

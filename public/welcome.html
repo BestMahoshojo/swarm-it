@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Swarm it — Welcome</title>
+    <script>
+      (function () {
+        try {
+          var pref = localStorage.getItem('swarm-it.theme') || 'system';
+          var resolved =
+            pref === 'system'
+              ? window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches
+                ? 'light'
+                : 'dark'
+              : pref;
+          document.documentElement.setAttribute('data-theme', resolved);
+        } catch (e) {}
+      })();
+    </script>
+    <link rel="stylesheet" href="/styles.css" />
+    <style>
+      body {
+        overflow-y: auto;
+      }
+      .welcome-shell {
+        min-height: 100vh;
+        display: flex;
+        flex-direction: column;
+        background: var(--bg);
+      }
+      .welcome-main {
+        flex: 1;
+        max-width: 1180px;
+        width: 100%;
+        margin: 0 auto;
+        padding: 26px 22px 42px;
+        display: grid;
+        grid-template-columns: minmax(320px, 430px) minmax(0, 1fr);
+        gap: 22px;
+        align-items: start;
+      }
+      @media (max-width: 860px) {
+        .welcome-main {
+          grid-template-columns: 1fr;
+        }
+      }
+      .welcome-card {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 18px 20px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .welcome-card h2 {
+        margin: 0;
+        font-size: 14px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .welcome-hero {
+        margin-bottom: 4px;
+      }
+      .welcome-hero h1 {
+        margin: 0 0 4px 0;
+        font-size: 22px;
+        letter-spacing: -0.02em;
+      }
+      .welcome-hero p {
+        margin: 0;
+        color: var(--muted);
+        font-size: 13px;
+      }
+      .welcome-form {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .welcome-form label {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .welcome-right-col {
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+      }
+      .welcome-list {
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+        max-height: 270px;
+        overflow-y: auto;
+      }
+      .kbd-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        font-size: 11.5px;
+        color: var(--muted);
+      }
+      .kbd-row code {
+        background: var(--panel-alt);
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        padding: 1px 5px;
+        color: var(--text);
+        font-family: var(--mono);
+      }
+    </style>
+  </head>
+  <body>
+    <div class="welcome-shell">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-mark">🐝</span>
+          <div>
+            <div class="brand-title">
+              <span>Swarm it</span>
+              <span class="pill pill-xs pill-muted">v2.4 · Welcome</span>
+            </div>
+            <div id="welcome-subtitle" class="project-root"></div>
+          </div>
+        </div>
+        <div class="topbar-controls">
+          <button id="btn-welcome-split" class="btn btn-primary btn-sm hidden"></button>
+          <button id="btn-welcome-refresh" class="btn btn-secondary btn-sm"></button>
+          <div class="ui-pref-group">
+            <button id="btn-theme" class="btn btn-secondary btn-sm">◐ Auto</button>
+            <button id="btn-lang" class="btn btn-secondary btn-sm">中文</button>
+          </div>
+        </div>
+      </header>
+
+      <main class="welcome-main">
+        <!-- Left column: Create / Open Project -->
+        <div style="display:flex;flex-direction:column;gap:16px">
+          <section class="welcome-card">
+            <div class="welcome-hero">
+              <h1 id="hero-title"></h1>
+              <p id="hero-desc"></p>
+            </div>
+
+            <form id="welcome-open-form" class="welcome-form">
+              <label>
+                <span id="lbl-path"></span>
+                <div style="display:flex;gap:6px">
+                  <input id="w-path" required style="flex:1;min-width:0" />
+                  <button type="button" id="btn-fill-cwd" class="btn btn-secondary btn-xs hidden"></button>
+                </div>
+              </label>
+
+              <div class="checkbox-row">
+                <label class="checkbox-label">
+                  <input id="w-create-dir" type="checkbox" checked />
+                  <span id="lbl-create-dir"></span>
+                </label>
+                <label class="checkbox-label">
+                  <input id="w-init-git" type="checkbox" />
+                  <span id="lbl-init-git"></span>
+                </label>
+              </div>
+
+              <div class="form-grid">
+                <label>
+                  <span id="lbl-preset"></span>
+                  <select id="w-preset">
+                    <option value="empty" selected id="opt-empty"></option>
+                    <option value="peers" id="opt-peers"></option>
+                    <option value="codex" id="opt-codex"></option>
+                    <option value="agy" id="opt-agy"></option>
+                  </select>
+                </label>
+                <label>
+                  <span id="lbl-approvals"></span>
+                  <select id="w-approvals">
+                    <option value="auto-safe" id="opt-safe"></option>
+                    <option value="ask-human" id="opt-ask"></option>
+                    <option value="auto-all" id="opt-all"></option>
+                  </select>
+                </label>
+              </div>
+
+              <div id="w-error" class="error-text hidden"></div>
+
+              <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:4px">
+                <button type="button" id="btn-w-newtab" class="btn btn-secondary"></button>
+                <button type="submit" id="btn-w-open" class="btn btn-primary"></button>
+              </div>
+            </form>
+          </section>
+
+          <section class="welcome-card">
+            <h2 id="tips-title"></h2>
+            <div id="tips-body" class="kbd-row"></div>
+          </section>
+        </div>
+
+        <!-- Right column: Running Swarms, Recent Projects, Import from Codex / AGY -->
+        <div class="welcome-right-col">
+          <section class="welcome-card">
+            <h2>
+              <span id="sec-running"></span>
+              <span id="running-count" class="pill pill-xs pill-muted">0</span>
+            </h2>
+            <div id="running-list" class="welcome-list"></div>
+          </section>
+
+          <section class="welcome-card">
+            <h2>
+              <span id="sec-recent"></span>
+              <span id="recent-count" class="pill pill-xs pill-muted">0</span>
+            </h2>
+            <div id="recent-list" class="welcome-list"></div>
+          </section>
+
+          <section class="welcome-card">
+            <h2>
+              <span id="sec-import"></span>
+              <div style="display:flex;gap:4px">
+                <button type="button" class="btn btn-primary btn-xs" data-filter="all" id="flt-all"></button>
+                <button type="button" class="btn btn-secondary btn-xs" data-filter="codex">Codex</button>
+                <button type="button" class="btn btn-secondary btn-xs" data-filter="agy">AGY / Gemini</button>
+              </div>
+            </h2>
+            <p id="import-note" class="muted tiny"></p>
+            <div id="import-list" class="welcome-list"></div>
+          </section>
+        </div>
+      </main>
+    </div>
+
+    <div id="toast" class="toast hidden"></div>
+    <script src="/welcome.js"></script>
+  </body>
+</html>

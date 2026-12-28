@@ -39,11 +39,19 @@ export const APPROVAL_MODE_ALIASES = {
 };
 
 export function resolvePresetName(raw) {
-  const key = String(raw || 'peers').trim().toLowerCase();
+  const key = String(raw || 'empty').trim().toLowerCase();
   return PRESET_ALIASES[key] || key;
 }
 
 export const ROLE_PRESETS = [
+  {
+    id: 'assistant',
+    role: 'Swarm Assistant (Optional Coordinator)',
+    roleZh: '协作秘书（可选顾问）',
+    readonly: true,
+    brief:
+      'Optional read-only human assistant. Help the user plan team composition, suggest role assignments, draft crisp prompts/briefs for engineers, create/organize shared tasks, and manage members (`member_add`/`member_update`/`member_remove`) upon user direction. Never edit project source files directly.',
+  },
   {
     id: 'architect',
     role: 'System Architect',

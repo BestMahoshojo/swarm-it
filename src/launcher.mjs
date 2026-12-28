@@ -28,8 +28,8 @@ export async function spawnDetachedProjectHub({
   projectPath,
   createDir = false,
   initGit = false,
-  preset = 'peers',
-  approvalMode = 'auto-safe',
+  preset = 'empty',
+  approvalMode = null,
   port = null,
   leader = null,
   importFrom = null,
@@ -89,8 +89,8 @@ export async function spawnDetachedProjectHub({
     return { alreadyRunning: true, project: existing };
   }
 
-  const normalizedPreset = resolvePresetName(preset || 'peers');
-  const normalizedApproval = resolveApprovalMode(approvalMode || 'auto-safe');
+  const normalizedPreset = resolvePresetName(preset || 'empty');
+  const normalizedApproval = approvalMode ? resolveApprovalMode(approvalMode) : null;
 
   const args = [
     BIN_PATH,
@@ -100,11 +100,12 @@ export async function spawnDetachedProjectHub({
     '--no-open',
     '--preset',
     normalizedPreset,
-    '--approval-mode',
-    normalizedApproval,
     '--runtime',
     runtime || 'persistent',
   ];
+  if (normalizedApproval) {
+    args.push('--approval-mode', normalizedApproval);
+  }
   if (importFrom === 'codex' || importFrom === 'agy') {
     args.push('--import-from', importFrom);
     if (importSession) args.push('--import-session', String(importSession));

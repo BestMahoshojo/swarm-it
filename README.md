@@ -1,4 +1,4 @@
-# Swarm it v2.3 🐝
+# Swarm it v2.4 🐝
 
 **Peer-equal, leader-selectable, multi-project local Swarm bridging Google Antigravity (`agy acp` / Gemini) and OpenAI Codex (`codex app-server` / GPT) — without duplicating native agent memory or losing any official agent superpower.**
 
@@ -33,11 +33,14 @@ git clone https://github.com/BestMahoshojo/swarm-it.git
 cd swarm-it
 npm link    # installs `swarmit` and `swarm-it` globally
 
-# Launch in background & automatically open Web Dashboard (does not block your terminal!)
+# Open the VS Code-style Welcome Home (pick/create/import/split projects — never pollutes cwd!)
 swarmit up
 
-# Or launch in background & attach right into the tmux-style terminal console (Ctrl+B d detaches cleanly!)
-swarmit up -A
+# Or open a specific project directory directly in background + Web UI (blank by default, no leader)
+swarmit up .                     # or: swarmit up ~/code/my-app -p peers
+
+# Or launch & attach right into the tmux-style terminal console (Ctrl+B d detaches cleanly!)
+swarmit up . -A
 
 # Run a second project in parallel (auto-picks next free port)
 swarmit new ../frontend
