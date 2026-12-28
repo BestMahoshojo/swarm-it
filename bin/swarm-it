@@ -32,10 +32,13 @@ const BOOLEAN_FLAGS = new Set([
   'wake',
   'open',
   'o',
+  'no-open',
   'attach',
   'A',
   'detach',
   'd',
+  'foreground',
+  'f',
   'split',
   'w',
   'restricted',
@@ -135,6 +138,7 @@ function readStdinAll() {
 }
 
 function openBrowser(url) {
+  if (process.env.SWARM_IT_NO_OPEN === '1') return;
   const cmd = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'cmd' : 'xdg-open';
   const args = process.platform === 'win32' ? ['/c', 'start', '', url] : [url];
   execFile(cmd, args, () => {});
@@ -168,7 +172,7 @@ function parseAllowSpec(spec) {
 }
 
 const COMMAND_HELP = {
-  up: `swarmit up / new [dir] — Start a project Swarm Hub (default: Leaderless Peer Mode)
+  up: `swarmit up / new [dir] — Start a project Swarm Hub in background & open Web UI (default: Leaderless Peer Mode)
   Flags:
     -p, --preset <peers|codex|agy|empty>   Initial team preset (default: peers / no leader)
     -l, --leader <name|none>               Override initial Leader or Peer mode
@@ -177,13 +181,16 @@ const COMMAND_HELP = {
     --turn-timeout <sec>                   Per-turn timeout in seconds (default: 600)
     --allow <dir>[:ro|:rw]                 Pre-link external project (repeatable)
     --port <n>                             Pin explicit port (default: auto from 4780)
-    -d, --detach                           Start in background (tmux-style daemon)
+    --no-open                              Start in background without opening browser
     -A, --attach                           Start in background & attach tmux-style TUI
-    -o, --open                             Open Web Dashboard in browser
+    -f, --foreground                       Run in foreground attached to current terminal
+    -d, --detach                           Explicit background mode (default)
+    -o, --open                             Explicitly open Web Dashboard in browser (default)
     --isolate-memories                     Isolate Codex memories inside .swarm-it/
   Examples:
-    swarmit up -A                          Start peer Swarm & attach split-pane console
-    swarmit new ~/code/web -d -o           Start in background and open Web UI`,
+    swarmit up                             Start in background & open Web Dashboard
+    swarmit up -A                          Start in background & enter tmux-style console
+    swarmit new ~/code/web --no-open       Start silently in background`,
   import: `swarmit import [--from codex|agy] [dir|name] [-d|-A|-o]
   Discover and import existing projects from Codex (~/.codex) or Antigravity (~/.gemini/antigravity).
   Imported projects automatically assign the ORIGINAL AI (Codex or AGY) as default Leader and attach its native session ID!
@@ -246,9 +253,9 @@ function printHelp(topic = null) {
 │  Keys: ^B %/" Split · ^B o Focus · ^B z Zoom · ^B w Projects · ^B d Detach     │
 └────────────────────────────────────────────────────────────────────────────────┘
 
-Projects & Import (Default: Leaderless Peer Mode · Imported: Original AI as Leader):
-  swarmit up [dir] [-p peers|codex|agy|empty] [-l <name|none>] [-d|-A|-o]
-  swarmit import [--from codex|agy] [dir|name] [-d|-A|-o]
+Projects & Import (Default: Background + Open Web UI · Leaderless Peer Mode):
+  swarmit up [dir] [-p peers|codex|agy|empty] [-l <name|none>] [--no-open|-A|-f]
+  swarmit import [--from codex|agy] [dir|name] [--no-open|-A|-f]
   swarmit ls                       List all parallel running Swarm projects
   swarmit down [project|all]       Stop current, named, or all Swarms (alias: kill)
   swarmit open [project]           Open Web Dashboard (EN/中文 · Light/Dark · Split)
@@ -300,8 +307,12 @@ async function cmdUp(positionalRest, flags) {
   const turnTimeoutSec = flags['turn-timeout'] ? Number(flags['turn-timeout']) : null;
   const swarmGoal = typeof flags.goal === 'string' ? flags.goal : '';
 
-  // tmux-style background launch (`-d` / `--detach`) or start-and-attach (`-A` / `--attach`)
-  if (flags.d || flags.detach || flags.A || flags.attach) {
+  const runForeground = Boolean(flags.f || flags.foreground);
+  const attachTui = Boolean(flags.A || flags.attach);
+
+  // Default behavior: launch Hub detached in background so terminal is never blocked,
+  // and automatically open the Web Dashboard (unless --no-open or -A without -o).
+  if (!runForeground) {
     const res = await spawnDetachedProjectHub({
       projectPath: projectRoot,
       createDir: false,
@@ -321,10 +332,11 @@ async function cmdUp(positionalRest, flags) {
       restricted: Boolean(flags.restricted),
       runtime: runtimeMode,
     });
-    if (flags.open || flags.o) {
+    const shouldOpen = !flags['no-open'] && (Boolean(flags.open || flags.o) || !attachTui);
+    if (shouldOpen) {
       openBrowser(res.project.url);
     }
-    if (flags.A || flags.attach) {
+    if (attachTui) {
       await runTui({ url: res.project.url });
       return;
     }
@@ -333,7 +345,9 @@ async function cmdUp(positionalRest, flags) {
         ? `🐝 Swarm it already running for ${res.project.name} at ${res.project.url} (pid ${res.project.pid})`
         : `🐝 Swarm it started in background for ${res.project.name} at ${res.project.url} (pid ${res.project.pid})`
     );
-    console.log(`   Attach TUI: swarmit attach ${res.project.name}   |   Web UI: swarmit open ${res.project.name}`);
+    console.log(
+      `   Web UI: ${res.project.url}${shouldOpen ? ' (opened)' : ''}   |   TUI: swarmit attach ${res.project.name}   |   Stop: swarmit down ${res.project.name}`
+    );
     return;
   }
 
@@ -393,7 +407,7 @@ async function cmdUp(positionalRest, flags) {
   }
   console.log(`   Press Ctrl+C to stop (or run \`swarmit down ${state.swarmName}\`).\n`);
 
-  if (flags.open || flags.o) openBrowser(url);
+  if ((flags.open || flags.o) && !flags['no-open']) openBrowser(url);
 
   let stopping = false;
   const shutdown = async () => {

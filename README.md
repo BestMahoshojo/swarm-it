@@ -33,17 +33,18 @@ git clone https://github.com/BestMahoshojo/swarm-it.git
 cd swarm-it
 npm link    # installs `swarmit` and `swarm-it` globally
 
-# Launch & attach right into the tmux-style terminal console (Ctrl+B d detaches cleanly!)
+# Launch in background & automatically open Web Dashboard (does not block your terminal!)
+swarmit up
+
+# Or launch in background & attach right into the tmux-style terminal console (Ctrl+B d detaches cleanly!)
 swarmit up -A
 
-# Or launch in background & open the Web Dashboard (EN/中文 · Light/Dark/System)
-swarmit up -d -o
-
 # Run a second project in parallel (auto-picks next free port)
-swarmit new ../frontend -p peers -d -o
+swarmit new ../frontend
 
-# Re-attach to any running Swarm from anywhere
+# Re-attach to any running Swarm from anywhere (or --split to tile all running Swarms!)
 swarmit attach frontend    # short alias: swarmit a frontend
+swarmit attach --split
 
 # Explicitly authorize backend Swarm to read/write frontend (or read-only with --ro)
 swarmit -P backend link ../frontend --rw

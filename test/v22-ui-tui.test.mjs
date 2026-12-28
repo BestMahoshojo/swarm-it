@@ -22,7 +22,7 @@ function makeTempDir(prefix) {
 async function runCli(args, { cwd, homeDir }) {
   const { stdout } = await execFileAsync(process.execPath, [BIN_PATH, ...args], {
     cwd,
-    env: { ...process.env, SWARM_IT_HOME: homeDir },
+    env: { ...process.env, SWARM_IT_HOME: homeDir, SWARM_IT_NO_OPEN: '1' },
     encoding: 'utf8',
     timeout: 15000,
   });
@@ -47,11 +47,13 @@ test('v2.2 CLI -help and per-command -help + detached daemon launch (`up -d`)', 
 
     const upHelp = await runCli(['up', '-help'], { cwd: projDir, homeDir: regHome });
     assert.match(upHelp, /-A, --attach/);
-    assert.match(upHelp, /-d, --detach/);
+    assert.match(upHelp, /-f, --foreground/);
+    assert.match(upHelp, /--no-open/);
 
-    // Launch a real detached Hub via `swarmit up -d` and stop it via `swarmit down`
-    const upOut = await runCli(['up', projDir, '-p', 'empty', '-d'], { cwd: projDir, homeDir: regHome });
+    // Bare `swarmit up` defaults to background daemon launch (no `-d` needed!)
+    const upOut = await runCli(['up', projDir, '-p', 'empty'], { cwd: projDir, homeDir: regHome });
     assert.match(upOut, /started in background/i);
+    assert.match(upOut, /Web UI:/);
 
     const live = findRunningProject(projDir);
     assert.ok(live, 'Detached Hub should register in global registry');

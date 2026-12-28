@@ -96,6 +96,8 @@ export async function spawnDetachedProjectHub({
     BIN_PATH,
     'up',
     canonical,
+    '--foreground',
+    '--no-open',
     '--preset',
     normalizedPreset,
     '--approval-mode',
