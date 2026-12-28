@@ -7,7 +7,9 @@
     <script>
       (function () {
         try {
-          var pref = localStorage.getItem('swarm-it.theme') || 'system';
+          var q = new URLSearchParams(window.location.search);
+          var qTheme = q.get('theme');
+          var pref = qTheme || localStorage.getItem('swarm-it.theme') || 'system';
           var resolved =
             pref === 'system'
               ? window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches
@@ -39,11 +41,24 @@
                 class="btn btn-secondary btn-xs"
                 data-i18n="btnProjects"
                 data-i18n-title="btnProjectsTitle"
-                title="Create, open, switch, or stop Swarm projects"
+                title="Create, import, switch, or stop Swarm projects"
               >
                 Projects
               </button>
-              <span id="runtime-pill" class="pill pill-xs pill-muted">v2.2</span>
+              <button
+                id="btn-split"
+                class="btn btn-secondary btn-xs"
+                data-i18n="btnSplit"
+                data-i18n-title="btnSplitTitle"
+                title="Tile multiple Swarm projects in split panes (tmux-style)"
+              >
+                ⊞ Split
+              </button>
+              <span id="runtime-pill" class="pill pill-xs pill-muted">v2.3</span>
+              <span class="pane-drawer-btns">
+                <button id="btn-pane-roster" class="btn btn-secondary btn-xs" data-i18n="paneToggleTeam">Team</button>
+                <button id="btn-pane-inspector" class="btn btn-secondary btn-xs" data-i18n="paneToggleInspector">Panel</button>
+              </span>
             </div>
             <div id="project-root" class="project-root"></div>
           </div>
@@ -63,9 +78,24 @@
             </select>
           </label>
           <div id="connection-pill" class="pill pill-muted" data-i18n="connecting">Connecting...</div>
-          <div id="budget-pill" class="pill pill-muted" data-i18n-title="budgetTitle" title="Auto-dispatches used since last human message">
+          <button
+            id="budget-pill"
+            type="button"
+            class="pill pill-muted clickable-pill"
+            data-i18n-title="btnSettingsTitle"
+            title="Adjust auto-turn limit, max members, turn timeout & Swarm goal"
+          >
             Auto-turns: 0/12
-          </div>
+          </button>
+          <button
+            id="btn-settings"
+            class="btn btn-secondary btn-sm"
+            data-i18n="btnSettings"
+            data-i18n-title="btnSettingsTitle"
+            title="Adjust auto-turn limit, max members, turn timeout & Swarm goal"
+          >
+            ⚙
+          </button>
           <button id="btn-pause" class="btn btn-secondary btn-sm" data-i18n="pause">Pause</button>
           <button id="btn-add-member" class="btn btn-primary btn-sm" data-i18n="addMember">+ Member</button>
           <div class="ui-pref-group">
@@ -97,7 +127,23 @@
 
       <div id="approval-inbox" class="approval-inbox hidden"></div>
 
-      <main class="workspace-grid">
+      <!-- Multi-Pane Split Workspace (tmux-style tiled iframes) -->
+      <section id="split-shell" class="split-shell hidden">
+        <div class="split-toolbar">
+          <div class="split-toolbar-group">
+            <button class="btn btn-secondary btn-xs" data-split-layout="cols" data-i18n="splitLayoutCols">2-Col</button>
+            <button class="btn btn-secondary btn-xs" data-split-layout="rows" data-i18n="splitLayoutRows">2-Row</button>
+            <button class="btn btn-secondary btn-xs" data-split-layout="grid" data-i18n="splitLayoutGrid">2×2 Grid</button>
+            <button id="btn-split-add" class="btn btn-primary btn-xs" data-i18n="splitAddPane">+ Pane</button>
+          </div>
+          <div class="split-toolbar-group">
+            <button id="btn-split-exit" class="btn btn-ghost btn-xs" data-i18n="splitExit">Exit Split</button>
+          </div>
+        </div>
+        <div id="split-grid" class="split-grid layout-cols"></div>
+      </section>
+
+      <main id="single-workspace" class="workspace-grid">
         <!-- Left Sidebar: Roster -->
         <aside class="panel panel-roster">
           <div class="panel-header">
@@ -107,9 +153,9 @@
           <div id="preset-bar" class="preset-bar hidden">
             <p class="muted small" data-i18n="pickPreset">Pick a peer-equal or leader preset:</p>
             <div class="preset-actions">
+              <button class="btn btn-secondary btn-xs" data-preset="peers" data-i18n="presetPeers">Peer Swarm</button>
               <button class="btn btn-secondary btn-xs" data-preset="codex-lead" data-i18n="presetCodex">Codex Lead</button>
               <button class="btn btn-secondary btn-xs" data-preset="agy-lead" data-i18n="presetAgy">AGY Lead</button>
-              <button class="btn btn-secondary btn-xs" data-preset="peers" data-i18n="presetPeers">Peer Swarm</button>
             </div>
           </div>
           <div id="roster-list" class="roster-list"></div>
@@ -246,23 +292,27 @@
       </main>
     </div>
 
-    <!-- Modal: Projects Manager (Create & Switch Parallel Projects) -->
+    <!-- Modal: Projects Manager (Running / Create / Import from Codex & AGY) -->
     <div id="project-modal-backdrop" class="modal-backdrop hidden">
-      <div class="modal">
+      <div class="modal" style="width:min(640px, 95vw)">
         <div class="modal-header">
           <h3 data-i18n="modalProjectsTitle">Projects — Switch &amp; Create</h3>
           <button id="btn-project-modal-close" class="btn btn-ghost btn-xs">✕</button>
         </div>
         <div class="modal-body">
-          <div>
-            <h4 class="modal-section-title" data-i18n="runningProjectsHeading">Running Swarm Projects</h4>
-            <div id="modal-projects-list" class="project-list-stack"></div>
+          <div class="subtabs">
+            <button type="button" class="subtab active" data-proj-tab="running" data-i18n="projTabRunning">Running</button>
+            <button type="button" class="subtab" data-proj-tab="create" data-i18n="projTabCreate">Create / Open</button>
+            <button type="button" class="subtab" data-proj-tab="import" data-i18n="projTabImport">Import Codex / AGY</button>
           </div>
 
-          <hr class="modal-divider" />
+          <!-- Sub-tab: Running -->
+          <div id="proj-pane-running">
+            <div id="modal-projects-list" class="project-list-stack" style="max-height:320px"></div>
+          </div>
 
-          <form id="create-project-form" style="display:flex;flex-direction:column;gap:10px">
-            <h4 class="modal-section-title" data-i18n="createProjectHeading">Create or Open a Project Swarm</h4>
+          <!-- Sub-tab: Create / Open -->
+          <form id="create-project-form" class="hidden" style="display:flex;flex-direction:column;gap:10px">
             <label>
               <span data-i18n="fieldProjectPath">Project Directory Path</span>
               <input
@@ -288,9 +338,9 @@
               <label>
                 <span data-i18n="fieldPreset">Team Preset</span>
                 <select id="p-preset">
+                  <option value="peers" selected data-i18n="presetPeers">Peer Swarm</option>
                   <option value="codex" data-i18n="presetCodex">Codex Lead</option>
                   <option value="agy" data-i18n="presetAgy">AGY Lead</option>
-                  <option value="peers" data-i18n="presetPeers">Peer Swarm</option>
                   <option value="empty" data-i18n="presetEmpty">Empty</option>
                 </select>
               </label>
@@ -325,7 +375,90 @@
               </button>
             </div>
           </form>
+
+          <!-- Sub-tab: Import from Codex / AGY -->
+          <div id="proj-pane-import" class="hidden" style="display:flex;flex-direction:column;gap:8px">
+            <p class="muted tiny" data-i18n="importHint">
+              Discover local projects from Codex (~/.codex) and Antigravity (~/.gemini/antigravity). Imported projects automatically set the original AI as default Leader.
+            </p>
+            <div style="display:flex;gap:6px;align-items:center">
+              <button type="button" class="btn btn-secondary btn-xs" data-import-filter="all" data-i18n="importFilterAll">All</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-import-filter="codex">Codex</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-import-filter="agy">AGY / Gemini</button>
+              <button type="button" id="btn-import-refresh" class="btn btn-ghost btn-xs" style="margin-left:auto" data-i18n="refresh">Refresh</button>
+            </div>
+            <div id="import-projects-list" class="project-list-stack" style="max-height:290px"></div>
+          </div>
         </div>
+      </div>
+    </div>
+
+    <!-- Modal: Swarm Settings & Tunable Limits -->
+    <div id="settings-modal-backdrop" class="modal-backdrop hidden">
+      <div class="modal">
+        <div class="modal-header">
+          <h3 data-i18n="modalSettingsTitle">Swarm Settings &amp; Limits</h3>
+          <button id="btn-settings-close" class="btn btn-ghost btn-xs">✕</button>
+        </div>
+        <form id="settings-form" class="modal-body">
+          <div class="form-grid">
+            <label>
+              <span data-i18n="fieldSwarmName">Swarm Display Name</span>
+              <input id="cfg-name" required />
+            </label>
+            <label>
+              <span data-i18n="approvalsLabel">Approvals</span>
+              <select id="cfg-approvals">
+                <option value="auto-safe" data-i18n="approvalAutoSafe">Auto-Safe</option>
+                <option value="ask-human" data-i18n="approvalAskHuman">Ask Human</option>
+                <option value="auto-all" data-i18n="approvalAutoAll">Auto-All</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="form-grid">
+            <label>
+              <span data-i18n="fieldMaxTurns">Auto-Turn Limit (per human prompt)</span>
+              <input id="cfg-max-turns" type="number" min="1" max="1000" required />
+            </label>
+            <label>
+              <span data-i18n="fieldMaxMembers">Max Team Members</span>
+              <input id="cfg-max-members" type="number" min="1" max="64" required />
+            </label>
+          </div>
+
+          <label>
+            <span data-i18n="fieldTurnTimeout">Per-Turn Timeout (seconds)</span>
+            <input id="cfg-timeout" type="number" min="15" max="7200" required />
+          </label>
+
+          <label>
+            <span data-i18n="fieldSwarmGoal">Swarm Goal / Project Objective</span>
+            <textarea
+              id="cfg-goal"
+              rows="2"
+              data-i18n-placeholder="swarmGoalPlaceholder"
+              placeholder="Optional overarching goal injected into every member session..."
+            ></textarea>
+          </label>
+
+          <label class="checkbox-label">
+            <input id="cfg-isolate-mem" type="checkbox" />
+            <span data-i18n="chkIsolateMemories">Isolate Codex native memories inside .swarm-it/</span>
+          </label>
+
+          <label class="checkbox-label">
+            <input id="cfg-reset-budget" type="checkbox" />
+            <span data-i18n="chkResetBudgetNow">Also reset current auto-turn counter to 0</span>
+          </label>
+
+          <div id="settings-error" class="error-text hidden"></div>
+
+          <div class="modal-footer">
+            <button type="button" id="btn-settings-cancel" class="btn btn-ghost" data-i18n="cancel">Cancel</button>
+            <button type="submit" class="btn btn-primary" data-i18n="btnSaveSettings">Save Settings</button>
+          </div>
+        </form>
       </div>
     </div>
 
@@ -382,6 +515,8 @@
             </label>
           </div>
 
+          <div id="add-role-presets" class="role-presets-row"></div>
+
           <label>
             <span data-i18n="fieldBrief">Brief (Ownership &amp; Definition of Done)</span>
             <textarea id="m-brief" rows="3" required placeholder="Describe what this member owns, what it should not touch, and how it collaborates."></textarea>
@@ -403,6 +538,73 @@
           <div class="modal-footer">
             <button type="button" id="btn-modal-cancel" class="btn btn-ghost" data-i18n="cancel">Cancel</button>
             <button type="submit" class="btn btn-primary" data-i18n="btnSpawnMember">Spawn Member</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Modal: Edit Member (Rename + Role Identity + Engine/Model + Brief) -->
+    <div id="edit-modal-backdrop" class="modal-backdrop hidden">
+      <div class="modal">
+        <div class="modal-header">
+          <h3 id="edit-modal-title" data-i18n="modalEditTitle">Edit Member — Name, Role &amp; Model</h3>
+          <button id="btn-edit-close" class="btn btn-ghost btn-xs">✕</button>
+        </div>
+        <form id="edit-member-form" class="modal-body">
+          <input type="hidden" id="e-orig-name" />
+          <div class="form-grid">
+            <label>
+              <span data-i18n="fieldName">Name (@handle)</span>
+              <input id="e-name" required pattern="[a-zA-Z0-9][a-zA-Z0-9_\-]{0,31}" />
+            </label>
+            <label>
+              <span data-i18n="fieldEngine">Engine</span>
+              <select id="e-engine">
+                <option value="agy">Gemini / Antigravity (agy acp)</option>
+                <option value="codex">GPT / OpenAI Codex (app-server)</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="form-grid">
+            <label>
+              <span data-i18n="fieldModel">Model</span>
+              <input id="e-model" list="edit-model-suggestions" required />
+              <datalist id="edit-model-suggestions"></datalist>
+            </label>
+            <label>
+              <span data-i18n="fieldEffort">Reasoning Effort</span>
+              <select id="e-effort">
+                <option value="low">low</option>
+                <option value="medium">medium</option>
+                <option value="high">high</option>
+                <option value="xhigh">xhigh</option>
+              </select>
+            </label>
+          </div>
+
+          <label>
+            <span data-i18n="fieldRole">Role Title</span>
+            <input id="e-role" required />
+          </label>
+
+          <div id="edit-role-presets" class="role-presets-row"></div>
+
+          <label>
+            <span data-i18n="fieldBrief">Brief (Ownership &amp; Definition of Done)</span>
+            <textarea id="e-brief" rows="3" required></textarea>
+          </label>
+
+          <label class="checkbox-label">
+            <input id="e-readonly" type="checkbox" />
+            <span data-i18n="chkReadonly">Read-only reviewer / explorer</span>
+          </label>
+
+          <div id="edit-error" class="error-text hidden"></div>
+
+          <div class="modal-footer">
+            <button type="button" id="btn-edit-cancel" class="btn btn-ghost" data-i18n="cancel">Cancel</button>
+            <button type="submit" class="btn btn-primary" data-i18n="btnSaveMember">Save Changes</button>
           </div>
         </form>
       </div>
@@ -442,39 +644,6 @@
           <div class="modal-footer">
             <button type="button" id="btn-fork-cancel" class="btn btn-ghost" data-i18n="cancel">Cancel</button>
             <button type="submit" class="btn btn-primary" data-i18n="btnForkSession">Fork Session</button>
-          </div>
-        </form>
-      </div>
-    </div>
-
-    <!-- Modal: Hot Model Switch -->
-    <div id="model-modal-backdrop" class="modal-backdrop hidden">
-      <div class="modal">
-        <div class="modal-header">
-          <h3 id="model-modal-title" data-i18n="modalModelTitle">Switch Model (Keep Session)</h3>
-          <button id="btn-model-close" class="btn btn-ghost btn-xs">✕</button>
-        </div>
-        <form id="model-switch-form" class="modal-body">
-          <input type="hidden" id="s-name" />
-          <div class="form-grid">
-            <label>
-              <span data-i18n="fieldModel">Model</span>
-              <input id="s-model" list="switch-model-suggestions" required />
-              <datalist id="switch-model-suggestions"></datalist>
-            </label>
-            <label>
-              <span data-i18n="fieldEffort">Reasoning Effort</span>
-              <select id="s-effort">
-                <option value="low">low</option>
-                <option value="medium">medium</option>
-                <option value="high">high</option>
-                <option value="xhigh">xhigh</option>
-              </select>
-            </label>
-          </div>
-          <div class="modal-footer">
-            <button type="button" id="btn-model-cancel" class="btn btn-ghost" data-i18n="cancel">Cancel</button>
-            <button type="submit" class="btn btn-primary" data-i18n="btnApplyModel">Apply Model</button>
           </div>
         </form>
       </div>

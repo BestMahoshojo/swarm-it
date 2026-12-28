@@ -1,3 +1,6 @@
+const urlParams = new URLSearchParams(window.location.search);
+const IS_PANE_MODE = urlParams.get('pane') === '1';
+
 const state = {
   swarm: null,
   currentUrl: '',
@@ -10,6 +13,9 @@ const state = {
   sharedMemory: { content: '', rev: 1 },
   linkedProjects: [],
   runningProjects: [],
+  discoveredProjects: { codex: [], agy: [], all: [] },
+  importFilter: 'all',
+  rolePresets: [],
   suggestedModels: { agy: [], codex: [] },
   git: { isGitRepo: false, hasCommits: false, currentBranch: null },
   activities: {},
@@ -21,13 +27,25 @@ const state = {
   lastEventId: 0,
   lang: 'en',
   themePref: 'system',
+  // Multi-pane split workspace (outer window only)
+  splitActive: false,
+  splitLayout: 'cols', // 'cols' | 'rows' | 'grid'
+  splitPanes: [], // [{ id, url }]
+  splitZoomId: null,
+  nextPaneId: 1,
 };
 
 const $ = (id) => document.getElementById(id);
 
+if (IS_PANE_MODE) {
+  document.body.classList.add('pane-mode');
+}
+
 // ---- i18n & Theme Preferences ----
 
 function detectInitialLang() {
+  const q = urlParams.get('lang');
+  if (q === 'zh' || q === 'en') return q;
   try {
     const saved = localStorage.getItem('swarm-it.lang');
     if (saved === 'zh' || saved === 'en') return saved;
@@ -38,6 +56,8 @@ function detectInitialLang() {
 }
 
 function detectInitialTheme() {
+  const q = urlParams.get('theme');
+  if (q === 'system' || q === 'light' || q === 'dark') return q;
   try {
     const saved = localStorage.getItem('swarm-it.theme');
     if (saved === 'system' || saved === 'light' || saved === 'dark') return saved;
@@ -78,10 +98,24 @@ function renderThemeButton() {
   btn.title = t('themeTitle');
 }
 
+function syncPrefsToSplitFrames() {
+  if (!state.splitActive) return;
+  for (const frame of document.querySelectorAll('.split-pane-frame')) {
+    try {
+      frame.contentWindow?.postMessage(
+        { type: 'swarm-it:prefs', lang: state.lang, themePref: state.themePref },
+        '*'
+      );
+    } catch {
+      // Ignore cross-origin messaging errors
+    }
+  }
+}
+
 function applyTheme(pref, { persist = true } = {}) {
   state.themePref = pref === 'light' || pref === 'dark' ? pref : 'system';
   document.documentElement.setAttribute('data-theme', resolveTheme(state.themePref));
-  if (persist) {
+  if (persist && !IS_PANE_MODE) {
     try {
       localStorage.setItem('swarm-it.theme', state.themePref);
     } catch {
@@ -89,6 +123,7 @@ function applyTheme(pref, { persist = true } = {}) {
     }
   }
   renderThemeButton();
+  syncPrefsToSplitFrames();
 }
 
 if (lightMedia) {
@@ -115,11 +150,12 @@ function applyStaticI18n() {
   }
   renderThemeButton();
   renderConnectionPill();
+  renderRolePresetButtons();
 }
 
 function setLang(nextLang, { persist = true } = {}) {
   state.lang = nextLang === 'zh' ? 'zh' : 'en';
-  if (persist) {
+  if (persist && !IS_PANE_MODE) {
     try {
       localStorage.setItem('swarm-it.lang', state.lang);
     } catch {
@@ -135,11 +171,23 @@ function setLang(nextLang, { persist = true } = {}) {
     renderSharedMemory();
     renderLinks();
     renderTurns();
+    if (state.splitActive) renderSplitWorkspace();
     if (!$('project-modal-backdrop').classList.contains('hidden')) {
       renderProjectsModal();
+      renderImportList();
     }
   }
+  syncPrefsToSplitFrames();
 }
+
+// Listen for outer split-host preference broadcasts when running inside ?pane=1
+window.addEventListener('message', (ev) => {
+  if (!IS_PANE_MODE) return;
+  const msg = ev.data;
+  if (!msg || msg.type !== 'swarm-it:prefs') return;
+  if (msg.themePref) applyTheme(msg.themePref, { persist: false });
+  if (msg.lang) setLang(msg.lang, { persist: false });
+});
 
 // ---- Helpers ----
 
@@ -211,7 +259,7 @@ function showToast(msg) {
   el.textContent = msg;
   el.classList.remove('hidden');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.add('hidden'), 3400);
+  toastTimer = setTimeout(() => el.classList.add('hidden'), 3600);
 }
 
 async function api(method, path, body) {
@@ -249,6 +297,148 @@ function renderConnectionPill() {
   }
 }
 
+function renderRolePresetButtons() {
+  const presets = state.rolePresets || [];
+  for (const [containerId, prefix] of [
+    ['add-role-presets', 'add'],
+    ['edit-role-presets', 'edit'],
+  ]) {
+    const el = $(containerId);
+    if (!el) continue;
+    if (!presets.length) {
+      el.innerHTML = '';
+      continue;
+    }
+    el.innerHTML = `<span class="muted tiny">${escapeHtml(t('rolePresetsLabel'))}</span>${presets
+      .map(
+        (p) =>
+          `<button type="button" class="chip" data-role-preset="${escapeHtml(p.id)}" data-role-target="${prefix}">${escapeHtml(
+            state.lang === 'zh' ? p.roleZh : p.role
+          )}</button>`
+      )
+      .join('')}`;
+  }
+}
+
+// ---- Multi-Pane Split Workspace (Web tmux-style tiling) ----
+
+function buildPaneIframeUrl(baseUrl) {
+  const sep = baseUrl.includes('?') ? '&' : '?';
+  return `${baseUrl}${sep}pane=1&lang=${encodeURIComponent(state.lang)}&theme=${encodeURIComponent(state.themePref)}`;
+}
+
+function openSplitWorkspace({ initialUrls = null, layout = null } = {}) {
+  if (IS_PANE_MODE) return;
+  const currentOrigin = state.currentUrl || window.location.origin;
+  const projects = state.runningProjects.length
+    ? state.runningProjects
+    : [{ name: state.swarm?.swarmName || 'current', url: currentOrigin }];
+
+  if (!state.splitActive || !state.splitPanes.length) {
+    const seed = initialUrls || [
+      currentOrigin,
+      projects.find((p) => p.url !== currentOrigin)?.url || currentOrigin,
+    ];
+    state.splitPanes = seed.slice(0, 4).map((url) => ({ id: state.nextPaneId++, url }));
+  } else if (initialUrls) {
+    for (const u of initialUrls) {
+      if (state.splitPanes.length < 4 && !state.splitPanes.some((p) => p.url === u)) {
+        state.splitPanes.push({ id: state.nextPaneId++, url: u });
+      }
+    }
+  }
+  if (layout) state.splitLayout = layout;
+  else if (state.splitPanes.length >= 3) state.splitLayout = 'grid';
+
+  state.splitActive = true;
+  state.splitZoomId = null;
+  $('single-workspace').classList.add('hidden');
+  $('split-shell').classList.remove('hidden');
+  $('btn-split').classList.add('btn-primary');
+  $('btn-split').classList.remove('btn-secondary');
+  renderSplitWorkspace();
+}
+
+function closeSplitWorkspace() {
+  state.splitActive = false;
+  state.splitZoomId = null;
+  $('split-shell').classList.add('hidden');
+  $('single-workspace').classList.remove('hidden');
+  $('split-grid').innerHTML = '';
+  $('btn-split').classList.remove('btn-primary');
+  $('btn-split').classList.add('btn-secondary');
+}
+
+function renderSplitWorkspace() {
+  if (!state.splitActive) return;
+  const grid = $('split-grid');
+  const effectiveLayout =
+    state.splitPanes.length <= 1
+      ? 'single'
+      : state.splitPanes.length === 2 && state.splitLayout === 'grid'
+        ? 'cols'
+        : state.splitLayout;
+  grid.className = `split-grid layout-${effectiveLayout}${state.splitZoomId != null ? ' has-zoom' : ''}`;
+
+  for (const btn of document.querySelectorAll('[data-split-layout]')) {
+    btn.classList.toggle('btn-primary', btn.dataset.splitLayout === state.splitLayout);
+    btn.classList.toggle('btn-secondary', btn.dataset.splitLayout !== state.splitLayout);
+  }
+
+  const projects = state.runningProjects.length
+    ? state.runningProjects
+    : [{ name: state.swarm?.swarmName || 'current', url: state.currentUrl || window.location.origin }];
+
+  // Reconcile existing pane DOM nodes to avoid reloading live iframes unnecessarily
+  const existingMap = new Map();
+  for (const el of grid.querySelectorAll('.split-pane')) {
+    existingMap.set(Number(el.dataset.paneId), el);
+  }
+
+  const wantedIds = new Set(state.splitPanes.map((p) => p.id));
+  for (const [id, el] of existingMap.entries()) {
+    if (!wantedIds.has(id)) el.remove();
+  }
+
+  for (const pane of state.splitPanes) {
+    let el = existingMap.get(pane.id);
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'split-pane';
+      el.dataset.paneId = String(pane.id);
+      el.innerHTML = `
+        <div class="split-pane-bar">
+          <select class="select-sm split-pane-select" data-pane-select="${pane.id}"></select>
+          <div style="display:flex;gap:4px">
+            <a class="btn btn-ghost btn-xs split-pane-popout" target="_blank" style="text-decoration:none"></a>
+            <button type="button" class="btn btn-ghost btn-xs" data-pane-zoom="${pane.id}"></button>
+            <button type="button" class="btn btn-ghost btn-xs" data-pane-close="${pane.id}">✕</button>
+          </div>
+        </div>
+        <iframe class="split-pane-frame" src="${escapeHtml(buildPaneIframeUrl(pane.url))}"></iframe>
+      `;
+      grid.appendChild(el);
+    }
+
+    el.classList.toggle('zoomed-hidden', state.splitZoomId != null && state.splitZoomId !== pane.id);
+    const sel = el.querySelector('.split-pane-select');
+    sel.innerHTML = projects
+      .map((p) => `<option value="${escapeHtml(p.url)}">${escapeHtml(p.name)} · ${escapeHtml(p.url)}</option>`)
+      .join('');
+    if (!projects.some((p) => p.url === pane.url)) {
+      sel.innerHTML += `<option value="${escapeHtml(pane.url)}">${escapeHtml(pane.url)}</option>`;
+    }
+    sel.value = pane.url;
+
+    const popout = el.querySelector('.split-pane-popout');
+    popout.href = pane.url;
+    popout.textContent = t('splitPopout');
+
+    const zoomBtn = el.querySelector(`[data-pane-zoom="${pane.id}"]`);
+    zoomBtn.textContent = state.splitZoomId === pane.id ? t('splitUnzoom') : t('splitZoom');
+  }
+}
+
 // ---- Topbar & Main Panels ----
 
 function renderTopbar() {
@@ -278,7 +468,7 @@ function renderTopbar() {
   const max = state.swarm.maxAutoDispatches;
   const budgetEl = $('budget-pill');
   budgetEl.textContent = t('autoTurns', { used, max });
-  budgetEl.className = `pill ${used >= max ? 'pill-warn' : 'pill-muted'}`;
+  budgetEl.className = `pill clickable-pill ${used >= max ? 'pill-warn' : 'pill-muted'}`;
 
   $('approval-mode-select').value = state.swarm.approvalMode || 'auto-safe';
   $('btn-pause').textContent = state.swarm.paused ? t('resume') : t('pause');
@@ -419,8 +609,8 @@ function renderRoster() {
         ${m.status === 'active' ? `<button class="btn btn-primary btn-xs" data-act="steer" data-name="${escapeHtml(m.name)}">${escapeHtml(t('actSteer'))}</button>` : ''}
         ${m.status === 'active' ? `<button class="btn btn-danger btn-xs" data-act="abort" data-name="${escapeHtml(m.name)}">${escapeHtml(t('actAbort'))}</button>` : ''}
         ${m.workspaceMode === 'worktree' ? `<button class="btn btn-secondary btn-xs" data-act="diff" data-name="${escapeHtml(m.name)}">${escapeHtml(t('actDiff'))}</button>` : ''}
+        ${m.status !== 'killed' ? `<button class="btn btn-ghost btn-xs" data-act="edit" data-name="${escapeHtml(m.name)}">${escapeHtml(t('actEdit'))}</button>` : ''}
         ${m.status !== 'killed' ? `<button class="btn btn-ghost btn-xs" data-act="fork" data-name="${escapeHtml(m.name)}">${escapeHtml(t('actFork'))}</button>` : ''}
-        ${m.status !== 'killed' ? `<button class="btn btn-ghost btn-xs" data-act="model" data-name="${escapeHtml(m.name)}">${escapeHtml(t('actModel'))}</button>` : ''}
         ${m.status === 'waiting' ? `<button class="btn btn-ghost btn-xs" data-act="wake" data-name="${escapeHtml(m.name)}">${escapeHtml(t('actWake'))}</button>` : ''}
         ${m.status === 'waiting' ? `<button class="btn btn-ghost btn-xs" data-act="pause" data-name="${escapeHtml(m.name)}">${escapeHtml(t('actPause'))}</button>` : ''}
         ${m.status === 'paused' ? `<button class="btn btn-secondary btn-xs" data-act="resume" data-name="${escapeHtml(m.name)}">${escapeHtml(t('actResume'))}</button>` : ''}
@@ -641,6 +831,7 @@ function renderProjectsModal() {
           isCur
             ? ''
             : `<button class="btn btn-primary btn-xs" data-proj-switch="${escapeHtml(p.url)}">${escapeHtml(t('btnSwitch'))}</button>
+               <button class="btn btn-secondary btn-xs" data-proj-split="${escapeHtml(p.url)}">${escapeHtml(t('btnOpenSplit'))}</button>
                <a class="btn btn-secondary btn-xs" href="${escapeHtml(p.url)}" target="_blank" style="text-decoration:none">${escapeHtml(t('btnNewTab'))}</a>
                <button class="btn btn-danger btn-xs" data-proj-stop-url="${escapeHtml(p.url)}" data-proj-stop-root="${escapeHtml(p.projectRoot || '')}" data-proj-stop-pid="${escapeHtml(p.pid ?? '')}" data-proj-stop-name="${escapeHtml(p.name)}">${escapeHtml(t('btnStop'))}</button>`
         }
@@ -653,6 +844,57 @@ function renderProjectsModal() {
     hint.className = 'muted tiny';
     hint.textContent = t('noOtherProjects');
     list.appendChild(hint);
+  }
+}
+
+function renderImportList() {
+  const list = $('import-projects-list');
+  if (!list) return;
+  for (const btn of document.querySelectorAll('[data-import-filter]')) {
+    btn.classList.toggle('btn-primary', btn.dataset.importFilter === state.importFilter);
+    btn.classList.toggle('btn-secondary', btn.dataset.importFilter !== state.importFilter);
+  }
+  const items =
+    state.importFilter === 'codex'
+      ? state.discoveredProjects.codex || []
+      : state.importFilter === 'agy'
+        ? state.discoveredProjects.agy || []
+        : state.discoveredProjects.all || [];
+
+  list.innerHTML = '';
+  if (!items.length) {
+    list.innerHTML = `<div class="muted small">${escapeHtml(t('importEmpty'))}</div>`;
+    return;
+  }
+
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    const row = document.createElement('div');
+    row.className = 'project-row';
+    row.innerHTML = `
+      <div class="project-row-info">
+        <div>
+          <span class="pill pill-xs pill-${escapeHtml(item.source)}">${escapeHtml(item.source === 'codex' ? 'Codex' : 'AGY')}</span>
+          <strong>${escapeHtml(item.name)}</strong>
+          ${item.sessionId ? `<span class="muted tiny" style="font-family:var(--mono)">#${escapeHtml(item.sessionId.slice(0, 8))}</span>` : ''}
+        </div>
+        <div class="muted tiny" style="font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(item.projectRoot)}</div>
+        ${item.title ? `<div class="muted tiny">${escapeHtml(item.title)}</div>` : ''}
+      </div>
+      <div class="project-row-actions">
+        <button class="btn btn-primary btn-xs" data-import-idx="${i}">${escapeHtml(t('btnImportLaunch'))}</button>
+      </div>
+    `;
+    list.appendChild(row);
+  }
+}
+
+async function refreshDiscoverProjects() {
+  try {
+    state.discoveredProjects = await api('GET', '/api/projects/discover');
+    renderImportList();
+  } catch (err) {
+    showToast(err.message);
   }
 }
 
@@ -707,15 +949,20 @@ function switchTab(tabName) {
   document.querySelectorAll('.tab-pane').forEach((pane) => {
     pane.classList.toggle('active', pane.id === `tab-${tabName}`);
   });
-  if (tabName === 'links') {
-    refreshProjectsAndLinks();
+  if (tabName === 'links') refreshProjectsAndLinks();
+  if (tabName === 'diff' && state.selectedDiffMember) loadDiff(state.selectedDiffMember);
+  if (tabName === 'turns') refreshTurns();
+}
+
+function switchProjectModalTab(tab) {
+  for (const btn of document.querySelectorAll('[data-proj-tab]')) {
+    btn.classList.toggle('active', btn.dataset.projTab === tab);
   }
-  if (tabName === 'diff' && state.selectedDiffMember) {
-    loadDiff(state.selectedDiffMember);
-  }
-  if (tabName === 'turns') {
-    refreshTurns();
-  }
+  $('proj-pane-running').classList.toggle('hidden', tab !== 'running');
+  $('create-project-form').classList.toggle('hidden', tab !== 'create');
+  $('proj-pane-import').classList.toggle('hidden', tab !== 'import');
+  if (tab === 'create') $('p-path').focus();
+  if (tab === 'import') refreshDiscoverProjects();
 }
 
 async function refreshProjectsAndLinks() {
@@ -725,11 +972,12 @@ async function refreshProjectsAndLinks() {
     state.linkedProjects = lData.links || [];
     renderTopbar();
     renderLinks();
+    if (state.splitActive) renderSplitWorkspace();
     if (!$('project-modal-backdrop').classList.contains('hidden')) {
       renderProjectsModal();
     }
   } catch {
-    // Ignore transient refresh errors
+    // Ignore transient errors
   }
 }
 
@@ -748,7 +996,7 @@ async function refreshSharedMemory() {
     state.sharedMemory = await api('GET', '/api/memory/shared');
     renderSharedMemory();
   } catch {
-    // Ignore transient fetch errors
+    // Ignore
   }
 }
 
@@ -765,9 +1013,11 @@ async function bootstrap() {
   state.sharedMemory = data.sharedMemory;
   state.linkedProjects = data.linkedProjects || [];
   state.runningProjects = data.runningProjects || [];
+  state.rolePresets = data.rolePresets || [];
   state.suggestedModels = data.suggestedModels || { agy: [], codex: [] };
   state.git = data.git || state.git;
 
+  renderRolePresetButtons();
   renderRoster();
   renderApprovals();
   renderBoard({ scrollToBottom: true });
@@ -807,7 +1057,6 @@ function upsertApproval(approval) {
 
 function connectSse() {
   const es = new EventSource(`/api/events?since=${state.lastEventId || 0}`);
-
   const trackId = (e) => {
     const id = Number(e.lastEventId || 0);
     if (id > state.lastEventId) state.lastEventId = id;
@@ -823,6 +1072,7 @@ function connectSse() {
   };
 
   es.addEventListener('resync', () => bootstrap().catch(() => {}));
+  es.addEventListener('member.renamed', () => bootstrap().catch(() => {}));
   es.addEventListener('swarm.updated', (e) => {
     trackId(e);
     state.swarm = JSON.parse(e.data);
@@ -893,7 +1143,16 @@ function updateModelSuggestions() {
   }
 }
 
-// ---- Theme & Language Switcher Events ----
+function updateEditModelSuggestions(resetToDefault = false) {
+  const engine = $('e-engine').value;
+  const models = state.suggestedModels[engine] || [];
+  $('edit-model-suggestions').innerHTML = models.map((m) => `<option value="${escapeHtml(m)}"></option>`).join('');
+  if (resetToDefault && models[0]) {
+    $('e-model').value = models[0];
+  }
+}
+
+// ---- Theme, Language & Split Controls ----
 
 $('btn-theme').addEventListener('click', () => {
   const order = ['system', 'light', 'dark'];
@@ -905,19 +1164,194 @@ $('btn-lang').addEventListener('click', () => {
   setLang(state.lang === 'zh' ? 'en' : 'zh');
 });
 
+$('btn-pane-roster')?.addEventListener('click', () => {
+  document.body.classList.toggle('pane-show-roster');
+  document.body.classList.remove('pane-show-inspector');
+});
+
+$('btn-pane-inspector')?.addEventListener('click', () => {
+  document.body.classList.toggle('pane-show-inspector');
+  document.body.classList.remove('pane-show-roster');
+});
+
+$('btn-split').addEventListener('click', async () => {
+  if (state.splitActive) {
+    closeSplitWorkspace();
+  } else {
+    await refreshProjectsAndLinks();
+    openSplitWorkspace();
+  }
+});
+
+$('btn-split-exit').addEventListener('click', closeSplitWorkspace);
+
+$('btn-split-add').addEventListener('click', async () => {
+  if (state.splitPanes.length >= 4) {
+    showToast('Max 4 panes');
+    return;
+  }
+  await refreshProjectsAndLinks();
+  const openSet = new Set(state.splitPanes.map((p) => p.url));
+  const nextProj =
+    state.runningProjects.find((p) => !openSet.has(p.url)) ||
+    state.runningProjects[0] || { url: state.currentUrl || window.location.origin };
+  state.splitPanes.push({ id: state.nextPaneId++, url: nextProj.url });
+  if (state.splitPanes.length >= 3) state.splitLayout = 'grid';
+  renderSplitWorkspace();
+});
+
+document.querySelectorAll('[data-split-layout]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    state.splitLayout = btn.dataset.splitLayout;
+    state.splitZoomId = null;
+    renderSplitWorkspace();
+  });
+});
+
+$('split-grid').addEventListener('change', (e) => {
+  const sel = e.target.closest('[data-pane-select]');
+  if (!sel) return;
+  const id = Number(sel.dataset.paneSelect);
+  const pane = state.splitPanes.find((p) => p.id === id);
+  if (!pane || pane.url === sel.value) return;
+  pane.url = sel.value;
+  const paneEl = sel.closest('.split-pane');
+  const frame = paneEl?.querySelector('.split-pane-frame');
+  if (frame) frame.src = buildPaneIframeUrl(pane.url);
+  const popout = paneEl?.querySelector('.split-pane-popout');
+  if (popout) popout.href = pane.url;
+});
+
+$('split-grid').addEventListener('click', (e) => {
+  const zoomBtn = e.target.closest('[data-pane-zoom]');
+  if (zoomBtn) {
+    const id = Number(zoomBtn.dataset.paneZoom);
+    state.splitZoomId = state.splitZoomId === id ? null : id;
+    renderSplitWorkspace();
+    return;
+  }
+  const closeBtn = e.target.closest('[data-pane-close]');
+  if (closeBtn) {
+    const id = Number(closeBtn.dataset.paneClose);
+    state.splitPanes = state.splitPanes.filter((p) => p.id !== id);
+    if (state.splitZoomId === id) state.splitZoomId = null;
+    if (state.splitPanes.length === 0) closeSplitWorkspace();
+    else {
+      if (state.splitPanes.length <= 2 && state.splitLayout === 'grid') state.splitLayout = 'cols';
+      renderSplitWorkspace();
+    }
+  }
+});
+
+// ---- Swarm Settings Modal ----
+
+function openSettingsModal() {
+  if (!state.swarm) return;
+  $('settings-error').classList.add('hidden');
+  $('cfg-name').value = state.swarm.swarmName || '';
+  $('cfg-approvals').value = state.swarm.approvalMode || 'auto-safe';
+  $('cfg-max-turns').value = String(state.swarm.maxAutoDispatches ?? 12);
+  $('cfg-max-members').value = String(state.swarm.maxMembers ?? 8);
+  $('cfg-timeout').value = String(state.swarm.turnTimeoutSec ?? 600);
+  $('cfg-goal').value = state.swarm.swarmGoal || '';
+  $('cfg-isolate-mem').checked = Boolean(state.swarm.isolateCodexMemories);
+  $('cfg-reset-budget').checked = false;
+  $('settings-modal-backdrop').classList.remove('hidden');
+}
+
+function closeSettingsModal() {
+  $('settings-modal-backdrop').classList.add('hidden');
+}
+
+$('btn-settings').addEventListener('click', openSettingsModal);
+$('budget-pill').addEventListener('click', openSettingsModal);
+$('btn-settings-close').addEventListener('click', closeSettingsModal);
+$('btn-settings-cancel').addEventListener('click', closeSettingsModal);
+
+$('settings-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const errEl = $('settings-error');
+  errEl.classList.add('hidden');
+  try {
+    const res = await api('PATCH', '/api/swarm', {
+      swarmName: $('cfg-name').value.trim(),
+      approvalMode: $('cfg-approvals').value,
+      maxAutoDispatches: Number($('cfg-max-turns').value),
+      maxMembers: Number($('cfg-max-members').value),
+      turnTimeoutSec: Number($('cfg-timeout').value),
+      swarmGoal: $('cfg-goal').value.trim(),
+      isolateCodexMemories: $('cfg-isolate-mem').checked,
+      resetBudget: $('cfg-reset-budget').checked,
+    });
+    state.swarm = res.swarm;
+    renderRoster();
+    closeSettingsModal();
+    showToast(t('toastSettingsSaved'));
+  } catch (err) {
+    errEl.textContent = err.message;
+    errEl.classList.remove('hidden');
+  }
+});
+
 // ---- Projects Manager Modal ----
 
-async function openProjectsModal() {
+async function openProjectsModal(initialTab = 'running') {
   $('project-modal-error').classList.add('hidden');
   $('project-modal-backdrop').classList.remove('hidden');
+  switchProjectModalTab(initialTab);
   renderProjectsModal();
   await refreshProjectsAndLinks();
-  $('p-path').focus();
 }
 
 function closeProjectsModal() {
   $('project-modal-backdrop').classList.add('hidden');
 }
+
+document.querySelectorAll('[data-proj-tab]').forEach((btn) => {
+  btn.addEventListener('click', () => switchProjectModalTab(btn.dataset.projTab));
+});
+
+document.querySelectorAll('[data-import-filter]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    state.importFilter = btn.dataset.importFilter;
+    renderImportList();
+  });
+});
+
+$('btn-import-refresh').addEventListener('click', refreshDiscoverProjects);
+
+$('import-projects-list').addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-import-idx]');
+  if (!btn) return;
+  const items =
+    state.importFilter === 'codex'
+      ? state.discoveredProjects.codex || []
+      : state.importFilter === 'agy'
+        ? state.discoveredProjects.agy || []
+        : state.discoveredProjects.all || [];
+  const item = items[Number(btn.dataset.importIdx)];
+  if (!item) return;
+
+  btn.disabled = true;
+  const orig = btn.textContent;
+  btn.textContent = t('launching');
+  try {
+    const res = await api('POST', '/api/projects/import', {
+      projectPath: item.projectRoot,
+      importFrom: item.source,
+      importSession: item.sessionId,
+      importTitle: item.title,
+    });
+    state.runningProjects = res.projects || state.runningProjects;
+    renderTopbar();
+    showToast(t('toastImported', { name: res.project.name, source: item.source.toUpperCase() }));
+    if (res.project?.url) window.location.href = res.project.url;
+  } catch (err) {
+    showToast(err.message);
+    btn.disabled = false;
+    btn.textContent = orig;
+  }
+});
 
 async function handleLaunchProject({ openInNewTab = false } = {}) {
   const errEl = $('project-modal-error');
@@ -933,7 +1367,6 @@ async function handleLaunchProject({ openInNewTab = false } = {}) {
   btnTab.disabled = true;
   const prevPrimary = btnPrimary.textContent;
   btnPrimary.textContent = t('launching');
-  // Open placeholder tab synchronously inside click handler to avoid popup blockers
   const preOpenedTab = openInNewTab ? window.open('about:blank', '_blank') : null;
   try {
     const res = await api('POST', '/api/projects/spawn', {
@@ -976,7 +1409,7 @@ async function handleLaunchProject({ openInNewTab = false } = {}) {
   }
 }
 
-$('btn-projects').addEventListener('click', openProjectsModal);
+$('btn-projects').addEventListener('click', () => openProjectsModal('running'));
 $('btn-project-modal-close').addEventListener('click', closeProjectsModal);
 $('btn-project-modal-cancel').addEventListener('click', closeProjectsModal);
 $('create-project-form').addEventListener('submit', (e) => {
@@ -991,6 +1424,12 @@ $('modal-projects-list').addEventListener('click', async (e) => {
   const swBtn = e.target.closest('[data-proj-switch]');
   if (swBtn) {
     window.location.href = swBtn.dataset.projSwitch;
+    return;
+  }
+  const splitBtn = e.target.closest('[data-proj-split]');
+  if (splitBtn) {
+    closeProjectsModal();
+    openSplitWorkspace({ initialUrls: [state.currentUrl || window.location.origin, splitBtn.dataset.projSplit] });
     return;
   }
   const stopBtn = e.target.closest('[data-proj-stop-url]');
@@ -1064,7 +1503,7 @@ $('approval-inbox').addEventListener('click', async (e) => {
   }
 });
 
-// ---- Composer & Steer ----
+// ---- Composer, Steer & Roster Actions ----
 
 $('composer').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -1159,6 +1598,24 @@ $('roster-list').addEventListener('click', async (e) => {
       $('steer-input').focus();
       return;
     }
+    if (act === 'edit') {
+      const m = state.members.find((x) => x.name === name);
+      if (!m) return;
+      $('e-orig-name').value = m.name;
+      $('e-name').value = m.name;
+      $('e-engine').value = m.engine;
+      $('e-model').value = m.model;
+      $('e-effort').value = m.effort || 'high';
+      $('e-role').value = m.role || '';
+      $('e-brief').value = m.brief || '';
+      $('e-readonly').checked = Boolean(m.readonly);
+      $('edit-modal-title').textContent = t('modalEditTitleFor', { name: m.name });
+      $('edit-error').classList.add('hidden');
+      updateEditModelSuggestions(false);
+      $('edit-modal-backdrop').classList.remove('hidden');
+      $('e-name').focus();
+      return;
+    }
     if (act === 'fork') {
       $('f-source').value = name;
       $('fork-modal-title').textContent = t('modalForkTitleFor', { name });
@@ -1169,18 +1626,6 @@ $('roster-list').addEventListener('click', async (e) => {
       $('f-name').focus();
       return;
     }
-    if (act === 'model') {
-      const m = state.members.find((x) => x.name === name);
-      if (!m) return;
-      $('s-name').value = name;
-      $('model-modal-title').textContent = t('modalModelTitleFor', { name });
-      $('s-model').value = m.model;
-      $('s-effort').value = m.effort || 'high';
-      const models = state.suggestedModels[m.engine] || [];
-      $('switch-model-suggestions').innerHTML = models.map((x) => `<option value="${escapeHtml(x)}"></option>`).join('');
-      $('model-modal-backdrop').classList.remove('hidden');
-      return;
-    }
     if (act === 'kill' && !confirm(t('confirmKillMember', { name }))) {
       return;
     }
@@ -1188,6 +1633,24 @@ $('roster-list').addEventListener('click', async (e) => {
     showToast(`${act} -> @${name}`);
   } catch (err) {
     showToast(err.message);
+  }
+});
+
+// Quick Role Preset click handler (both Add Member and Edit Member modals)
+document.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-role-preset]');
+  if (!btn) return;
+  const preset = (state.rolePresets || []).find((p) => p.id === btn.dataset.rolePreset);
+  if (!preset) return;
+  const roleText = state.lang === 'zh' ? preset.roleZh : preset.role;
+  if (btn.dataset.roleTarget === 'edit') {
+    $('e-role').value = roleText;
+    $('e-brief').value = preset.brief;
+    $('e-readonly').checked = Boolean(preset.readonly);
+  } else {
+    $('m-role').value = roleText;
+    $('m-brief').value = preset.brief;
+    $('m-readonly').checked = Boolean(preset.readonly);
   }
 });
 
@@ -1323,7 +1786,7 @@ $('btn-diff-prune').addEventListener('click', async () => {
 });
 $('btn-turns-refresh').addEventListener('click', refreshTurns);
 
-// ---- Member / Fork / Model Modals ----
+// ---- Add / Edit / Fork Modals ----
 
 function openModal() {
   $('modal-error').classList.add('hidden');
@@ -1364,6 +1827,35 @@ $('add-member-form').addEventListener('submit', async (e) => {
   }
 });
 
+$('btn-edit-close').addEventListener('click', () => $('edit-modal-backdrop').classList.add('hidden'));
+$('btn-edit-cancel').addEventListener('click', () => $('edit-modal-backdrop').classList.add('hidden'));
+$('e-engine').addEventListener('change', () => updateEditModelSuggestions(true));
+
+$('edit-member-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const errEl = $('edit-error');
+  errEl.classList.add('hidden');
+  const origName = $('e-orig-name').value;
+  const newName = $('e-name').value.trim();
+  try {
+    const res = await api('PATCH', `/api/members/${encodeURIComponent(origName)}`, {
+      newName: newName !== origName ? newName : undefined,
+      engine: $('e-engine').value,
+      model: $('e-model').value.trim(),
+      effort: $('e-effort').value,
+      role: $('e-role').value.trim(),
+      brief: $('e-brief').value.trim(),
+      readonly: $('e-readonly').checked,
+    });
+    $('edit-modal-backdrop').classList.add('hidden');
+    await bootstrap();
+    showToast(t('toastMemberUpdated', { name: res.member.name }));
+  } catch (err) {
+    errEl.textContent = err.message;
+    errEl.classList.remove('hidden');
+  }
+});
+
 $('btn-fork-close').addEventListener('click', () => $('fork-modal-backdrop').classList.add('hidden'));
 $('btn-fork-cancel').addEventListener('click', () => $('fork-modal-backdrop').classList.add('hidden'));
 $('fork-member-form').addEventListener('submit', async (e) => {
@@ -1392,29 +1884,13 @@ $('fork-member-form').addEventListener('submit', async (e) => {
   }
 });
 
-$('btn-model-close').addEventListener('click', () => $('model-modal-backdrop').classList.add('hidden'));
-$('btn-model-cancel').addEventListener('click', () => $('model-modal-backdrop').classList.add('hidden'));
-$('model-switch-form').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const target = $('s-name').value;
-  try {
-    const res = await api('PATCH', `/api/members/${encodeURIComponent(target)}`, {
-      model: $('s-model').value.trim(),
-      effort: $('s-effort').value,
-    });
-    $('model-modal-backdrop').classList.add('hidden');
-    showToast(t('toastModelSwitched', { name: target, model: res.member.model }));
-  } catch (err) {
-    showToast(err.message);
-  }
-});
-
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     closeModal();
     closeProjectsModal();
+    closeSettingsModal();
+    $('edit-modal-backdrop').classList.add('hidden');
     $('fork-modal-backdrop').classList.add('hidden');
-    $('model-modal-backdrop').classList.add('hidden');
   }
 });
 

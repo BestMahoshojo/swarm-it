@@ -28,13 +28,17 @@ export async function spawnDetachedProjectHub({
   projectPath,
   createDir = false,
   initGit = false,
-  preset = 'codex',
+  preset = 'peers',
   approvalMode = 'auto-safe',
   port = null,
   leader = null,
+  importFrom = null,
+  importSession = null,
+  importTitle = '',
   allow = [],
   maxAutoDispatches = null,
   maxMembers = null,
+  turnTimeoutSec = null,
   swarmGoal = '',
   isolateMemories = false,
   restricted = false,
@@ -85,7 +89,7 @@ export async function spawnDetachedProjectHub({
     return { alreadyRunning: true, project: existing };
   }
 
-  const normalizedPreset = resolvePresetName(preset || 'codex');
+  const normalizedPreset = resolvePresetName(preset || 'peers');
   const normalizedApproval = resolveApprovalMode(approvalMode || 'auto-safe');
 
   const args = [
@@ -99,6 +103,11 @@ export async function spawnDetachedProjectHub({
     '--runtime',
     runtime || 'persistent',
   ];
+  if (importFrom === 'codex' || importFrom === 'agy') {
+    args.push('--import-from', importFrom);
+    if (importSession) args.push('--import-session', String(importSession));
+    if (importTitle) args.push('--import-title', String(importTitle));
+  }
   if (port != null && Number(port) > 0) {
     args.push('--port', String(Number(port)));
   }
@@ -120,6 +129,9 @@ export async function spawnDetachedProjectHub({
   }
   if (Number.isInteger(maxMembers) && maxMembers >= 1) {
     args.push('--max-members', String(maxMembers));
+  }
+  if (Number.isInteger(turnTimeoutSec) && turnTimeoutSec >= 15) {
+    args.push('--turn-timeout', String(turnTimeoutSec));
   }
   if (swarmGoal) {
     args.push('--goal', String(swarmGoal));

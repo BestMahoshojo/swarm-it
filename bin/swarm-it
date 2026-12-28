@@ -10,6 +10,7 @@ import {
   resolvePresetName,
 } from '../src/constants.mjs';
 import { SwarmHub } from '../src/hub.mjs';
+import { configureImportedSwarm, discoverImportableProjects } from '../src/importer.mjs';
 import { expandHomePath, spawnDetachedProjectHub } from '../src/launcher.mjs';
 import { runMcpStdioServer } from '../src/mcp.mjs';
 import { findRunningProject, listRunningProjects } from '../src/registry.mjs';
@@ -35,6 +36,7 @@ const BOOLEAN_FLAGS = new Set([
   'A',
   'detach',
   'd',
+  'split',
   'w',
   'restricted',
   'remove-worktree',
@@ -166,11 +168,13 @@ function parseAllowSpec(spec) {
 }
 
 const COMMAND_HELP = {
-  up: `swarmit up / new [dir] — Start a project Swarm Hub (auto-picks free port)
+  up: `swarmit up / new [dir] — Start a project Swarm Hub (default: Leaderless Peer Mode)
   Flags:
-    -p, --preset <codex|agy|peers|empty>   Initial team preset (default: codex)
+    -p, --preset <peers|codex|agy|empty>   Initial team preset (default: peers / no leader)
     -l, --leader <name|none>               Override initial Leader or Peer mode
     -a, --approval-mode <safe|ask|all>     Approval routing (default: safe)
+    --max-hops <n> / --max-members <n>     Auto-turn budget limit / max team size
+    --turn-timeout <sec>                   Per-turn timeout in seconds (default: 600)
     --allow <dir>[:ro|:rw]                 Pre-link external project (repeatable)
     --port <n>                             Pin explicit port (default: auto from 4780)
     -d, --detach                           Start in background (tmux-style daemon)
@@ -178,20 +182,34 @@ const COMMAND_HELP = {
     -o, --open                             Open Web Dashboard in browser
     --isolate-memories                     Isolate Codex memories inside .swarm-it/
   Examples:
-    swarmit up -A                          Start & enter interactive tmux-style console
-    swarmit new ~/code/web -p agy -d -o    Start in background and open Web UI`,
-  attach: `swarmit attach / a / tui [project] — Attach tmux-style split-pane terminal console
+    swarmit up -A                          Start peer Swarm & attach split-pane console
+    swarmit new ~/code/web -d -o           Start in background and open Web UI`,
+  import: `swarmit import [--from codex|agy] [dir|name] [-d|-A|-o]
+  Discover and import existing projects from Codex (~/.codex) or Antigravity (~/.gemini/antigravity).
+  Imported projects automatically assign the ORIGINAL AI (Codex or AGY) as default Leader and attach its native session ID!
+  Examples:
+    swarmit import                         List all discovered local Codex & AGY projects
+    swarmit import --from codex ~/code/api -A
+    swarmit import --from agy my-app -d -o`,
+  attach: `swarmit attach / a / tui [proj1 proj2 ...] [--split] — tmux-style multi-pane console
   Shortcuts inside TUI (tmux Ctrl+B prefix):
-    Ctrl+B ?          Shortcuts & slash-command help popup
-    Ctrl+B w          Switch or create parallel Swarm projects
-    Ctrl+B n / p      Next / Previous project (or Ctrl+B 0..9)
+    Ctrl+B % / "      Split pane vertically (side-by-side) or horizontally (top-bottom)
+    Ctrl+B o / ←→↑↓   Switch focused pane   |   Ctrl+B Space  Cycle layout
+    Ctrl+B z / x      Zoom pane fullscreen  |   Close focused pane
+    Ctrl+B w / i      Switch projects       |   Import from Codex / AGY
+    Ctrl+B n / p / 0-9 Switch project in focused pane
     Ctrl+B c          Create / launch a new project Swarm
-    Ctrl+B t          Cycle left pane: Team / Tasks / Links / Shared Memory
-    Ctrl+B a          Approve or reply to pending interactive approvals
-    Ctrl+B l          Cycle active Leader (Codex / AGY / Peer Mode)
-    Ctrl+B o          Open Web Dashboard in browser
-    Ctrl+B :          Command mode (or type /lead, /spawn, /fork, /steer...)
-    Ctrl+B d          Detach cleanly (Hub keeps running in background!)`,
+    Ctrl+B t / a / l  Cycle side tab / Approvals / Cycle Leader
+    Ctrl+B b          Open Web Dashboard in browser
+    Ctrl+B d          Detach cleanly (Hubs keep running in background!)`,
+  config: `swarmit config / set [<key> <value>] — Inspect or live-tune Swarm parameters
+  Keys: max-turns (auto-turn budget), max-members, timeout (seconds), goal, name, approvals
+  Examples:
+    swarmit config                         Show current Swarm settings
+    swarmit set max-turns 30               Raise auto-dispatch turn limit to 30
+    swarmit set timeout 900                Set per-turn timeout to 900s`,
+  rename: `swarmit rename <old-name> <new-name> — Rename an AI member handle (retains session & history)`,
+  role: `swarmit role <member> "<new role>" [--brief "..."] [-ro] [--engine codex|agy] — Switch member role identity`,
   ls: `swarmit ls / ps — List all parallel running Swarm projects & live status`,
   down: `swarmit down / kill [project|all] — Stop current, named, or ALL running Swarm Hubs`,
   link: `swarmit link <dir|project> [--ro|--rw] [--as <alias>] — Authorize cross-project access`,
@@ -211,44 +229,44 @@ function printHelp(topic = null) {
             ? 'ls'
             : topic === 'stop' || topic === 'kill'
               ? 'down'
-              : topic;
+              : topic === 'set'
+                ? 'config'
+                : topic;
     if (COMMAND_HELP[key]) {
       console.log(COMMAND_HELP[key]);
       return;
     }
   }
-  console.log(`🐝 Swarm it v2.2 — Gemini (agy acp) × GPT (codex app-server) Peer Swarm
+  console.log(`🐝 Swarm it v2.3 — Gemini (agy acp) × GPT (codex app-server) Peer Swarm
 
-┌─ Interactive Console (tmux-style) ─────────────────────────────────────────────┐
-│  swarmit up -A [dir]           Start in background & attach split-pane console │
-│  swarmit attach [project]      Attach to running Swarm  (aliases: a, tui, ui)  │
-│  swarmit switch <project>      Attach directly to another project (alias: sw)  │
-│  Inside TUI: ^B ? Help · ^B w Projects · ^B t Pane · ^B a Approve · ^B d Detach│
+┌─ Interactive Multi-Pane Console (tmux-style) ──────────────────────────────────┐
+│  swarmit up -A [dir]           Start peer Swarm (no leader) & attach console   │
+│  swarmit attach [p1 p2]        Attach or tile multiple Swarms (a, tui, ui)     │
+│  swarmit attach --split        Tile all running Swarms side-by-side / 2x2 grid │
+│  Keys: ^B %/" Split · ^B o Focus · ^B z Zoom · ^B w Projects · ^B d Detach     │
 └────────────────────────────────────────────────────────────────────────────────┘
 
-Projects & Lifecycle:
-  swarmit up [dir] [-p codex|agy|peers|empty] [-l <name|none>] [-a safe|ask|all]
-                   [--allow <dir>[:ro|:rw]] [-d|--detach] [-A|--attach] [-o|--open]
-  swarmit new [dir] ...            Alias for \`swarmit up\`
+Projects & Import (Default: Leaderless Peer Mode · Imported: Original AI as Leader):
+  swarmit up [dir] [-p peers|codex|agy|empty] [-l <name|none>] [-d|-A|-o]
+  swarmit import [--from codex|agy] [dir|name] [-d|-A|-o]
   swarmit ls                       List all parallel running Swarm projects
   swarmit down [project|all]       Stop current, named, or all Swarms (alias: kill)
-  swarmit open [project]           Open Web Dashboard (EN/中文 · Light/Dark/System)
+  swarmit open [project]           Open Web Dashboard (EN/中文 · Light/Dark · Split)
 
-Team & Collaboration (add -P <project> to target any parallel project):
-  swarmit say [@member] "<msg>"    Post to board (auto-routes to Leader if no @)
+Team, Roles & Settings (add -P <project> to target any parallel project):
+  swarmit say [@member] "<msg>"    Post to board (routes to Leader if elected)
   swarmit lead [<name>|none]       Show or hot-switch Leader (keeps warm sessions)
   swarmit spawn <name> <codex|agy> "<brief>" [-w] [-ro] [-m <model>] [-e <effort>]
+  swarmit rename <old> <new>       Rename AI member handle cleanly
+  swarmit role <name> "<role>" [--brief "..."] [-ro] [--engine codex|agy]
   swarmit fork <src> <new> ["<brief>"] [-w]
-  swarmit steer <name> "<msg>"     Mid-turn guidance without aborting
-  swarmit model <name> <model> [effort]
-  swarmit mem ["<decision>"]       Read or append Shared Project Memory
-  swarmit tasks | task add "<title>" | task done <id> | task claim <id>
+  swarmit steer <name> "<msg>" | model <name> <model> [effort]
+  swarmit config | set <max-turns|max-members|timeout|goal|name|approvals> <val>
+  swarmit mem ["<decision>"] | tasks | task add/claim/done
 
 Cross-Project & Workspace:
-  swarmit link <dir|name> [--ro|--rw] [--as <alias>]   Grant cross-project access
-  swarmit links | unlink <alias>                       List or revoke links
-  swarmit diff <member> | merge <member> | prune [--force]
-  swarmit doctor                                       Environment & live check
+  swarmit link <dir|name> [--ro|--rw] [--as <alias>] | links | unlink <alias>
+  swarmit diff <member> | merge <member> | prune [--force] | doctor
 
 Help:
   swarmit -help | --help | -h | <command> -help
@@ -260,7 +278,15 @@ async function cmdUp(positionalRest, flags) {
   const projectRoot = path.resolve(expandHomePath(String(dirArg)));
   const explicitPort = flags.port != null && flags.port !== true;
   const port = explicitPort ? Number(flags.port) : 4780;
-  const preset = resolvePresetName(typeof flags.preset === 'string' ? flags.preset : 'codex');
+  const importFrom =
+    typeof flags['import-from'] === 'string' ? flags['import-from'].toLowerCase() : null;
+  const importSession =
+    typeof flags['import-session'] === 'string' ? flags['import-session'] : null;
+  const importTitle =
+    typeof flags['import-title'] === 'string' ? flags['import-title'] : '';
+  const preset = resolvePresetName(
+    typeof flags.preset === 'string' ? flags.preset : importFrom ? 'empty' : 'peers'
+  );
   const approvalMode = resolveApprovalMode(
     typeof flags['approval-mode'] === 'string' ? flags['approval-mode'] : 'safe'
   );
@@ -271,6 +297,7 @@ async function cmdUp(positionalRest, flags) {
     ? Number(flags['max-hops'])
     : DEFAULT_MAX_AUTO_DISPATCHES;
   const maxMembers = flags['max-members'] ? Number(flags['max-members']) : DEFAULT_MAX_MEMBERS;
+  const turnTimeoutSec = flags['turn-timeout'] ? Number(flags['turn-timeout']) : null;
   const swarmGoal = typeof flags.goal === 'string' ? flags.goal : '';
 
   // tmux-style background launch (`-d` / `--detach`) or start-and-attach (`-A` / `--attach`)
@@ -282,9 +309,13 @@ async function cmdUp(positionalRest, flags) {
       approvalMode,
       port: explicitPort ? port : null,
       leader: typeof flags.leader === 'string' ? flags.leader : null,
+      importFrom,
+      importSession,
+      importTitle,
       allow: Array.isArray(flags.allow) ? flags.allow : [],
       maxAutoDispatches: flags['max-hops'] ? maxAutoDispatches : null,
       maxMembers: flags['max-members'] ? maxMembers : null,
+      turnTimeoutSec,
       swarmGoal,
       isolateMemories: Boolean(flags['isolate-memories']),
       restricted: Boolean(flags.restricted),
@@ -315,14 +346,21 @@ async function cmdUp(positionalRest, flags) {
     autoPort: !explicitPort,
     maxAutoDispatches,
     maxMembers,
+    turnTimeoutSec: turnTimeoutSec ?? undefined,
     approvalMode,
     runtimeMode,
-    swarmGoal: typeof flags.goal === 'string' ? flags.goal : '',
+    swarmGoal,
     isolateCodexMemories: Boolean(flags['isolate-memories']),
     permissions,
   });
 
-  if (hub.store.listMembers({ includeKilled: true }).length === 0 && preset !== 'empty') {
+  if (importFrom === 'codex' || importFrom === 'agy') {
+    configureImportedSwarm(hub, {
+      source: importFrom,
+      sessionId: importSession,
+      title: importTitle,
+    });
+  } else if (hub.store.listMembers({ includeKilled: true }).length === 0 && preset !== 'empty') {
     hub.dispatcher.applyPreset(preset);
   }
   if (typeof flags.leader === 'string') {
@@ -341,7 +379,7 @@ async function cmdUp(positionalRest, flags) {
   const members = hub.store.listMembers({ includeKilled: false });
   const links = hub.store.listLinkedProjects();
 
-  console.log(`\n🐝 Swarm it v2.2 running for ${state.swarmName}`);
+  console.log(`\n🐝 Swarm it v2.3 running for ${state.swarmName}`);
   console.log(`   Project:   ${state.projectRoot}`);
   console.log(`   Dashboard: ${url}`);
   console.log(`   Runtime:   ${state.runtimeMode} (native agent memories & skills enabled)`);
@@ -831,12 +869,118 @@ function probeBinary(cmd, args) {
   }
 }
 
+async function cmdImport(args, flags) {
+  const fromFlag = typeof flags.from === 'string' ? flags.from.toLowerCase() : null;
+  const target = args[0];
+  const disc = discoverImportableProjects({ source: fromFlag || 'all' });
+
+  if (!target) {
+    if (flags.json) {
+      console.log(JSON.stringify(disc, null, 2));
+      return;
+    }
+    if (!disc.all.length) {
+      console.log('No local Codex or Antigravity (AGY) projects discovered.');
+      return;
+    }
+    console.log(`Discovered Codex & AGY projects (${disc.all.length}):`);
+    for (const p of disc.all.slice(0, 25)) {
+      const live = p.alreadyRunning ? ` [LIVE: ${p.liveUrl}]` : '';
+      const sid = p.sessionId ? ` session=${p.sessionId.slice(0, 8)}` : '';
+      console.log(`  [${p.source.toUpperCase()}]\t${p.name}${sid}${live}\n    ${p.projectRoot}`);
+    }
+    console.log('\nImport with: swarmit import --from codex|agy <dir|name> [-d|-A|-o]');
+    return;
+  }
+
+  const absCandidate = path.resolve(expandHomePath(target));
+  const matched = disc.all.find(
+    (p) => p.projectRoot === absCandidate || p.name.toLowerCase() === target.toLowerCase()
+  );
+  const source = fromFlag || matched?.source;
+  if (source !== 'codex' && source !== 'agy') {
+    throw new Error(
+      `Could not determine import source for "${target}". Pass \`--from codex\` or \`--from agy\`.`
+    );
+  }
+  const projectRoot = matched ? matched.projectRoot : absCandidate;
+  return cmdUp([projectRoot], {
+    ...flags,
+    'import-from': source,
+    'import-session': flags.session || matched?.sessionId || undefined,
+    'import-title': matched?.title || '',
+  });
+}
+
+async function cmdRename(args, flags) {
+  const client = makeClient(flags);
+  const [oldName, newName] = args;
+  if (!oldName || !newName) throw new Error('Usage: swarmit rename <old-name> <new-name>');
+  const res = await client.updateMember(oldName, { newName });
+  console.log(flags.json ? JSON.stringify(res, null, 2) : `Renamed @${oldName} -> @${res.member.name}`);
+}
+
+async function cmdRole(args, flags) {
+  const client = makeClient(flags);
+  const [target, ...roleParts] = args;
+  const role = typeof flags.role === 'string' ? flags.role : roleParts.join(' ');
+  if (!target || (!role && !flags.brief && !flags.engine && !flags.readonly && !flags.rw)) {
+    throw new Error('Usage: swarmit role <member> "<new role>" [--brief "..."] [-ro] [--engine codex|agy]');
+  }
+  const patch = {};
+  if (role) patch.role = role;
+  if (typeof flags.brief === 'string') patch.brief = flags.brief;
+  if (typeof flags.engine === 'string') patch.engine = flags.engine;
+  if (flags.readonly) patch.readonly = true;
+  if (flags.rw) patch.readonly = false;
+  const res = await client.updateMember(target, patch);
+  console.log(
+    flags.json
+      ? JSON.stringify(res, null, 2)
+      : `Updated @${res.member.name}: role="${res.member.role}" [${res.member.engine}/${res.member.model}]${res.member.readonly ? ' (ro)' : ''}`
+  );
+}
+
+async function cmdConfig(args, flags) {
+  const client = makeClient(flags);
+  const [key, ...valParts] = args;
+  if (!key) {
+    const st = await client.getState();
+    const sw = st.swarm;
+    if (flags.json) {
+      console.log(JSON.stringify(sw, null, 2));
+      return;
+    }
+    console.log(`Swarm Settings (${sw.swarmName}):`);
+    console.log(`  max-turns:    ${sw.maxAutoDispatches} (used: ${sw.autoDispatchesUsed})`);
+    console.log(`  max-members:  ${sw.maxMembers}`);
+    console.log(`  timeout:      ${sw.turnTimeoutSec}s`);
+    console.log(`  approvals:    ${sw.approvalMode}`);
+    console.log(`  leader:       ${sw.leaderMemberId ? `@${sw.leaderMemberId}` : 'none (Peer Mode)'}`);
+    console.log(`  isolate-mem:  ${sw.isolateCodexMemories}`);
+    console.log(`  goal:         ${sw.swarmGoal || '(none)'}`);
+    return;
+  }
+  const val = valParts.join(' ').trim();
+  const patch = {};
+  if (key === 'max-turns' || key === 'max-hops' || key === 'turns') patch.maxAutoDispatches = Number(val);
+  else if (key === 'max-members' || key === 'members') patch.maxMembers = Number(val);
+  else if (key === 'timeout' || key === 'turn-timeout') patch.turnTimeoutSec = Number(val);
+  else if (key === 'approvals' || key === 'approval-mode') patch.approvalMode = resolveApprovalMode(val);
+  else if (key === 'goal') patch.swarmGoal = val;
+  else if (key === 'name') patch.swarmName = val;
+  else if (key === 'isolate-mem') patch.isolateCodexMemories = val === 'true' || val === '1';
+  else throw new Error(`Unknown setting "${key}". Use: max-turns, max-members, timeout, approvals, goal, name, isolate-mem.`);
+  const res = await client.updateSwarm(patch);
+  console.log(flags.json ? JSON.stringify(res, null, 2) : `Updated ${key} = ${val}`);
+}
+
 async function cmdDoctor() {
   const agyVer = probeBinary('agy', ['--version']);
   const codexVer = probeBinary('codex', ['--version']);
   const gitVer = probeBinary('git', ['--version']);
   const running = listRunningProjects();
-  console.log('Swarm it v2.2 Doctor');
+  console.log('Swarm it v2.3 Doctor');
   console.log(`  node:  ${process.version} ${Number(process.versions.node.split('.')[0]) >= 22 ? '✓' : '✗ (need >= 22.5)'}`);
   console.log(`  agy:   ${agyVer || 'not found ✗'}`);
   console.log(`  codex: ${codexVer || 'not found ✗'}`);
@@ -862,10 +1006,16 @@ async function main() {
   }
 
   if (cmd === 'up' || cmd === 'new' || cmd === 'start') return cmdUp([sub, ...rest].filter(Boolean), flags);
+  if (cmd === 'import') return cmdImport([sub, ...rest].filter(Boolean), flags);
   if (cmd === 'attach' || cmd === 'a' || cmd === 'tui' || cmd === 'ui' || cmd === 'switch' || cmd === 'sw') {
-    const project = sub || resolveProjectFlag(flags);
-    return runTui({ project });
+    const targets = [sub, ...rest].filter(Boolean);
+    if (targets.length > 1) return runTui({ projects: targets, split: true });
+    const project = targets[0] || resolveProjectFlag(flags);
+    return runTui({ project, split: Boolean(flags.split) });
   }
+  if (cmd === 'rename') return cmdRename([sub, ...rest].filter(Boolean), flags);
+  if (cmd === 'role') return cmdRole([sub, ...rest].filter(Boolean), flags);
+  if (cmd === 'config' || cmd === 'set') return cmdConfig([sub, ...rest].filter(Boolean), flags);
   if (cmd === 'ls' || cmd === 'ps' || cmd === 'projects') return cmdLs(flags);
   if (cmd === 'down' || cmd === 'stop' || cmd === 'kill') return cmdDown(sub, flags);
   if (cmd === 'open') return cmdOpen(sub, flags);

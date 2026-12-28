@@ -170,8 +170,16 @@ export class SwarmClient {
     return this.request('GET', '/api/projects');
   }
 
+  discoverProjects(source = 'all') {
+    return this.request('GET', `/api/projects/discover?source=${encodeURIComponent(source)}`);
+  }
+
   spawnProject(payload) {
     return this.request('POST', '/api/projects/spawn', payload);
+  }
+
+  importProject(payload) {
+    return this.request('POST', '/api/projects/import', payload);
   }
 
   stopProject(payload) {

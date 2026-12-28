@@ -37,9 +37,9 @@ test('v2.2 CLI -help and per-command -help + detached daemon launch (`up -d`)', 
 
   try {
     const mainHelp = await runCli(['-help'], { cwd: projDir, homeDir: regHome });
-    assert.match(mainHelp, /Interactive Console \(tmux-style\)/);
+    assert.match(mainHelp, /Interactive.*Console \(tmux-style\)/);
     assert.match(mainHelp, /swarmit attach/);
-    assert.match(mainHelp, /\^B \? Help/);
+    assert.match(mainHelp, /\^B %\/" Split/);
 
     const attachHelp = await runCli(['attach', '-help'], { cwd: projDir, homeDir: regHome });
     assert.match(attachHelp, /Ctrl\+B w/);
@@ -248,10 +248,10 @@ test('v2.2 tmux-style TUI frame renderer aligns CJK, panes, prefix bar, and over
     assert.equal(displayWidth(row), 80, `Overlay/flash row width mismatch: ${stripAnsi(row)}`);
   }
   assert.match(helpFrame.map(stripAnsi).join('\n'), /\[PREFIX \^B\]/);
-  assert.match(helpFrame.map(stripAnsi).join('\n'), /Shortcuts & Commands/);
+  assert.match(helpFrame.map(stripAnsi).join('\n'), /tmux Multi-Pane Shortcuts/);
 
   const projFrame = renderTuiFrame({ ...mockState, overlay: 'projects', overlayIndex: 1 }, { cols: 100, rows: 26 });
-  assert.match(projFrame.map(stripAnsi).join('\n'), /Projects — Switch \/ Create/);
+  assert.match(projFrame.map(stripAnsi).join('\n'), /Projects — Switch \/ Split \/ Create/);
 
   const appFrame = renderTuiFrame({ ...mockState, overlay: 'approvals' }, { cols: 100, rows: 26 });
   assert.match(appFrame.map(stripAnsi).join('\n'), /\[a\] Approve/);

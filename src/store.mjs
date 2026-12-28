@@ -7,6 +7,7 @@ import {
   DEFAULT_MAX_AUTO_DISPATCHES,
   DEFAULT_MAX_MEMBERS,
   DEFAULT_MODELS,
+  DEFAULT_TURN_TIMEOUT_SEC,
   VALID_APPROVAL_MODES,
   VALID_ENGINES,
   VALID_LINK_MODES,
@@ -247,6 +248,13 @@ export class SwarmStore {
       ['auto_dispatches_used', '0'],
       ['max_auto_dispatches', String(options.maxAutoDispatches ?? DEFAULT_MAX_AUTO_DISPATCHES)],
       ['max_members', String(options.maxMembers ?? DEFAULT_MAX_MEMBERS)],
+      [
+        'turn_timeout_sec',
+        String(
+          options.turnTimeoutSec ??
+            (options.turnTimeoutMs ? Math.max(10, Math.round(options.turnTimeoutMs / 1000)) : DEFAULT_TURN_TIMEOUT_SEC)
+        ),
+      ],
       ['human_token', randomToken()],
     ];
     const insertMeta = this.db.prepare('INSERT OR IGNORE INTO meta (key, value) VALUES (?, ?)');
@@ -377,6 +385,7 @@ export class SwarmStore {
         this.getMeta('max_auto_dispatches', String(DEFAULT_MAX_AUTO_DISPATCHES))
       ),
       maxMembers: Number(this.getMeta('max_members', String(DEFAULT_MAX_MEMBERS))),
+      turnTimeoutSec: Number(this.getMeta('turn_timeout_sec', String(DEFAULT_TURN_TIMEOUT_SEC))),
       latestPostId: this.getLatestPostId(),
       sharedMemoryRev: this.getSharedMemory().rev,
     };
@@ -424,8 +433,10 @@ export class SwarmStore {
     pauseReason,
     maxAutoDispatches,
     maxMembers,
+    turnTimeoutSec,
     resetBudget,
     approvalMode,
+    swarmName,
     swarmGoal,
     isolateCodexMemories,
   } = {}) {
@@ -440,14 +451,32 @@ export class SwarmStore {
       if (typeof pauseReason === 'string') {
         this.setMeta('pause_reason', pauseReason);
       }
-      if (Number.isInteger(maxAutoDispatches) && maxAutoDispatches >= 1) {
-        this.setMeta('max_auto_dispatches', String(maxAutoDispatches));
+      if (maxAutoDispatches !== undefined) {
+        const n = Number(maxAutoDispatches);
+        if (!Number.isInteger(n) || n < 1 || n > 1000) {
+          throw new Error('maxAutoDispatches must be an integer between 1 and 1000.');
+        }
+        this.setMeta('max_auto_dispatches', String(n));
       }
-      if (Number.isInteger(maxMembers) && maxMembers >= 1) {
-        this.setMeta('max_members', String(maxMembers));
+      if (maxMembers !== undefined) {
+        const n = Number(maxMembers);
+        if (!Number.isInteger(n) || n < 1 || n > 64) {
+          throw new Error('maxMembers must be an integer between 1 and 64.');
+        }
+        this.setMeta('max_members', String(n));
+      }
+      if (turnTimeoutSec !== undefined) {
+        const n = Number(turnTimeoutSec);
+        if (!Number.isInteger(n) || n < 15 || n > 7200) {
+          throw new Error('turnTimeoutSec must be an integer between 15 and 7200 seconds.');
+        }
+        this.setMeta('turn_timeout_sec', String(n));
       }
       if (approvalMode !== undefined) {
         this.setMeta('approval_mode', approvalMode);
+      }
+      if (typeof swarmName === 'string' && swarmName.trim()) {
+        this.setMeta('swarm_name', swarmName.trim().slice(0, 80));
       }
       if (typeof swarmGoal === 'string') {
         this.setMeta('swarm_goal', swarmGoal);
@@ -653,6 +682,7 @@ export class SwarmStore {
     const fields = [];
     const values = [];
     const map = {
+      engine: 'engine',
       model: 'model',
       effort: 'effort',
       role: 'role',
@@ -668,6 +698,10 @@ export class SwarmStore {
       currentActivity: 'current_activity',
       lastError: 'last_error',
     };
+
+    if (patch.engine !== undefined && !VALID_ENGINES.has(patch.engine)) {
+      throw new Error(`Invalid engine "${patch.engine}". Use: agy or codex.`);
+    }
 
     for (const [jsKey, col] of Object.entries(map)) {
       if (patch[jsKey] !== undefined) {
@@ -694,6 +728,69 @@ export class SwarmStore {
       emitted.push(this._recordEvent('member.updated', next));
       return { updated: next, events: emitted };
     });
+    for (const ev of events) this._notify(ev);
+    return updated;
+  }
+
+  renameMember(oldName, newName) {
+    const cleanOld = String(oldName || '').replace(/^@+/, '').toLowerCase();
+    const cleanNew = normalizeMemberName(newName);
+    const existing = this.getMember(cleanOld);
+    if (!existing) throw new Error(`Member "@${cleanOld}" not found.`);
+    if (cleanOld === cleanNew) return existing;
+    if (this.getMember(cleanNew)) {
+      const err = new Error(`Member name "@${cleanNew}" is already in use.`);
+      err.statusCode = 409;
+      throw err;
+    }
+
+    const ts = nowIso();
+    let updated;
+    let events;
+    // Temporarily disable FK checks during atomic primary-key rename across referencing tables
+    this.db.exec('PRAGMA foreign_keys = OFF;');
+    try {
+      const res = this._transaction(() => {
+        const emitted = [];
+        this.db.prepare('UPDATE members SET name = ?, updated_at = ? WHERE name = ?').run(cleanNew, ts, cleanOld);
+        this.db.prepare('UPDATE members SET forked_from = ? WHERE forked_from = ?').run(cleanNew, cleanOld);
+        this.db.prepare('UPDATE members SET created_by = ? WHERE created_by = ?').run(cleanNew, cleanOld);
+        this.db.prepare('UPDATE turns SET member_name = ? WHERE member_name = ?').run(cleanNew, cleanOld);
+        this.db.prepare('UPDATE private_memory SET member_name = ?, updated_at = ? WHERE member_name = ?').run(cleanNew, ts, cleanOld);
+        this.db.prepare('UPDATE tasks SET owner = ? WHERE owner = ?').run(cleanNew, cleanOld);
+        this.db.prepare('UPDATE tasks SET created_by = ? WHERE created_by = ?').run(cleanNew, cleanOld);
+        this.db.prepare('UPDATE approvals SET member_name = ? WHERE member_name = ?').run(cleanNew, cleanOld);
+        this.db.prepare('UPDATE posts SET author = ? WHERE author = ?').run(cleanNew, cleanOld);
+        if (this.getMeta('leader_member_id', '') === cleanOld) {
+          this.setMeta('leader_member_id', cleanNew);
+          emitted.push(this._recordEvent('swarm.updated', this.getSwarmState()));
+        }
+        const postRes = this.db
+          .prepare(
+            `INSERT INTO posts (author, author_engine, mentions_json, topic, body, kind, created_at)
+             VALUES ('system', 'system', '[]', 'roster', ?, 'system', ?)`
+          )
+          .run(`Renamed @${cleanOld} → @${cleanNew}.`, ts);
+        emitted.push(this._recordEvent('post.created', this.getPost(Number(postRes.lastInsertRowid))));
+        const renamed = this.getMember(cleanNew);
+        emitted.push(this._recordEvent('member.renamed', { oldName: cleanOld, newName: cleanNew, member: renamed }));
+        emitted.push(this._recordEvent('resync', { reason: 'member.renamed' }));
+        return { updated: renamed, events: emitted };
+      });
+      updated = res.updated;
+      events = res.events;
+    } finally {
+      this.db.exec('PRAGMA foreign_keys = ON;');
+    }
+
+    try {
+      const oldFile = path.join(this.paths.privateMemoryDir, `${cleanOld}.md`);
+      const newFile = path.join(this.paths.privateMemoryDir, `${cleanNew}.md`);
+      if (fs.existsSync(oldFile)) fs.renameSync(oldFile, newFile);
+    } catch {
+      // Non-fatal mirror rename
+    }
+
     for (const ev of events) this._notify(ev);
     return updated;
   }

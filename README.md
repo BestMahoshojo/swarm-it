@@ -1,4 +1,4 @@
-# Swarm it v2.2 🐝
+# Swarm it v2.3 🐝
 
 **Peer-equal, leader-selectable, multi-project local Swarm bridging Google Antigravity (`agy acp` / Gemini) and OpenAI Codex (`codex app-server` / GPT) — without duplicating native agent memory or losing any official agent superpower.**
 
@@ -6,15 +6,14 @@ Zero runtime npm dependencies. Built on Node.js `node:sqlite`, `node:http` (REST
 
 ---
 
-## Design Philosophy (v2.2)
+## Design Philosophy (v2.3)
 
 - **Native Agent Assets Stay Native**: Codex keeps its official `~/.codex/memories/`, skills, plugins, configured MCPs, and OS sandbox; AGY keeps its official skills, plugins, rules, MCPs, `/browser`, and subagents. **Swarm it only maintains the shared team layer**: Shared Message Board, Shared Task Board, Shared Project Memory (`shared.md`), Roster, Worktrees, and Approvals.
-- **Parallel Multi-Project Swarms + Opt-In Cross-Project Access**: Run multiple project Swarms concurrently with automatic port allocation (`4780+`), inspect all live projects via `swarmit ls`, create/switch/stop projects right from the Web UI or TUI, and explicitly authorize `ro` or `rw` cross-project access (`swarmit link <dir> --ro|--rw`).
-- **Human-Friendly Web UI & tmux-Style Terminal Console**:
-  - **Web Dashboard**: Instant **English / 中文** switcher, **System / Light / Dark** 3-mode theme toggle, and a **Projects** manager modal to switch, stop, or create & launch new parallel project Swarms.
-  - **tmux-Style TUI (`swarmit attach` / `swarmit up -A`)**: Zero-dependency split-pane ANSI console with CJK alignment, live SSE updates, `Ctrl+B` prefix shortcuts (`?` help, `w` project switcher, `n`/`p`/`0-9` switch window, `c` create project, `t` cycle side pane, `a` approvals, `l` cycle leader, `o` open Web UI, `d` detach), slash commands, and `@member`/`/cmd` Tab autocomplete.
-- **True Peer Equality & Hot-Swappable Leadership**: Run **Codex as Leader** (`-p codex`), **AGY as Leader** (`-p agy`), or **Leaderless Peer Swarm** (`-p peers`), and switch Leader anytime mid-project while retaining all native sessions.
-- **Native Official Protocols + Streamable HTTP MCP (`/mcp/:token`)**: Both engines call the exact same first-class MCP tools directly — even inside Codex's strict `read-only` / `workspace-write` sandboxes.
+- **Leaderless Peer Mode by Default · Imported Projects Keep Original AI as Leader**: Fresh Swarms default to **Peer Mode (`peers`, no Leader)** so Gemini & Codex collaborate as equals. Projects imported from **Codex (`~/.codex`)** or **Antigravity (`~/.gemini/antigravity`)** via `swarmit import` or the Web UI automatically assign the original AI as default Leader and attach its native session ID.
+- **Dynamic Team Self-Organization & Tunable Limits**: Humans *and* AIs (via `member_add`, `member_fork`, `member_update`, `member_remove`, `leader_set`) can rename AI handles, switch role identities/briefs/models, or retire teammates. Auto-turn limits, max team size, per-turn timeout, and project goals are live-tunable in Web UI (`⚙`), CLI (`swarmit set`), and TUI (`/config`).
+- **True Multi-Pane Tiling (Terminal + Web) + Bilingual & 3-Mode Theme**:
+  - **tmux-Style Terminal TUI (`swarmit attach --split` / `Ctrl+B %` / `"`)**: Tile up to 4 live Swarm Hubs side-by-side, top-bottom, or in a 2×2 grid inside one terminal with CJK alignment, `Ctrl+B z` zoom, `Ctrl+B x` close pane, `Ctrl+B w/i` switch/import, and `Ctrl+B d` detach.
+  - **Web Dashboard**: Instant **English / 中文** switcher, **System / Light / Dark** theme toggle, **⊞ Split** multi-project tiled workspace (2-Col / 2-Row / 2×2 Grid), **Projects** manager (Running / Create / Import from Codex & AGY), **Member Edit** modal, and **⚙ Settings** modal.
 
 ---
 
@@ -109,7 +108,7 @@ swarmit prune                                      # remove clean inactive workt
 | **Shared Board** | `board_read`, `board_post` |
 | **Shared Project Memory** | `memory_read`, `memory_write` |
 | **Shared Task Board** | `task_list`, `task_create`, `task_claim`, `task_update` |
-| **Roster & Native Fork** | `member_list`, `member_add`, `member_fork` |
+| **Roster & Self-Management** | `member_list`, `member_add`, `member_fork`, `member_update`, `member_remove`, `leader_set` |
 | **Authorized Cross-Project** | `project_list`, `project_read`, `project_write` |
 
 ## Tests

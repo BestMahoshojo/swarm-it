@@ -308,7 +308,12 @@ export class CodexAppServerRuntime {
 
   async ensureSession({ member, hubUrl, developerInstructions, approvalMode, isolateMemories, onSessionOpen }) {
     this.approvalMode = approvalMode || this.approvalMode;
-    this.isolateMemories = isolateMemories ?? this.isolateMemories;
+    const nextIsolate = isolateMemories ?? this.isolateMemories;
+    if (this.threadId && nextIsolate !== this.isolateMemories) {
+      // Live isolateCodexMemories change: re-resume thread with updated memory config
+      this.threadId = null;
+    }
+    this.isolateMemories = nextIsolate;
     await this._ensureProcess();
 
     if (this.threadId) return this.threadId;

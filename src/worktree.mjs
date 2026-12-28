@@ -67,7 +67,7 @@ export function ensureGitExclude(projectRoot) {
   }
 }
 
-export function createMemberWorktree(projectRoot, memberName) {
+export function createMemberWorktree(projectRoot, memberName, { occupiedPaths = [] } = {}) {
   const info = inspectGitRepo(projectRoot);
   if (!info.isGitRepo) {
     throw new Error('Cannot create isolated worktree: project directory is not a Git repository.');
@@ -79,9 +79,17 @@ export function createMemberWorktree(projectRoot, memberName) {
   const paths = getStatePaths(projectRoot);
   fs.mkdirSync(paths.worktreesDir, { recursive: true });
 
-  const worktreePath = path.join(paths.worktreesDir, memberName);
+  const occupied = new Set(occupiedPaths.map((p) => path.resolve(p)));
+  let dirLabel = memberName;
+  let worktreePath = path.join(paths.worktreesDir, dirLabel);
+  let suffix = 2;
+  while (occupied.has(path.resolve(worktreePath))) {
+    dirLabel = `${memberName}-${suffix++}`;
+    worktreePath = path.join(paths.worktreesDir, dirLabel);
+  }
+
   const shortId = info.headCommit.slice(0, 7);
-  const branchName = `swarm-it/${memberName}-${shortId}`;
+  const branchName = `swarm-it/${dirLabel}-${shortId}`;
 
   // Reuse if already provisioned at the expected path
   if (fs.existsSync(worktreePath)) {

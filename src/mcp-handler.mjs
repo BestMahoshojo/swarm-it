@@ -118,6 +118,56 @@ export const SWARM_MCP_TOOLS = [
     },
   },
   {
+    name: 'member_update',
+    description:
+      'Modify an existing teammate (or yourself): rename @handle, switch role identity / brief, toggle read-only, or change engine/model/effort.',
+    inputSchema: {
+      type: 'object',
+      required: ['name'],
+      properties: {
+        name: { type: 'string', description: 'Current teammate handle to modify.' },
+        new_name: { type: 'string', description: 'Optional new lowercase @handle.' },
+        role: { type: 'string', description: 'Optional new role identity title.' },
+        brief: { type: 'string', description: 'Optional new ownership brief / instructions.' },
+        engine: { type: 'string', enum: ['agy', 'codex'], description: 'Optional engine switch (idle members only).' },
+        model: { type: 'string', description: 'Optional model override.' },
+        effort: { type: 'string', description: 'Optional reasoning effort.' },
+        readonly: { type: 'boolean', description: 'Optional read-only flag.' },
+      },
+    },
+  },
+  {
+    name: 'member_remove',
+    description:
+      'Retire/remove a teammate from the Swarm (dirty worktrees are always preserved safely on disk).',
+    inputSchema: {
+      type: 'object',
+      required: ['name'],
+      properties: {
+        name: { type: 'string', description: 'Teammate handle to retire/remove.' },
+        remove_worktree: {
+          type: 'boolean',
+          default: false,
+          description: 'Remove clean worktree if true (dirty worktrees are never force-deleted).',
+        },
+      },
+    },
+  },
+  {
+    name: 'leader_set',
+    description:
+      'Elect a teammate as Swarm Leader or pass empty/null to switch to Leaderless Peer Mode.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        member: {
+          type: ['string', 'null'],
+          description: 'Member handle to elect as Leader, or null / "" for Leaderless Peer Mode.',
+        },
+      },
+    },
+  },
+  {
     name: 'task_list',
     description: 'List shared Swarm tasks and their owners/statuses.',
     inputSchema: {
@@ -487,7 +537,7 @@ export async function handleHubMcpRpc({ rpc, identity, store, dispatcher }) {
       result: {
         protocolVersion: params?.protocolVersion || '2025-03-26',
         capabilities: { tools: {} },
-        serverInfo: { name: 'swarm-it', version: '2.2.0' },
+        serverInfo: { name: 'swarm-it', version: '2.3.0' },
       },
     };
   }
@@ -619,6 +669,31 @@ export async function handleHubMcpRpc({ rpc, identity, store, dispatcher }) {
           wakeImmediately: args.wake !== false,
           wakeFromHuman: identity.kind === 'human',
         });
+        break;
+
+      case 'member_update':
+        data = {
+          member: await dispatcher.updateMemberConfig(args.name, {
+            newName: args.new_name,
+            role: args.role,
+            brief: args.brief,
+            engine: args.engine,
+            model: args.model,
+            effort: args.effort,
+            readonly: args.readonly,
+          }),
+        };
+        break;
+
+      case 'member_remove':
+        data = await dispatcher.killMember(args.name, {
+          removeWorktree: Boolean(args.remove_worktree),
+          forceWorktree: false,
+        });
+        break;
+
+      case 'leader_set':
+        data = { swarm: dispatcher.setLeader(args.member || null) };
         break;
 
       case 'task_list':

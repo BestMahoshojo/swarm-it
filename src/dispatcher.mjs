@@ -2,8 +2,11 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  DEFAULT_EFFORTS,
+  DEFAULT_MODELS,
   DEFAULT_TURN_TIMEOUT_MS,
   TEAM_PRESETS,
+  normalizeMemberName,
   parseMentionsFromText,
 } from './constants.mjs';
 import { buildSystemInstructions, buildTurnPrompt } from './prompt.mjs';
@@ -25,12 +28,14 @@ export class SwarmDispatcher {
     this.store = store;
     this.hubUrlProvider = options.hubUrlProvider || (() => '');
     this.permissions = options.permissions || 'unrestricted';
+    this._explicitTurnTimeoutMs = options.turnTimeoutMs || null;
     this.turnTimeoutMs = options.turnTimeoutMs || DEFAULT_TURN_TIMEOUT_MS;
     this.runtimeManager = new RuntimeManager({
       runtimeMode: options.runtimeMode || store.getSwarmState().runtimeMode || 'persistent',
       customRunners: options.customRunners || {},
     });
-    this.activeTurns = new Map(); // memberName -> { turnId, controller, promise }
+    this.activeTurns = new Map(); // memberName -> { turnId, controller, promise, member }
+    this.transitioningMembers = new Set(); // members mid-engine-switch (blocked from dispatch)
     this.pendingApprovals = new Map(); // approvalId -> { memberName, resolve }
     this._activityListeners = new Set();
     this._scheduling = false;
@@ -110,7 +115,11 @@ export class SwarmDispatcher {
     let baseCommit = null;
 
     if (workspaceMode === 'worktree') {
-      const wt = createMemberWorktree(this.store.paths.projectRoot, cleanName);
+      const occupiedPaths = this.store
+        .listMembers({ includeKilled: false })
+        .map((m) => m.workspacePath)
+        .filter(Boolean);
+      const wt = createMemberWorktree(this.store.paths.projectRoot, cleanName, { occupiedPaths });
       workspacePath = wt.workspacePath;
       branchName = wt.branchName;
       baseCommit = wt.baseCommit;
@@ -169,7 +178,11 @@ export class SwarmDispatcher {
     let branchName = null;
     let baseCommit = null;
     if (workspaceMode === 'worktree') {
-      const wt = createMemberWorktree(this.store.paths.projectRoot, cleanName);
+      const occupiedPaths = this.store
+        .listMembers({ includeKilled: false })
+        .map((m) => m.workspacePath)
+        .filter(Boolean);
+      const wt = createMemberWorktree(this.store.paths.projectRoot, cleanName, { occupiedPaths });
       workspacePath = wt.workspacePath;
       branchName = wt.branchName;
       baseCommit = wt.baseCommit;
@@ -259,8 +272,64 @@ export class SwarmDispatcher {
     return { ...added, nativeForked: Boolean(forkedSessionId) };
   }
 
-  updateMemberConfig(name, { model, effort, role, brief, readonly } = {}) {
-    return this.store.updateMember(name, { model, effort, role, brief, readonly });
+  async updateMemberConfig(name, { newName, name: altNewName, engine, model, effort, role, brief, readonly } = {}) {
+    let clean = String(name || '').replace(/^@+/, '').toLowerCase();
+    const current = this.store.getMember(clean);
+    if (!current) throw new Error(`Member "@${clean}" not found.`);
+
+    const switchingEngine = engine !== undefined && engine !== current.engine;
+    // Validate engine-switch eligibility BEFORE mutating member identity so combined rename+engine never partially commits
+    if (switchingEngine && this.activeTurns.has(clean)) {
+      const err = new Error(`Cannot switch engine for @${clean} while a turn is active.`);
+      err.statusCode = 409;
+      throw err;
+    }
+
+    const requestedName = newName ?? (altNewName && altNewName !== clean ? altNewName : undefined);
+    const normalizedNew = requestedName !== undefined ? normalizeMemberName(requestedName) : clean;
+
+    if (switchingEngine) {
+      this.transitioningMembers.add(clean);
+      this.transitioningMembers.add(normalizedNew);
+    }
+
+    try {
+      if (normalizedNew !== clean) {
+        this.store.renameMember(clean, normalizedNew);
+        this.runtimeManager.renameMember(clean, normalizedNew);
+        const active = this.activeTurns.get(clean);
+        if (active) {
+          this.activeTurns.delete(clean);
+          active.member.name = normalizedNew;
+          this.activeTurns.set(normalizedNew, active);
+        }
+        for (const entry of this.pendingApprovals.values()) {
+          if (entry.memberName === clean) entry.memberName = normalizedNew;
+        }
+        clean = normalizedNew;
+      }
+
+      const patch = { model, effort, role, brief, readonly };
+      if (switchingEngine) {
+        await this.runtimeManager.closeMember(clean);
+        patch.engine = engine;
+        patch.sessionId = null;
+        if (patch.model === undefined) {
+          patch.model = DEFAULT_MODELS[engine] || DEFAULT_MODELS.agy;
+        }
+        if (patch.effort === undefined) {
+          patch.effort = DEFAULT_EFFORTS[engine] || 'high';
+        }
+      }
+
+      return this.store.updateMember(clean, patch);
+    } finally {
+      if (switchingEngine) {
+        this.transitioningMembers.delete(current.name);
+        this.transitioningMembers.delete(normalizedNew);
+        this.schedule();
+      }
+    }
   }
 
   async steerMember(name, text) {
@@ -487,7 +556,8 @@ export class SwarmDispatcher {
   _drainQueue() {
     if (this._shuttingDown) return;
     while (true) {
-      const claimed = this.store.claimNextTurn({ excludeNames: this.activeTurns.keys() });
+      const excluded = [...this.activeTurns.keys(), ...this.transitioningMembers];
+      const claimed = this.store.claimNextTurn({ excludeNames: excluded });
       if (!claimed || claimed.budgetPaused) break;
       this._launchTurn(claimed);
     }
@@ -495,7 +565,7 @@ export class SwarmDispatcher {
 
   _launchTurn(claimed) {
     const controller = new AbortController();
-    const entry = { turnId: claimed.turnId, controller, promise: null };
+    const entry = { turnId: claimed.turnId, controller, promise: null, member: claimed.member };
     this.activeTurns.set(claimed.member.name, entry);
     entry.promise = this._runTurnAsync(claimed, controller).finally(() => {
       if (this.activeTurns.get(claimed.member.name)?.turnId === claimed.turnId) {
@@ -631,7 +701,7 @@ export class SwarmDispatcher {
         mcpBridge: hubUrl
           ? { binPath: BIN_PATH, hubUrl, token: member.token, turnId }
           : null,
-        timeoutMs: this.turnTimeoutMs,
+        timeoutMs: this._explicitTurnTimeoutMs ?? (swarmState.turnTimeoutSec || 600) * 1000,
         logPath,
         signal: controller.signal,
         turnId,

@@ -65,7 +65,7 @@ export function buildSystemInstructions({ member, swarmState, linkedProjects = [
         `- \`board_post({ to, body, topic? })\` / \`board_read({ since_id? })\`: communicate on the shared board & wake @mentioned teammates.`,
         `- \`memory_read()\` / \`memory_write({ mode?, content, expected_rev? })\`: read/write the team's **Shared Project Memory** (agreed decisions, architecture contracts, verified facts).`,
         `- \`task_list()\`, \`task_create({ title, description?, owner?, depends_on? })\`, \`task_claim({ task_id })\`, \`task_update({ task_id, status, result? })\`: coordinate non-overlapping tasks atomically.`,
-        `- \`member_list()\`, \`member_add(...)\`, \`member_fork({ source_member, name, ... })\`: inspect roster, spawn a new Gemini/Codex teammate, or fork an existing teammate's session.`,
+        `- \`member_list()\`, \`member_add(...)\`, \`member_fork({ source_member, name, ... })\`, \`member_update({ name, new_name?, role?, brief?, readonly?, model?, effort? })\`, \`member_remove({ name })\`, \`leader_set({ member? })\`: inspect roster, invite/fork/retire teammates, rename handles, switch role identities, or adjust leadership.`,
         `- \`project_list()\`, \`project_read(...)\`, \`project_write(...)\`: access explicitly authorized linked projects (only those granted \`ro\` or \`rw\` by the human).`,
       ]
     : [
@@ -155,6 +155,8 @@ export function buildTurnPrompt({
   const sharedChanged = sharedMemory.rev > member.lastSeenSharedRev;
   parts.push(
     `# Swarm Update for @${member.name}`,
+    `Current identity: @${member.name} — Role: ${member.role}${member.readonly ? ' (READ-ONLY)' : ''}`,
+    member.brief ? `Current ownership brief: ${member.brief}` : '',
     `Auto-dispatch budget: ${swarmState.autoDispatchesUsed}/${swarmState.maxAutoDispatches}.`,
     leadershipLine(member, swarmState.leaderMemberId),
     swarmState.swarmGoal ? `Project Goal: ${swarmState.swarmGoal}` : '',

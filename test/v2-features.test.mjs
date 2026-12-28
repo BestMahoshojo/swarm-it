@@ -108,7 +108,7 @@ test('v2 Streamable HTTP MCP, atomic Task Board claims, leader hot-switch, hot m
       params: { protocolVersion: '2025-03-26' },
     });
     assert.equal(initRes.status, 200);
-    assert.equal(initRes.json.result.serverInfo.version, '2.2.0');
+    assert.equal(initRes.json.result.serverInfo.version, '2.3.0');
 
     // Notification returns 202
     const notifRes = await postMcp(url, gToken, { jsonrpc: '2.0', method: 'notifications/initialized' });

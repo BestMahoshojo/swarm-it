@@ -3,11 +3,13 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  ROLE_PRESETS,
   SUGGESTED_MODELS,
   TEAM_PRESETS,
   parseMentionsFromText,
 } from './constants.mjs';
 import { SwarmDispatcher } from './dispatcher.mjs';
+import { discoverImportableProjects } from './importer.mjs';
 import { handleHubMcpRpc } from './mcp-handler.mjs';
 import { spawnDetachedProjectHub } from './launcher.mjs';
 import { findRunningProject, isPidAlive, listRunningProjects, registerProject, unregisterProject } from './registry.mjs';
@@ -323,6 +325,7 @@ export class SwarmHub {
         linkedProjects,
         runningProjects,
         presets,
+        rolePresets: ROLE_PRESETS,
         suggestedModels: SUGGESTED_MODELS,
         git: {
           isGitRepo: gitInfo.isGitRepo,
@@ -339,18 +342,33 @@ export class SwarmHub {
       return;
     }
 
-    // Create / launch another project Swarm Hub in parallel (human only)
-    if (method === 'POST' && pathname === '/api/projects/spawn') {
+    // Discover local Codex & Antigravity (AGY) projects available to import
+    if (method === 'GET' && pathname === '/api/projects/discover') {
+      const source = reqUrl.searchParams.get('source') || 'all';
+      sendJson(res, 200, discoverImportableProjects({ source }));
+      return;
+    }
+
+    // Create / launch or import another project Swarm Hub in parallel (human only)
+    if (method === 'POST' && (pathname === '/api/projects/spawn' || pathname === '/api/projects/import')) {
       this._requireHuman(identity);
       const body = await readJsonBody(req);
+      const isImport = pathname === '/api/projects/import' || Boolean(body.importFrom);
       const result = await spawnDetachedProjectHub({
         projectPath: body.projectPath || body.path,
-        createDir: Boolean(body.createDir),
-        initGit: Boolean(body.initGit),
-        preset: body.preset || 'codex',
+        createDir: isImport ? false : Boolean(body.createDir),
+        initGit: isImport ? false : Boolean(body.initGit),
+        preset: isImport ? 'empty' : body.preset || 'peers',
         approvalMode: body.approvalMode || 'auto-safe',
         port: body.port || null,
         leader: body.leader || null,
+        importFrom: body.importFrom || body.source || null,
+        importSession: body.importSession || body.sessionId || null,
+        importTitle: body.importTitle || body.title || '',
+        maxAutoDispatches: body.maxAutoDispatches ? Number(body.maxAutoDispatches) : null,
+        maxMembers: body.maxMembers ? Number(body.maxMembers) : null,
+        turnTimeoutSec: body.turnTimeoutSec ? Number(body.turnTimeoutSec) : null,
+        swarmGoal: body.swarmGoal || '',
         isolateMemories: Boolean(body.isolateMemories),
       });
       const linkMode = body.linkMode === 'ro' || body.linkMode === 'rw' ? body.linkMode : null;
@@ -475,10 +493,16 @@ export class SwarmHub {
       return;
     }
 
-    // Update swarm settings (pause/resume/budget/maxMembers/leader/approvalMode/goal)
+    // Update swarm settings (pause/resume/budget/maxMembers/turnTimeoutSec/swarmName/leader/approvalMode/goal)
     if (method === 'PATCH' && pathname === '/api/swarm') {
-      this._requireHuman(identity);
       const body = await readJsonBody(req);
+      // Members are allowed to adjust leader via leader_set; all other swarm settings remain human-only
+      const isLeaderOnly =
+        body.leaderMemberId !== undefined &&
+        Object.keys(body).every((k) => k === 'leaderMemberId');
+      if (!isLeaderOnly) {
+        this._requireHuman(identity);
+      }
       if (body.leaderMemberId !== undefined) {
         this.dispatcher.setLeader(body.leaderMemberId);
       }
@@ -491,10 +515,21 @@ export class SwarmHub {
         state = this.store.updateSwarmSettings({
           maxAutoDispatches: body.maxAutoDispatches,
           maxMembers: body.maxMembers,
+          turnTimeoutSec: body.turnTimeoutSec,
           resetBudget: Boolean(body.resetBudget),
           approvalMode: body.approvalMode,
+          swarmName: body.swarmName,
           swarmGoal: body.swarmGoal,
           isolateCodexMemories: body.isolateCodexMemories,
+        });
+      }
+      if (typeof body.swarmName === 'string' && body.swarmName.trim() && this.url) {
+        registerProject({
+          name: state.swarmName,
+          projectRoot: this.projectRoot,
+          port: this.port,
+          url: this.url,
+          pid: process.pid,
         });
       }
       sendJson(res, 200, { swarm: state });
@@ -505,7 +540,7 @@ export class SwarmHub {
     if (method === 'POST' && pathname === '/api/preset') {
       this._requireHuman(identity);
       const body = await readJsonBody(req);
-      const added = this.dispatcher.applyPreset(body.preset || 'codex-lead');
+      const added = this.dispatcher.applyPreset(body.preset || 'peers');
       sendJson(res, 200, {
         added,
         swarm: this.store.getSwarmState(),
@@ -619,13 +654,12 @@ export class SwarmHub {
       return;
     }
 
-    // Hot-update member config (model / effort / role / brief / readonly): PATCH /api/members/:name
+    // Hot-update member config (rename / engine / model / effort / role / brief / readonly): PATCH /api/members/:name
     const memberPatchMatch = /^\/api\/members\/([^/]+)$/.exec(pathname);
     if (memberPatchMatch && method === 'PATCH') {
-      this._requireHuman(identity);
       const targetName = decodeURIComponent(memberPatchMatch[1]);
       const body = await readJsonBody(req);
-      const updated = this.dispatcher.updateMemberConfig(targetName, body);
+      const updated = await this.dispatcher.updateMemberConfig(targetName, body);
       sendJson(res, 200, { member: updated });
       return;
     }
@@ -667,6 +701,15 @@ export class SwarmHub {
           return;
         }
 
+        if (action === 'kill') {
+          const result = await this.dispatcher.killMember(targetName, {
+            removeWorktree: Boolean(body.removeWorktree),
+            forceWorktree: identity.kind === 'human' ? Boolean(body.forceWorktree) : false,
+          });
+          sendJson(res, 200, result);
+          return;
+        }
+
         this._requireHuman(identity);
         if (action === 'steer') {
           const result = await this.dispatcher.steerMember(targetName, body.text || body.message);
@@ -689,14 +732,6 @@ export class SwarmHub {
         }
         if (action === 'abort') {
           sendJson(res, 200, { aborted: this.dispatcher.abortMemberTurn(targetName) });
-          return;
-        }
-        if (action === 'kill') {
-          const result = await this.dispatcher.killMember(targetName, {
-            removeWorktree: Boolean(body.removeWorktree),
-            forceWorktree: Boolean(body.forceWorktree),
-          });
-          sendJson(res, 200, result);
           return;
         }
         if (action === 'merge') {

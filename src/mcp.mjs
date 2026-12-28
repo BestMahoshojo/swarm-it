@@ -57,6 +57,22 @@ async function executeTool(client, name, args = {}) {
         effort: args.effort,
         wakeImmediately: args.wake !== false,
       });
+    case 'member_update':
+      return client.updateMember(args.name, {
+        newName: args.new_name,
+        role: args.role,
+        brief: args.brief,
+        engine: args.engine,
+        model: args.model,
+        effort: args.effort,
+        readonly: args.readonly,
+      });
+    case 'member_remove':
+      return client.memberAction(args.name, 'kill', {
+        removeWorktree: Boolean(args.remove_worktree),
+      });
+    case 'leader_set':
+      return client.updateSwarm({ leaderMemberId: args.member || null });
     case 'task_list':
       return client.listTasks({ status: args.status || null });
     case 'task_create':
@@ -103,7 +119,7 @@ export function runMcpStdioServer() {
           result: {
             protocolVersion: params?.protocolVersion || '2025-03-26',
             capabilities: { tools: {} },
-            serverInfo: { name: 'swarm-it', version: '2.2.0' },
+            serverInfo: { name: 'swarm-it', version: '2.3.0' },
           },
         });
         return;

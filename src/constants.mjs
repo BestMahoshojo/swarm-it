@@ -11,7 +11,8 @@ export const WORKTREES_DIR_NAME = 'worktrees';
 
 export const DEFAULT_MAX_AUTO_DISPATCHES = 12;
 export const DEFAULT_MAX_MEMBERS = 8;
-export const DEFAULT_TURN_TIMEOUT_MS = 10 * 60 * 1000; // 10 minutes
+export const DEFAULT_TURN_TIMEOUT_SEC = 600; // 10 minutes
+export const DEFAULT_TURN_TIMEOUT_MS = DEFAULT_TURN_TIMEOUT_SEC * 1000;
 export const AGY_STARTUP_GATE_TIMEOUT_MS = 20 * 1000; // 20 seconds
 
 export const VALID_ENGINES = new Set(['agy', 'codex', 'mock']);
@@ -38,9 +39,52 @@ export const APPROVAL_MODE_ALIASES = {
 };
 
 export function resolvePresetName(raw) {
-  const key = String(raw || 'codex-lead').trim().toLowerCase();
+  const key = String(raw || 'peers').trim().toLowerCase();
   return PRESET_ALIASES[key] || key;
 }
+
+export const ROLE_PRESETS = [
+  {
+    id: 'architect',
+    role: 'System Architect',
+    roleZh: '系统架构师',
+    readonly: false,
+    brief:
+      'Own high-level architecture, module boundaries, API contracts, and trade-off analysis. Break goals into clear tasks, document settled contracts in shared memory, and unblock engineers.',
+  },
+  {
+    id: 'coder',
+    role: 'Implementation Engineer',
+    roleZh: '核心实现工程师',
+    readonly: false,
+    brief:
+      'Implement assigned features and bug fixes cleanly with minimal scope and unit tests. Follow shared contracts, record verified interfaces in shared memory, and hand off for review via @mentions.',
+  },
+  {
+    id: 'reviewer',
+    role: 'Code Reviewer & Auditor',
+    roleZh: '代码审查专家',
+    readonly: true,
+    brief:
+      'Perform rigorous, pragmatic code reviews focused on real bugs, concurrency/edge cases, and contract consistency without bikeshedding. Report concrete file:line findings concisely.',
+  },
+  {
+    id: 'tester',
+    role: 'QA & Verification Engineer',
+    roleZh: '测试验证工程师',
+    readonly: false,
+    brief:
+      'Design and run automated unit, integration, and end-to-end verification tests. Reproduce bugs, add regression coverage, and report concrete pass/fail evidence.',
+  },
+  {
+    id: 'researcher',
+    role: 'Technical Researcher',
+    roleZh: '技术调研专家',
+    readonly: true,
+    brief:
+      'Investigate codebases, protocols, libraries, and design alternatives quickly. Distill verified facts with citations into concise recommendations and shared memory.',
+  },
+];
 
 export function resolveApprovalMode(raw) {
   const key = String(raw || 'auto-safe').trim().toLowerCase();

@@ -23,6 +23,15 @@ export class RuntimeManager {
     return this.runtimes.get(memberName) || null;
   }
 
+  renameMember(oldName, newName) {
+    if (!oldName || !newName || oldName === newName) return;
+    const rt = this.runtimes.get(oldName);
+    if (rt) {
+      this.runtimes.delete(oldName);
+      this.runtimes.set(newName, rt);
+    }
+  }
+
   _getOrCreatePersistentRuntime(member, { env, approvalMode, isolateMemories, additionalDirs = [] }) {
     let rt = this.runtimes.get(member.name);
     if (rt && rt.isAlive) return rt;
