@@ -67,6 +67,10 @@ export class SwarmClient {
     return this.request('GET', '/api/state');
   }
 
+  updateSwarm(patch) {
+    return this.request('PATCH', '/api/swarm', patch);
+  }
+
   readBoard({ since = 0, limit = 100 } = {}) {
     return this.request('GET', `/api/board?since=${Number(since) || 0}&limit=${limit}`);
   }
@@ -100,12 +104,49 @@ export class SwarmClient {
     return this.request('POST', '/api/members', payload);
   }
 
+  updateMember(name, patch) {
+    return this.request('PATCH', `/api/members/${encodeURIComponent(name)}`, patch);
+  }
+
+  forkMember(sourceName, payload) {
+    return this.request('POST', `/api/members/${encodeURIComponent(sourceName)}/fork`, payload);
+  }
+
+  steerMember(name, text) {
+    return this.request('POST', `/api/members/${encodeURIComponent(name)}/steer`, { text });
+  }
+
   memberAction(name, action, payload = {}) {
     return this.request('POST', `/api/members/${encodeURIComponent(name)}/${action}`, payload);
   }
 
   memberDiff(name) {
     return this.request('GET', `/api/members/${encodeURIComponent(name)}/diff`);
+  }
+
+  listTasks({ status = null } = {}) {
+    const q = status ? `?status=${encodeURIComponent(status)}` : '';
+    return this.request('GET', `/api/tasks${q}`);
+  }
+
+  createTask(payload) {
+    return this.request('POST', '/api/tasks', payload);
+  }
+
+  claimTask(taskId, owner = null) {
+    return this.request('POST', `/api/tasks/${Number(taskId)}/claim`, owner ? { owner } : {});
+  }
+
+  updateTask(taskId, patch) {
+    return this.request('PATCH', `/api/tasks/${Number(taskId)}`, patch);
+  }
+
+  listApprovals({ pendingOnly = false } = {}) {
+    return this.request('GET', `/api/approvals${pendingOnly ? '?pending=1' : ''}`);
+  }
+
+  resolveApproval(approvalId, payload) {
+    return this.request('POST', `/api/approvals/${Number(approvalId)}/resolve`, payload);
   }
 
   shutdown() {

@@ -1,7 +1,7 @@
 {
   "name": "swarm-it",
-  "version": "0.1.0",
-  "description": "Local-first single-project Swarm bridging Google Antigravity (Gemini) and OpenAI Codex (GPT) — shared message board, @mention turn wakeup, project shared/private memory, and git worktree isolation.",
+  "version": "2.0.0",
+  "description": "Local-first, peer-equal, leader-selectable single-project Swarm bridging Google Antigravity (agy acp / Gemini) and OpenAI Codex (codex app-server / GPT) with native HTTP MCP, live approvals, mid-turn steering, native session fork, shared task board, shared/private memory, and git worktree isolation.",
   "type": "module",
   "license": "MIT",
   "bin": {
@@ -33,6 +33,7 @@
     "antigravity",
     "gemini",
     "gpt",
+    "acp",
     "mcp"
   ]
 }

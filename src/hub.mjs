@@ -8,6 +8,7 @@ import {
   parseMentionsFromText,
 } from './constants.mjs';
 import { SwarmDispatcher } from './dispatcher.mjs';
+import { handleHubMcpRpc } from './mcp-handler.mjs';
 import { SwarmStore } from './store.mjs';
 import { getWorktreeStatusAndDiff, inspectGitRepo } from './worktree.mjs';
 
@@ -21,6 +22,18 @@ const MIME_TYPES = {
   '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
 };
+
+const ACTIVE_HUB_ROOTS = new Set();
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
 
 async function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
   const chunks = [];
@@ -72,18 +85,6 @@ function serveStaticFile(res, urlPathname) {
   return true;
 }
 
-const ACTIVE_HUB_ROOTS = new Set();
-
-function isPidAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return err?.code === 'EPERM';
-  }
-}
-
 export class SwarmHub {
   constructor(projectRoot, options = {}) {
     this.projectRoot = path.resolve(projectRoot);
@@ -100,6 +101,7 @@ export class SwarmHub {
     this.dispatcher = new SwarmDispatcher(this.store, {
       hubUrlProvider: () => this.url,
       permissions: options.permissions || 'unrestricted',
+      runtimeMode: options.runtimeMode || 'persistent',
       turnTimeoutMs: options.turnTimeoutMs,
       customRunners: options.customRunners,
     });
@@ -147,21 +149,24 @@ export class SwarmHub {
     }
   }
 
+  _resolveToken(token) {
+    if (token === this.store.getHumanToken()) {
+      return { kind: 'human', name: 'human' };
+    }
+    const member = this.store.getMemberByToken(token);
+    if (!member) {
+      const err = new Error('Invalid Swarm It authentication token');
+      err.statusCode = 401;
+      throw err;
+    }
+    return { kind: 'member', name: member.name, member };
+  }
+
   _resolveIdentity(req) {
     const auth = req.headers.authorization || '';
     const match = /^Bearer\s+(.+)$/i.exec(auth.trim());
     if (match) {
-      const token = match[1].trim();
-      if (token === this.store.getHumanToken()) {
-        return { kind: 'human', name: 'human' };
-      }
-      const member = this.store.getMemberByToken(token);
-      if (!member) {
-        const err = new Error('Invalid Swarm It authentication token');
-        err.statusCode = 401;
-        throw err;
-      }
-      return { kind: 'member', name: member.name, member };
+      return this._resolveToken(match[1].trim());
     }
     return { kind: 'human', name: 'human' };
   }
@@ -174,10 +179,70 @@ export class SwarmHub {
     }
   }
 
+  async _handleMcpRoute(req, res, rawToken) {
+    const token = decodeURIComponent(rawToken || '');
+    const identity = this._resolveToken(token);
+
+    if (req.method === 'GET') {
+      // Track MCP SSE connections so hub.stop() drains them immediately without hanging.
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-cache',
+        Connection: 'keep-alive',
+      });
+      res.write(': mcp-ready\n\n');
+      this._sseClients.add(res);
+      const keepAlive = setInterval(() => {
+        try {
+          res.write(': ping\n\n');
+        } catch {
+          clearInterval(keepAlive);
+          this._sseClients.delete(res);
+        }
+      }, 25000);
+      keepAlive.unref?.();
+      req.on('close', () => {
+        clearInterval(keepAlive);
+        this._sseClients.delete(res);
+      });
+      return;
+    }
+
+    if (req.method === 'DELETE') {
+      res.writeHead(204).end();
+      return;
+    }
+
+    if (req.method !== 'POST') {
+      res.writeHead(405).end();
+      return;
+    }
+
+    const body = await readJsonBody(req);
+    const response = await handleHubMcpRpc({
+      rpc: body,
+      identity,
+      store: this.store,
+      dispatcher: this.dispatcher,
+    });
+    if (response?.notification) {
+      res.writeHead(202).end();
+      return;
+    }
+    sendJson(res, 200, response);
+  }
+
   async _handleRequest(req, res) {
     const reqUrl = new URL(req.url || '/', this.url || 'http://127.0.0.1');
     const pathname = reqUrl.pathname;
     const method = req.method || 'GET';
+
+    // Native Streamable HTTP MCP endpoint: /mcp/:token
+    const mcpMatch = /^\/mcp\/([^/]+)$/.exec(pathname);
+    if (mcpMatch) {
+      await this._handleMcpRoute(req, res, mcpMatch[1]);
+      return;
+    }
 
     // Serve Web UI static assets for non-API routes
     if (!pathname.startsWith('/api/')) {
@@ -204,7 +269,7 @@ export class SwarmHub {
       if (lastEventId > 0) {
         const missed = this.store.listEventsSince(lastEventId, 2001);
         if (missed.length > 2000) {
-          res.write(`event: resync\ndata: {}\n\n`);
+          res.write('event: resync\ndata: {}\n\n');
         } else {
           for (const ev of missed) {
             res.write(`id: ${ev.id}\nevent: ${ev.type}\ndata: ${JSON.stringify(ev.payload)}\n\n`);
@@ -235,12 +300,14 @@ export class SwarmHub {
       const members = this.store.listMembers({ includeKilled: true });
       const posts = this.store.listPosts({ sinceId: 0, limit: 300, tail: true });
       const turns = this.store.listTurns({ limit: 80 });
+      const tasks = this.store.listTasks();
+      const pendingApprovals = this.store.listApprovals({ pendingOnly: true });
       const sharedMemory = this.store.getSharedMemory();
       const gitInfo = inspectGitRepo(this.projectRoot);
       const presets = Object.fromEntries(
         Object.entries(TEAM_PRESETS).map(([k, v]) => [
           k,
-          { label: v.label, description: v.description, count: v.members.length },
+          { label: v.label, description: v.description, count: v.members.length, leader: v.leader },
         ])
       );
       sendJson(res, 200, {
@@ -250,6 +317,8 @@ export class SwarmHub {
         members,
         posts,
         turns,
+        tasks,
+        pendingApprovals,
         sharedMemory,
         presets,
         suggestedModels: SUGGESTED_MODELS,
@@ -262,10 +331,13 @@ export class SwarmHub {
       return;
     }
 
-    // Update swarm settings (pause/resume/budget/maxMembers)
+    // Update swarm settings (pause/resume/budget/maxMembers/leader/approvalMode/goal)
     if (method === 'PATCH' && pathname === '/api/swarm') {
       this._requireHuman(identity);
       const body = await readJsonBody(req);
+      if (body.leaderMemberId !== undefined) {
+        this.dispatcher.setLeader(body.leaderMemberId);
+      }
       let state;
       if (body.paused === true) {
         state = this.dispatcher.pauseSwarm(body.pauseReason || 'manual');
@@ -276,6 +348,9 @@ export class SwarmHub {
           maxAutoDispatches: body.maxAutoDispatches,
           maxMembers: body.maxMembers,
           resetBudget: Boolean(body.resetBudget),
+          approvalMode: body.approvalMode,
+          swarmGoal: body.swarmGoal,
+          isolateCodexMemories: body.isolateCodexMemories,
         });
       }
       sendJson(res, 200, { swarm: state });
@@ -286,8 +361,12 @@ export class SwarmHub {
     if (method === 'POST' && pathname === '/api/preset') {
       this._requireHuman(identity);
       const body = await readJsonBody(req);
-      const added = this.dispatcher.applyPreset(body.preset || 'duo');
-      sendJson(res, 200, { added, members: this.store.listMembers() });
+      const added = this.dispatcher.applyPreset(body.preset || 'codex-lead');
+      sendJson(res, 200, {
+        added,
+        swarm: this.store.getSwarmState(),
+        members: this.store.listMembers(),
+      });
       return;
     }
 
@@ -330,7 +409,7 @@ export class SwarmHub {
       const rawTurnHeader = req.headers['x-swarm-turn-id'];
       const turnId =
         identity.kind === 'member'
-          ? Number(body.turnId || rawTurnHeader || 0) || null
+          ? Number(body.turnId || rawTurnHeader || this.dispatcher.getActiveTurnId(identity.name) || 0) || null
           : null;
 
       const { post, wokeMembers } = this.store.addPost({
@@ -352,11 +431,14 @@ export class SwarmHub {
     // Members list
     if (method === 'GET' && pathname === '/api/members') {
       const includeKilled = reqUrl.searchParams.get('all') === '1';
-      sendJson(res, 200, { members: this.store.listMembers({ includeKilled }) });
+      sendJson(res, 200, {
+        leaderMemberId: this.store.getSwarmState().leaderMemberId,
+        members: this.store.listMembers({ includeKilled }),
+      });
       return;
     }
 
-    // Spawn / add member (allowed for both human and authenticated members)
+    // Spawn / add member
     if (method === 'POST' && pathname === '/api/members') {
       const body = await readJsonBody(req);
       const { member, post } = this.dispatcher.provisionAndAddMember({
@@ -374,6 +456,17 @@ export class SwarmHub {
         postBrief: body.postBrief !== false,
       });
       sendJson(res, 201, { member, post });
+      return;
+    }
+
+    // Hot-update member config (model / effort / role / brief / readonly): PATCH /api/members/:name
+    const memberPatchMatch = /^\/api\/members\/([^/]+)$/.exec(pathname);
+    if (memberPatchMatch && method === 'PATCH') {
+      this._requireHuman(identity);
+      const targetName = decodeURIComponent(memberPatchMatch[1]);
+      const body = await readJsonBody(req);
+      const updated = this.dispatcher.updateMemberConfig(targetName, body);
+      sendJson(res, 200, { member: updated });
       return;
     }
 
@@ -395,8 +488,31 @@ export class SwarmHub {
       }
 
       if (method === 'POST') {
-        this._requireHuman(identity);
         const body = await readJsonBody(req);
+        if (action === 'fork') {
+          const result = await this.dispatcher.forkMember({
+            sourceName: targetName,
+            name: body.name,
+            role: body.role,
+            brief: body.brief,
+            workspaceMode: body.workspace || body.workspaceMode || 'inherit',
+            model: body.model,
+            effort: body.effort,
+            readonly: body.readonly,
+            createdBy: identity.kind === 'member' ? identity.name : 'human',
+            wakeImmediately: body.wake !== false && body.wakeImmediately !== false,
+            wakeFromHuman: identity.kind === 'human',
+          });
+          sendJson(res, 201, result);
+          return;
+        }
+
+        this._requireHuman(identity);
+        if (action === 'steer') {
+          const result = await this.dispatcher.steerMember(targetName, body.text || body.message);
+          sendJson(res, 200, result);
+          return;
+        }
         if (action === 'pause') {
           sendJson(res, 200, { member: this.dispatcher.pauseMember(targetName) });
           return;
@@ -416,7 +532,7 @@ export class SwarmHub {
           return;
         }
         if (action === 'kill') {
-          const result = this.dispatcher.killMember(targetName, {
+          const result = await this.dispatcher.killMember(targetName, {
             removeWorktree: Boolean(body.removeWorktree),
             forceWorktree: Boolean(body.forceWorktree),
           });
@@ -429,6 +545,60 @@ export class SwarmHub {
           return;
         }
       }
+    }
+
+    // Shared Task Board routes
+    if (pathname === '/api/tasks') {
+      if (method === 'GET') {
+        const status = reqUrl.searchParams.get('status') || null;
+        sendJson(res, 200, { tasks: this.store.listTasks({ status }) });
+        return;
+      }
+      if (method === 'POST') {
+        const body = await readJsonBody(req);
+        const task = this.store.createTask({
+          title: body.title,
+          description: body.description || '',
+          owner: body.owner || null,
+          dependsOn: body.dependsOn || body.depends_on || [],
+          createdBy: identity.kind === 'member' ? identity.name : 'human',
+        });
+        sendJson(res, 201, { task });
+        return;
+      }
+    }
+
+    const taskClaimMatch = /^\/api\/tasks\/(\d+)\/claim$/.exec(pathname);
+    if (taskClaimMatch && method === 'POST') {
+      const body = await readJsonBody(req);
+      const claimer = identity.kind === 'member' ? identity.name : body.owner || 'human';
+      const result = this.store.claimTask(Number(taskClaimMatch[1]), claimer);
+      sendJson(res, result.claimed ? 200 : 409, result);
+      return;
+    }
+
+    const taskPatchMatch = /^\/api\/tasks\/(\d+)$/.exec(pathname);
+    if (taskPatchMatch && method === 'PATCH') {
+      const body = await readJsonBody(req);
+      const task = this.store.updateTask(Number(taskPatchMatch[1]), body);
+      sendJson(res, 200, { task });
+      return;
+    }
+
+    // Interactive Approvals routes
+    if (method === 'GET' && pathname === '/api/approvals') {
+      const pendingOnly = reqUrl.searchParams.get('pending') === '1';
+      sendJson(res, 200, { approvals: this.store.listApprovals({ pendingOnly }) });
+      return;
+    }
+
+    const approvalResolveMatch = /^\/api\/approvals\/(\d+)\/resolve$/.exec(pathname);
+    if (approvalResolveMatch && method === 'POST') {
+      this._requireHuman(identity);
+      const body = await readJsonBody(req);
+      const approval = this.dispatcher.resolveApproval(Number(approvalResolveMatch[1]), body);
+      sendJson(res, 200, { approval });
+      return;
     }
 
     // Turns log
@@ -532,7 +702,6 @@ export class SwarmHub {
     this.port = addr.port;
     this.url = `http://${this.host}:${this.port}`;
 
-    // Only recover interrupted turns after this Hub owns the bound port
     this.store.recoverInterruptedTurns();
 
     fs.writeFileSync(
@@ -551,7 +720,6 @@ export class SwarmHub {
       'utf8'
     );
 
-    // Resume any queued wakeups left from before restart (unless paused)
     this.dispatcher.schedule();
     return { url: this.url, port: this.port };
   }

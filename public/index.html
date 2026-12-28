@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Swarm it — Gemini × Codex Local Swarm</title>
+    <title>Swarm it v2 — Peer-Equal Gemini × Codex Swarm</title>
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
@@ -12,18 +12,33 @@
         <div class="brand">
           <span class="brand-mark">🐝</span>
           <div>
-            <div class="brand-title">Swarm it <span id="swarm-name" class="swarm-name"></span></div>
+            <div class="brand-title">
+              Swarm it <span id="swarm-name" class="swarm-name"></span>
+              <span id="runtime-pill" class="pill pill-xs pill-muted">v2</span>
+            </div>
             <div id="project-root" class="project-root"></div>
           </div>
         </div>
 
         <div class="topbar-controls">
+          <label class="inline-control" title="Choose Codex Leader, AGY Leader, or Leaderless Peer mode">
+            <span class="muted small">Leader</span>
+            <select id="leader-select" class="select-sm"></select>
+          </label>
+          <label class="inline-control" title="Interactive approval routing for native agent actions">
+            <span class="muted small">Approvals</span>
+            <select id="approval-mode-select" class="select-sm">
+              <option value="auto-safe">Auto-Safe</option>
+              <option value="ask-human">Ask Human</option>
+              <option value="auto-all">Auto-All</option>
+            </select>
+          </label>
           <div id="connection-pill" class="pill pill-muted">Connecting...</div>
           <div id="budget-pill" class="pill pill-muted" title="Auto-dispatches used since last human message">
-            Budget: 0/12
+            Auto-turns: 0/12
           </div>
-          <button id="btn-pause" class="btn btn-secondary">Pause</button>
-          <button id="btn-add-member" class="btn btn-primary">+ Add Member</button>
+          <button id="btn-pause" class="btn btn-secondary btn-sm">Pause</button>
+          <button id="btn-add-member" class="btn btn-primary btn-sm">+ Add Member</button>
         </div>
       </header>
 
@@ -31,6 +46,8 @@
         <span id="pause-banner-text"></span>
         <button id="btn-banner-resume" class="btn btn-primary btn-sm">Resume &amp; Reset Budget</button>
       </div>
+
+      <div id="approval-inbox" class="approval-inbox hidden"></div>
 
       <main class="workspace-grid">
         <!-- Left Sidebar: Roster -->
@@ -40,10 +57,11 @@
             <span id="roster-count" class="muted">0/8</span>
           </div>
           <div id="preset-bar" class="preset-bar hidden">
-            <p class="muted small">Quick-start a mixed Gemini + Codex team:</p>
+            <p class="muted small">Pick a peer-equal or leader preset:</p>
             <div class="preset-actions">
-              <button class="btn btn-secondary btn-sm" data-preset="duo">Gemini + Codex Duo</button>
-              <button class="btn btn-secondary btn-sm" data-preset="builders">Parallel Builders</button>
+              <button class="btn btn-secondary btn-xs" data-preset="codex-lead">Codex Lead</button>
+              <button class="btn btn-secondary btn-xs" data-preset="agy-lead">AGY Lead</button>
+              <button class="btn btn-secondary btn-xs" data-preset="peers">Peer Swarm</button>
             </div>
           </div>
           <div id="roster-list" class="roster-list"></div>
@@ -63,30 +81,47 @@
 
           <div id="live-activity-bar" class="live-activity-bar hidden"></div>
 
+          <div id="steer-bar" class="steer-bar hidden">
+            <span id="steer-target-label" class="pill pill-xs pill-warn">Steer</span>
+            <input id="steer-input" placeholder="Send mid-turn guidance without aborting the session..." />
+            <button id="btn-steer-send" class="btn btn-primary btn-xs">Send Steer</button>
+            <button id="btn-steer-close" class="btn btn-ghost btn-xs">✕</button>
+          </div>
+
           <form id="composer" class="composer">
             <div id="mention-chips" class="mention-chips"></div>
             <div class="composer-row">
               <textarea
                 id="composer-input"
                 rows="3"
-                placeholder="Post to the board... Use @coordinator, @gemini-dev, @codex-rev, or @all to wake teammates (Cmd/Ctrl + Enter to send)"
+                placeholder="Post to the board... @mention any member, @all, or omit @mention to route to the active Leader (Cmd/Ctrl + Enter to send)"
               ></textarea>
               <button type="submit" class="btn btn-primary composer-send">Send</button>
             </div>
           </form>
         </section>
 
-        <!-- Right Panel: Memory & Inspector -->
+        <!-- Right Panel: Tasks, Memory & Inspector -->
         <aside class="panel panel-inspector">
           <div class="tabs">
-            <button class="tab active" data-tab="shared">Shared Memory</button>
+            <button class="tab active" data-tab="tasks">Tasks</button>
+            <button class="tab" data-tab="shared">Shared</button>
             <button class="tab" data-tab="private">Private</button>
             <button class="tab" data-tab="diff">Diff</button>
             <button class="tab" data-tab="turns">Turns</button>
           </div>
 
+          <!-- Tab: Shared Task Board -->
+          <div id="tab-tasks" class="tab-pane active">
+            <form id="task-create-form" class="task-form">
+              <input id="task-title-input" placeholder="Add shared task..." required />
+              <button type="submit" class="btn btn-primary btn-xs">Add</button>
+            </form>
+            <div id="tasks-list" class="tasks-list"></div>
+          </div>
+
           <!-- Tab: Shared Memory -->
-          <div id="tab-shared" class="tab-pane active">
+          <div id="tab-shared" class="tab-pane">
             <div class="pane-toolbar">
               <span id="shared-rev" class="muted small">rev 1</span>
               <div>
@@ -109,7 +144,7 @@
                 <button id="btn-private-cancel" class="btn btn-ghost btn-xs hidden">Cancel</button>
               </div>
             </div>
-            <p class="muted tiny">Isolated per member via API token — visible only to that member and you.</p>
+            <p class="muted tiny">Isolated per member via bearer token — visible only to that member and you.</p>
             <div id="private-view" class="memory-view markdown-body"></div>
             <textarea id="private-editor" class="memory-editor hidden"></textarea>
           </div>
@@ -155,8 +190,8 @@
             <label>
               <span>Engine</span>
               <select id="m-engine">
-                <option value="agy">Gemini / Antigravity (agy)</option>
-                <option value="codex">GPT / OpenAI Codex (codex)</option>
+                <option value="agy">Gemini / Antigravity (agy acp)</option>
+                <option value="codex">GPT / OpenAI Codex (app-server)</option>
               </select>
             </label>
           </div>
@@ -194,7 +229,7 @@
 
           <label>
             <span>Brief (Ownership &amp; Definition of Done)</span>
-            <textarea id="m-brief" rows="3" required placeholder="Describe what this member owns, what it should not touch, and how it collaborates with teammates."></textarea>
+            <textarea id="m-brief" rows="3" required placeholder="Describe what this member owns, what it should not touch, and how it collaborates."></textarea>
           </label>
 
           <div class="checkbox-row">
@@ -213,6 +248,78 @@
           <div class="modal-footer">
             <button type="button" id="btn-modal-cancel" class="btn btn-ghost">Cancel</button>
             <button type="submit" class="btn btn-primary">Spawn Member</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Modal: Fork Member -->
+    <div id="fork-modal-backdrop" class="modal-backdrop hidden">
+      <div class="modal">
+        <div class="modal-header">
+          <h3 id="fork-modal-title">Fork Member Session</h3>
+          <button id="btn-fork-close" class="btn btn-ghost btn-xs">✕</button>
+        </div>
+        <form id="fork-member-form" class="modal-body">
+          <input type="hidden" id="f-source" />
+          <div class="form-grid">
+            <label>
+              <span>New Member Name (@handle)</span>
+              <input id="f-name" required placeholder="e.g. codex-alt" pattern="[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}" />
+            </label>
+            <label>
+              <span>Workspace</span>
+              <select id="f-workspace">
+                <option value="inherit">inherit (shared repo root)</option>
+                <option value="worktree">worktree (isolated git branch)</option>
+              </select>
+            </label>
+          </div>
+          <label>
+            <span>New Brief (inherits source context via native session/thread fork)</span>
+            <textarea id="f-brief" rows="3" placeholder="What should this forked teammate focus on?"></textarea>
+          </label>
+          <label class="checkbox-label">
+            <input id="f-wake" type="checkbox" checked />
+            <span>Wake immediately</span>
+          </label>
+          <div id="fork-error" class="error-text hidden"></div>
+          <div class="modal-footer">
+            <button type="button" id="btn-fork-cancel" class="btn btn-ghost">Cancel</button>
+            <button type="submit" class="btn btn-primary">Fork Session</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Modal: Hot Model Switch -->
+    <div id="model-modal-backdrop" class="modal-backdrop hidden">
+      <div class="modal">
+        <div class="modal-header">
+          <h3 id="model-modal-title">Switch Model (Keep Session)</h3>
+          <button id="btn-model-close" class="btn btn-ghost btn-xs">✕</button>
+        </div>
+        <form id="model-switch-form" class="modal-body">
+          <input type="hidden" id="s-name" />
+          <div class="form-grid">
+            <label>
+              <span>Model</span>
+              <input id="s-model" list="switch-model-suggestions" required />
+              <datalist id="switch-model-suggestions"></datalist>
+            </label>
+            <label>
+              <span>Reasoning Effort</span>
+              <select id="s-effort">
+                <option value="low">low</option>
+                <option value="medium">medium</option>
+                <option value="high">high</option>
+                <option value="xhigh">xhigh</option>
+              </select>
+            </label>
+          </div>
+          <div class="modal-footer">
+            <button type="button" id="btn-model-cancel" class="btn btn-ghost">Cancel</button>
+            <button type="submit" class="btn btn-primary">Apply Model</button>
           </div>
         </form>
       </div>

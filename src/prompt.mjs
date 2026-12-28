@@ -9,72 +9,122 @@ function formatPosts(posts) {
     .join('\n\n---\n\n');
 }
 
-function formatRoster(members) {
+function formatRoster(members, leaderMemberId) {
   return members
     .filter((m) => m.status !== 'killed')
-    .map(
-      (m) =>
-        `- @${m.name} [${m.engine}/${m.model}] (${m.workspaceMode}${m.readonly ? ', readonly' : ''}, status=${m.status}) — ${m.role}`
-    )
+    .map((m) => {
+      const crown = leaderMemberId === m.name ? ' [LEADER]' : '';
+      return `- @${m.name}${crown} [${m.engine}/${m.model}] (${m.workspaceMode}${m.readonly ? ', readonly' : ''}, status=${m.status}) — ${m.role}`;
+    })
     .join('\n');
 }
 
+function formatTasks(tasks) {
+  if (!tasks || tasks.length === 0) return '(No tasks yet.)';
+  return tasks
+    .map((t) => {
+      const owner = t.owner ? ` @${t.owner}` : ' (unassigned)';
+      const deps = t.dependsOn?.length ? ` [depends: ${t.dependsOn.map((d) => `#${d}`).join(', ')}]` : '';
+      return `- #${t.id} [${t.status}]${owner}${deps}: ${t.title}`;
+    })
+    .join('\n');
+}
+
+function leadershipLine(member, leaderMemberId) {
+  if (!leaderMemberId) {
+    return 'Leadership mode: **Leaderless Peer Swarm** — all members are equal peers; coordinate via atomic `task_claim` and direct `@mentions`.';
+  }
+  if (leaderMemberId === member.name) {
+    return `Leadership mode: **You (@${member.name}) are the current Swarm Leader.** Break goals into tasks, delegate/coordinate across teammates, arbitrate deadlocks, and report verified completion to the human.`;
+  }
+  return `Leadership mode: **@${leaderMemberId}** is the current Swarm Leader. Collaborate directly with peers as needed and escalate deadlocks to @${leaderMemberId}.`;
+}
+
 /**
- * Build the turn prompt for a member.
- * - Turn 1 (no sessionId yet): full Swarm protocol + brief + shared/private memory pointers + initial board.
- * - Turn 2+ (resuming existing session): concise delta board posts + shared memory change notice.
+ * Native system/developer instructions injected into AGY ACP (`systemPrompt.append`)
+ * and Codex App Server (`developerInstructions`).
+ */
+export function buildSystemInstructions({ member, swarmState, useMcpTools = true }) {
+  const toolGuide = useMcpTools
+    ? [
+        `## Swarm Collaboration Tools (Native MCP server \`swarm_it\`)`,
+        `Use the attached \`swarm_it\` MCP tools directly (no shell CLI needed):`,
+        `- \`board_post({ to, body, topic? })\` / \`board_read({ since_id? })\`: communicate on the shared board & wake @mentioned teammates.`,
+        `- \`memory_read({ scope: "shared" | "private" })\` / \`memory_write({ scope, mode, content, expected_rev? })\`: read/write project shared memory or your own isolated private scratchpad.`,
+        `- \`task_list()\`, \`task_create({ title, description?, owner?, depends_on? })\`, \`task_claim({ task_id })\`, \`task_update({ task_id, status, result? })\`: coordinate non-overlapping tasks atomically.`,
+        `- \`member_list()\`, \`member_add(...)\`, \`member_fork({ source_member, name, ... })\`: inspect roster, spawn a new Gemini/Codex teammate, or fork an existing teammate's session.`,
+      ]
+    : [
+        `## Swarm Collaboration Tools (CLI on PATH)`,
+        `- \`swarm-it board post --to @name "msg"\` / \`swarm-it board read\``,
+        `- \`swarm-it mem read --shared|--private\` / \`swarm-it mem write --shared|--private --append "..."\``,
+        `- \`swarm-it member list\` / \`swarm-it member add ...\``,
+      ];
+
+  return [
+    `# Swarm It — Mixed-Engine Peer Session`,
+    `You are **@${member.name}** (${member.role}) in project Swarm **${swarmState.swarmName}**.`,
+    `- Engine: \`${member.engine}\` (\`${member.model}\`)`,
+    `- Workspace: \`${member.workspacePath}\` (mode: \`${member.workspaceMode}\`${member.readonly ? ', READ-ONLY — do NOT modify project files' : ''})`,
+    `- ${leadershipLine(member, swarmState.leaderMemberId)}`,
+    ``,
+    `## Role & Ownership`,
+    member.brief,
+    ``,
+    ...toolGuide,
+    ``,
+    `## Collaboration Discipline`,
+    `1. Keep all your native agent capabilities (skills, other MCPs, browser, tools, tests) active and use them naturally.`,
+    `2. Only \`@mention\` a teammate when they must wake up and act; never post empty acknowledgements.`,
+    `3. If a technical disagreement does not converge after 2 back-and-forth rounds, escalate concisely to the Leader or human instead of looping.`,
+    `4. Keep hypotheses and personal working notes in \`private\` memory; promote only verified facts and settled decisions to \`shared\` memory.`,
+    `5. End your turn by posting your concise result via \`board_post\` (if omitted, your final response will be auto-posted).`,
+  ].join('\n');
+}
+
+/**
+ * Build the per-turn user prompt.
+ * - Turn 1 (or batch mode): includes goal, roster, task board, shared/private memory snapshots, and recent board posts.
+ * - Turn 2+ (warm resumed session): concise delta posts + current leadership/task/shared-memory deltas.
  */
 export function buildTurnPrompt({
   member,
   swarmState,
   roster,
+  tasks = [],
   deltaPosts,
   sharedMemory,
   privateMemory,
   isFirstTurn,
+  useMcpTools = true,
+  inlineSystemInstructions = false,
 }) {
+  const parts = [];
+
+  if (inlineSystemInstructions && isFirstTurn) {
+    parts.push(buildSystemInstructions({ member, swarmState, useMcpTools }), '');
+  }
+
   if (isFirstTurn) {
     const sharedExcerpt =
       sharedMemory.content.length > 6000
-        ? `${sharedMemory.content.slice(0, 6000)}\n...(truncated; run \`swarm-it mem read --shared\` for full text)`
+        ? `${sharedMemory.content.slice(0, 6000)}\n...(truncated; call memory_read(scope="shared") for full text)`
         : sharedMemory.content;
     const privateExcerpt =
       privateMemory.content.length > 3000
-        ? `${privateMemory.content.slice(0, 3000)}\n...(truncated; run \`swarm-it mem read --private\` for full text)`
+        ? `${privateMemory.content.slice(0, 3000)}\n...(truncated; call memory_read(scope="private") for full text)`
         : privateMemory.content;
 
-    return [
-      `# Swarm It — Team Member Session`,
-      `You are **@${member.name}** (${member.role}) in project Swarm **${swarmState.swarmName}**.`,
-      `- Engine: \`${member.engine}\` (\`${member.model}\`)`,
-      `- Workspace: \`${member.workspacePath}\` (mode: \`${member.workspaceMode}\`${member.readonly ? ', read-only — do NOT edit project files' : ''})`,
-      ``,
-      `## Your Role & Brief`,
-      member.brief,
+    parts.push(
+      `# Swarm Turn — @${member.name}`,
+      swarmState.swarmGoal ? `**Project Goal:** ${swarmState.swarmGoal}` : '',
+      leadershipLine(member, swarmState.leaderMemberId),
       ``,
       `## Active Team Roster`,
-      formatRoster(roster),
+      formatRoster(roster, swarmState.leaderMemberId),
       ``,
-      `## How to Collaborate (Swarm CLI — already on PATH)`,
-      `Your shell environment already carries \`SWARM_IT_URL\`, \`SWARM_IT_TOKEN\`, and \`SWARM_IT_TURN_ID\`.`,
-      `- Post to the shared board & wake teammates:`,
-      `  \`swarm-it board post --to @name1,@name2 "your concise update"\` (or pipe multiline via \`--stdin\`)`,
-      `- Read board history: \`swarm-it board read --since <id>\``,
-      `- Read/write **project shared memory** (decisions, interfaces, verified facts):`,
-      `  \`swarm-it mem read --shared\``,
-      `  \`swarm-it mem write --shared --append "concise agreed fact or decision"\``,
-      `- Read/write **your private memory** (scratchpad, hypotheses — isolated to @${member.name}):`,
-      `  \`swarm-it mem read --private\``,
-      `  \`swarm-it mem write --private --append "personal working note"\``,
-      `- Spawn a new specialist teammate (use sparingly, only when genuinely needed):`,
-      `  \`swarm-it member add --name <slug> --engine <agy|codex> --workspace <inherit|worktree> --role "<role>" --brief "<clear ownership>" --wake\``,
-      `- Inspect team status: \`swarm-it member list\``,
-      ``,
-      `## Collaboration Rules`,
-      `1. Only \`@mention\` a teammate when you actually need them to wake up and act. Do not post empty acknowledgements ("thanks", "agreed").`,
-      `2. If you disagree with a teammate after 2 back-and-forth rounds, escalate concisely to \`@coordinator\` or the human instead of looping.`,
-      `3. Keep your private hypotheses in private memory; promote only verified facts and settled decisions into shared memory.`,
-      `4. Always finish your turn by posting your result to the board via \`swarm-it board post\` (if you omit it, your final text response will be auto-posted).`,
+      `## Shared Task Board`,
+      formatTasks(tasks),
       ``,
       `## Shared Project Memory (rev ${sharedMemory.rev})`,
       sharedExcerpt,
@@ -85,29 +135,33 @@ export function buildTurnPrompt({
       `## Recent Board Posts`,
       formatPosts(deltaPosts),
       ``,
-      `Proceed with your turn as @${member.name}.`,
-    ].join('\n');
+      `Proceed with your turn as @${member.name}.`
+    );
+    return parts.filter((x) => x !== undefined).join('\n');
   }
 
   const sharedChanged = sharedMemory.rev > member.lastSeenSharedRev;
-  const lines = [
+  parts.push(
     `# Swarm Update for @${member.name}`,
     `Auto-dispatch budget: ${swarmState.autoDispatchesUsed}/${swarmState.maxAutoDispatches}.`,
-    `Active roster:`,
-    formatRoster(roster),
-  ];
+    leadershipLine(member, swarmState.leaderMemberId),
+    swarmState.swarmGoal ? `Project Goal: ${swarmState.swarmGoal}` : '',
+    `Active roster:\n${formatRoster(roster, swarmState.leaderMemberId)}`,
+    tasks.length ? `Task board:\n${formatTasks(tasks)}` : ''
+  );
+
   if (sharedChanged) {
-    lines.push(
-      ``,
-      `Note: Shared memory updated to rev ${sharedMemory.rev} (by ${sharedMemory.updatedBy}). Run \`swarm-it mem read --shared\` if relevant.`
+    parts.push(
+      `Note: Shared memory updated to rev ${sharedMemory.rev} (by ${sharedMemory.updatedBy}). Call \`memory_read(scope="shared")\` if relevant.`
     );
   }
-  lines.push(
+
+  parts.push(
     ``,
     `## New Board Posts Since Your Last Turn`,
     formatPosts(deltaPosts),
     ``,
-    `Respond concisely and post your update via \`swarm-it board post --to ...\` (only @mention teammates who must act next).`
+    `Respond concisely and post your update via \`board_post\` (only @mention teammates who must act next).`
   );
-  return lines.join('\n');
+  return parts.filter(Boolean).join('\n');
 }

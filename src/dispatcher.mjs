@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -5,8 +6,8 @@ import {
   TEAM_PRESETS,
   parseMentionsFromText,
 } from './constants.mjs';
-import { createEngineRegistry } from './engines/index.mjs';
-import { buildTurnPrompt } from './prompt.mjs';
+import { buildSystemInstructions, buildTurnPrompt } from './prompt.mjs';
+import { RuntimeManager } from './runtime/index.mjs';
 import {
   createMemberWorktree,
   ensureGitExclude,
@@ -25,8 +26,12 @@ export class SwarmDispatcher {
     this.hubUrlProvider = options.hubUrlProvider || (() => '');
     this.permissions = options.permissions || 'unrestricted';
     this.turnTimeoutMs = options.turnTimeoutMs || DEFAULT_TURN_TIMEOUT_MS;
-    this.engines = createEngineRegistry(options.customRunners || {});
-    this.activeTurns = new Map(); // memberName -> { turnId, controller }
+    this.runtimeManager = new RuntimeManager({
+      runtimeMode: options.runtimeMode || store.getSwarmState().runtimeMode || 'persistent',
+      customRunners: options.customRunners || {},
+    });
+    this.activeTurns = new Map(); // memberName -> { turnId, controller, promise }
+    this.pendingApprovals = new Map(); // approvalId -> { memberName, resolve }
     this._activityListeners = new Set();
     this._scheduling = false;
     this._shuttingDown = false;
@@ -47,6 +52,11 @@ export class SwarmDispatcher {
         // Ignore subscriber error
       }
     }
+  }
+
+  getActiveTurnId(memberName) {
+    const clean = String(memberName || '').replace(/^@+/, '').toLowerCase();
+    return this.activeTurns.get(clean)?.turnId ?? null;
   }
 
   applyPreset(presetName) {
@@ -71,6 +81,9 @@ export class SwarmDispatcher {
       });
       added.push(member);
     }
+    if (preset.leader !== undefined) {
+      this.store.setLeader(preset.leader, { announce: false });
+    }
     return added;
   }
 
@@ -83,6 +96,9 @@ export class SwarmDispatcher {
     brief = '',
     workspaceMode = 'inherit',
     readonly = false,
+    sessionId = null,
+    forkedFrom = null,
+    token = null,
     createdBy = 'human',
     wakeImmediately = false,
     wakeFromHuman = false,
@@ -101,7 +117,7 @@ export class SwarmDispatcher {
     }
 
     const result = this.store.addMember({
-      name,
+      name: cleanName,
       engine,
       model,
       effort,
@@ -112,6 +128,9 @@ export class SwarmDispatcher {
       branchName,
       baseCommit,
       readonly,
+      sessionId,
+      forkedFrom,
+      token,
       createdBy,
       wakeImmediately,
       wakeFromHuman,
@@ -122,6 +141,164 @@ export class SwarmDispatcher {
       this.schedule();
     }
     return result;
+  }
+
+  async forkMember({
+    sourceName,
+    name,
+    role,
+    brief,
+    workspaceMode = 'inherit',
+    model,
+    effort,
+    readonly,
+    createdBy = 'human',
+    wakeImmediately = true,
+    wakeFromHuman = true,
+  }) {
+    const source = this.store.getMember(sourceName, { includeToken: true });
+    if (!source) throw new Error(`Source member "@${sourceName}" not found.`);
+
+    const cleanName = this.store.validateNewMember({
+      name,
+      engine: source.engine,
+      workspaceMode,
+    });
+
+    let workspacePath = this.store.paths.projectRoot;
+    let branchName = null;
+    let baseCommit = null;
+    if (workspaceMode === 'worktree') {
+      const wt = createMemberWorktree(this.store.paths.projectRoot, cleanName);
+      workspacePath = wt.workspacePath;
+      branchName = wt.branchName;
+      baseCommit = wt.baseCommit;
+    }
+
+    const newToken = crypto.randomBytes(24).toString('hex');
+    const swarmState = this.store.getSwarmState();
+    const resolvedModel = model || source.model;
+    const resolvedEffort = effort || source.effort;
+    const resolvedRole = role || `${source.role} (Fork)`;
+    const resolvedBrief = brief || source.brief;
+    const resolvedReadonly = readonly !== undefined ? Boolean(readonly) : source.readonly;
+
+    const devInstructions = buildSystemInstructions({
+      member: {
+        name: cleanName,
+        engine: source.engine,
+        model: resolvedModel,
+        role: resolvedRole,
+        brief: resolvedBrief,
+        workspaceMode,
+        workspacePath,
+        readonly: resolvedReadonly,
+      },
+      swarmState,
+      useMcpTools: true,
+    });
+
+    let forkedSessionId = null;
+    const liveRuntime = this.runtimeManager.getRuntime(source.name);
+    const effectiveSourceSessionId =
+      source.sessionId || liveRuntime?.sessionId || liveRuntime?.threadId || null;
+    if (effectiveSourceSessionId) {
+      try {
+        forkedSessionId = await this.runtimeManager.forkNativeSession({
+          sourceMember: { ...source, sessionId: effectiveSourceSessionId },
+          newMemberToken: newToken,
+          cwd: workspacePath,
+          model: resolvedModel,
+          developerInstructions: devInstructions,
+          hubUrl: this.hubUrlProvider(),
+          approvalMode: swarmState.approvalMode,
+          isolateMemories: swarmState.isolateCodexMemories,
+        });
+      } catch {
+        forkedSessionId = null;
+      }
+    }
+
+    const added = this.store.addMember({
+      name: cleanName,
+      engine: source.engine,
+      model: resolvedModel,
+      effort: resolvedEffort,
+      role: resolvedRole,
+      brief: resolvedBrief,
+      workspaceMode,
+      workspacePath,
+      branchName,
+      baseCommit,
+      readonly: resolvedReadonly,
+      sessionId: forkedSessionId,
+      forkedFrom: source.name,
+      token: newToken,
+      createdBy,
+      wakeImmediately,
+      wakeFromHuman,
+      postBrief: true,
+    });
+
+    // Seed forked member's private memory with a snapshot of the source member's private notes
+    try {
+      const srcPriv = this.store.getPrivateMemory(source.name);
+      if (srcPriv?.content) {
+        this.store.writePrivateMemory({
+          memberName: cleanName,
+          mode: 'append',
+          content: `Inherited private notes from @${source.name} at fork:\n\n${srcPriv.content}`,
+        });
+      }
+    } catch {
+      // Non-fatal
+    }
+
+    if (wakeImmediately) this.schedule();
+    return { ...added, nativeForked: Boolean(forkedSessionId) };
+  }
+
+  updateMemberConfig(name, { model, effort, role, brief, readonly } = {}) {
+    return this.store.updateMember(name, { model, effort, role, brief, readonly });
+  }
+
+  async steerMember(name, text) {
+    const clean = String(name || '').replace(/^@+/, '').toLowerCase();
+    const trimmed = String(text || '').trim();
+    if (!trimmed) throw new Error('Steer text cannot be empty.');
+    const member = this.store.getMember(clean);
+    if (!member) throw new Error(`Member "@${clean}" not found.`);
+
+    const active = this.activeTurns.get(clean);
+    if (active && this.runtimeManager.usesPersistent(member.engine)) {
+      const steered = await this.runtimeManager.steer(clean, trimmed);
+      this.store.addPost({
+        author: 'human',
+        authorEngine: 'human',
+        mentions: [],
+        topic: 'steer',
+        body: `[Steer -> @${clean}] ${trimmed}`,
+        kind: 'system',
+        isHuman: false,
+      });
+      return steered;
+    }
+
+    // Fallback when member is idle or running in batch mode: post directly to board & wake
+    const posted = this.store.addPost({
+      author: 'human',
+      authorEngine: 'human',
+      mentions: [clean],
+      topic: 'steer',
+      body: `@${clean} ${trimmed}`,
+      isHuman: true,
+    });
+    this.schedule();
+    return { steered: false, queuedAsPost: posted.post.id };
+  }
+
+  setLeader(memberNameOrNull) {
+    return this.store.setLeader(memberNameOrNull, { announce: true });
   }
 
   pauseSwarm(reason = 'manual') {
@@ -162,10 +339,12 @@ export class SwarmDispatcher {
     return updated;
   }
 
-  killMember(name, { removeWorktree = false, forceWorktree = false } = {}) {
+  async killMember(name, { removeWorktree = false, forceWorktree = false } = {}) {
     const member = this.store.getMember(name);
     if (!member) throw new Error(`Member "@${name}" not found.`);
     this.abortMemberTurn(name);
+    this._cancelPendingApprovalsForMember(member.name);
+    await this.runtimeManager.closeMember(member.name);
 
     let worktreeResult = null;
     if (removeWorktree && member.workspaceMode === 'worktree') {
@@ -198,16 +377,89 @@ export class SwarmDispatcher {
 
   abortMemberTurn(name) {
     const clean = String(name || '').replace(/^@+/, '').toLowerCase();
+    this._cancelPendingApprovalsForMember(clean);
     const active = this.activeTurns.get(clean);
     if (active) {
       active.controller.abort();
+      this.runtimeManager.interrupt(clean);
       return true;
     }
     return false;
   }
 
+  _cancelPendingApprovalsForMember(memberName) {
+    for (const [id, entry] of this.pendingApprovals.entries()) {
+      if (entry.memberName === memberName) {
+        this.pendingApprovals.delete(id);
+        try {
+          this.store.resolveApproval(id, { status: 'cancelled', decision: { decision: 'cancel' } });
+        } catch {
+          // Ignore
+        }
+        entry.resolve({ decision: 'cancel' });
+      }
+    }
+  }
+
+  requestApproval({ memberName, engine, externalRequestId = null, kind, title, detail, options }) {
+    const approval = this.store.createApproval({
+      memberName,
+      engine,
+      kind,
+      title,
+      detail,
+      options,
+    });
+    this._emitActivity(memberName, `Waiting for approval: ${title}`);
+    return new Promise((resolve) => {
+      this.pendingApprovals.set(approval.id, { memberName, externalRequestId, resolve });
+    });
+  }
+
+  cancelApprovalByExternalId(memberName, externalRequestId) {
+    if (!externalRequestId) return;
+    for (const [id, entry] of this.pendingApprovals.entries()) {
+      if (entry.memberName === memberName && entry.externalRequestId === String(externalRequestId)) {
+        this.pendingApprovals.delete(id);
+        try {
+          this.store.resolveApproval(id, { status: 'cancelled', decision: { decision: 'cancel' } });
+        } catch {
+          // Ignore if already resolved
+        }
+        entry.resolve({ decision: 'cancel' });
+      }
+    }
+  }
+
+  resolveApproval(approvalId, payload = {}) {
+    const id = Number(approvalId);
+    const entry = this.pendingApprovals.get(id);
+    const decision = payload.decision || (payload.optionId ? 'accept' : 'decline');
+    const status =
+      decision === 'accept' || decision === 'acceptForSession'
+        ? 'approved'
+        : decision === 'cancel'
+          ? 'cancelled'
+          : 'denied';
+    const updated = this.store.resolveApproval(id, { status, decision: payload });
+    if (entry) {
+      this.pendingApprovals.delete(id);
+      entry.resolve(payload);
+    }
+    return updated;
+  }
+
   async shutdownAndWait(timeoutMs = 5000) {
     this._shuttingDown = true;
+    for (const [id, entry] of this.pendingApprovals.entries()) {
+      this.pendingApprovals.delete(id);
+      try {
+        this.store.resolveApproval(id, { status: 'cancelled', decision: { decision: 'cancel' } });
+      } catch {
+        // Ignore if already resolved
+      }
+      entry.resolve({ decision: 'cancel' });
+    }
     const pending = [];
     for (const active of this.activeTurns.values()) {
       active.controller.abort();
@@ -219,6 +471,7 @@ export class SwarmDispatcher {
         new Promise((r) => setTimeout(r, timeoutMs)),
       ]);
     }
+    await this.runtimeManager.closeAll();
   }
 
   schedule() {
@@ -249,16 +502,41 @@ export class SwarmDispatcher {
       }
       if (!this._shuttingDown) {
         this.schedule();
+        this._checkStallWatchdog();
       }
     });
+  }
+
+  _checkStallWatchdog() {
+    if (this.activeTurns.size > 0) return;
+    try {
+      const st = this.store.getSwarmState();
+      if (st.paused) return;
+      const members = this.store.listMembers({ includeKilled: false });
+      if (members.some((m) => m.pendingWake || m.status === 'active')) return;
+      const openTasks = this.store
+        .listTasks()
+        .filter((t) => t.status === 'pending' || t.status === 'in_progress');
+      if (openTasks.length > 0) {
+        this.store.emitEvent('swarm.idle_with_open_tasks', {
+          openTaskCount: openTasks.length,
+          leaderMemberId: st.leaderMemberId,
+        });
+      }
+    } catch {
+      // Ignore during shutdown
+    }
   }
 
   async _runTurnAsync({ turnId, claimedUpToPostId, logPath, member }, controller) {
     const sharedMemory = this.store.getSharedMemory();
     const privateMemory = this.store.getPrivateMemory(member.name);
     const roster = this.store.listMembers({ includeKilled: false });
+    const tasks = this.store.listTasks();
     const swarmState = this.store.getSwarmState();
+    const isPersistent = this.runtimeManager.usesPersistent(member.engine);
     const isFirstTurn = !member.sessionId;
+
     const deltaPosts = this.store.listPosts({
       sinceId: isFirstTurn ? 0 : member.lastSeenPostId,
       upToId: claimedUpToPostId,
@@ -267,14 +545,23 @@ export class SwarmDispatcher {
       excludeAuthor: isFirstTurn ? null : member.name,
     });
 
+    const systemInstructions = buildSystemInstructions({
+      member,
+      swarmState,
+      useMcpTools: isPersistent,
+    });
+
     const prompt = buildTurnPrompt({
       member,
       swarmState,
       roster,
+      tasks,
       deltaPosts,
       sharedMemory,
       privateMemory,
       isFirstTurn,
+      useMcpTools: isPersistent,
+      inlineSystemInstructions: !isPersistent,
     });
 
     const hubUrl = this.hubUrlProvider();
@@ -296,15 +583,40 @@ export class SwarmDispatcher {
       this._emitActivity(member.name, text);
     };
 
+    const onApprovalRequest = (req) =>
+      this.requestApproval({
+        memberName: member.name,
+        engine: member.engine,
+        ...req,
+      });
+
+    const onServerRequestResolved = (externalRequestId) =>
+      this.cancelApprovalByExternalId(member.name, externalRequestId);
+
+    const onSessionOpen = (sid) => {
+      if (!sid || sid === member.sessionId) return;
+      try {
+        this.store.updateMember(member.name, { sessionId: sid });
+      } catch {
+        // Ignore during shutdown
+      }
+    };
+
     let result;
     try {
-      result = await this.engines.run(member.engine, {
+      result = await this.runtimeManager.runTurn({
+        member,
+        hubUrl,
+        systemPromptAppend: systemInstructions,
+        developerInstructions: systemInstructions,
         prompt,
         cwd: member.workspacePath,
         model: member.model,
         effort: member.effort,
         readonly: member.readonly,
         permissions: this.permissions,
+        approvalMode: swarmState.approvalMode,
+        isolateMemories: swarmState.isolateCodexMemories,
         sessionId: member.sessionId,
         env,
         mcpBridge: hubUrl
@@ -313,12 +625,16 @@ export class SwarmDispatcher {
         timeoutMs: this.turnTimeoutMs,
         logPath,
         signal: controller.signal,
-        member,
         turnId,
+        onSessionOpen,
         onActivity,
+        onApprovalRequest,
+        onServerRequestResolved,
       });
     } catch (err) {
       result = { ok: false, aborted: controller.signal.aborted, error: err.message };
+    } finally {
+      this._cancelPendingApprovalsForMember(member.name);
     }
 
     const knownNames = new Set(

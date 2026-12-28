@@ -16,16 +16,19 @@ export const AGY_STARTUP_GATE_TIMEOUT_MS = 20 * 1000; // 20 seconds
 
 export const VALID_ENGINES = new Set(['agy', 'codex', 'mock']);
 export const VALID_WORKSPACES = new Set(['inherit', 'worktree']);
+export const VALID_APPROVAL_MODES = new Set(['auto-safe', 'ask-human', 'auto-all']);
+export const VALID_RUNTIME_MODES = new Set(['persistent', 'batch']);
+export const VALID_TASK_STATUSES = new Set(['pending', 'in_progress', 'done', 'blocked']);
 export const RESERVED_NAMES = new Set(['all', 'human', 'user', 'system', 'swarm']);
 
 export const DEFAULT_MODELS = {
-  agy: 'gemini-4-neon-medium',
-  codex: 'gpt-6.2-sol',
+  agy: 'gemini-4-neon-high',
+  codex: 'gpt-6.3-astra',
   mock: 'mock-1',
 };
 
 export const DEFAULT_EFFORTS = {
-  agy: 'medium',
+  agy: 'high',
   codex: 'high',
   mock: 'medium',
 };
@@ -38,27 +41,75 @@ export const SUGGESTED_MODELS = {
     'gemini-4-carbon-high',
     'gemini-helium-high',
     'gemini-4-hydrogen-medium',
+    'gemini-4-hydrogen-low',
     'claude-opus-5-5-high',
     'claude-sonnet-5-5-high',
   ],
-  codex: ['gpt-6.2-sol', 'gpt-6.2-terra', 'gpt-6.2-astra', 'gpt-6.2-luna'],
+  codex: [
+    'gpt-6.3-astra',
+    'gpt-6.2-astra',
+    'gpt-6.2-sol',
+    'gpt-6.1-terra',
+    'gpt-6-luna',
+  ],
 };
 
 export const TEAM_PRESETS = {
-  duo: {
-    label: 'Gemini + Codex Duo (Recommended)',
-    description: 'Gemini coordinator + Gemini builder (isolated worktree) + Codex reviewer/verifier.',
+  'codex-lead': {
+    label: 'Codex Lead (GPT leads Gemini + Codex)',
+    description: 'Codex leads planning & reviews; Gemini & Codex build in parallel worktrees.',
+    leader: 'codex-lead',
     members: [
       {
-        name: 'coordinator',
+        name: 'codex-lead',
+        engine: 'codex',
+        model: DEFAULT_MODELS.codex,
+        effort: 'high',
+        workspace: 'inherit',
+        readonly: false,
+        role: 'Codex Swarm Leader',
+        brief:
+          'You lead this mixed-engine Swarm. Break project goals into concrete tasks on the shared task board, delegate to @gemini-dev and @codex-dev (or spawn/fork specialists when needed), record settled architecture decisions in shared memory, resolve disagreements, verify work, and report final outcomes.',
+      },
+      {
+        name: 'gemini-dev',
+        engine: 'agy',
+        model: DEFAULT_MODELS.agy,
+        effort: 'high',
+        workspace: 'worktree',
+        readonly: false,
+        role: 'Gemini Engineer',
+        brief:
+          'Implement assigned tasks cleanly in your isolated worktree leveraging your native AGY skills, browser, and tools. Keep personal scratch notes in private memory, update shared memory with verified interfaces, and hand off via @mentions.',
+      },
+      {
+        name: 'codex-dev',
+        engine: 'codex',
+        model: DEFAULT_MODELS.codex,
+        effort: 'high',
+        workspace: 'worktree',
+        readonly: false,
+        role: 'Codex Engineer',
+        brief:
+          'Implement assigned tasks and deep verification tests cleanly in your isolated worktree. Keep personal working notes in private memory, update task statuses, and collaborate with @gemini-dev and @codex-lead on the shared board.',
+      },
+    ],
+  },
+  'agy-lead': {
+    label: 'AGY Lead (Gemini leads Gemini + Codex)',
+    description: 'Gemini leads coordination; Gemini builds in worktree; Codex reviews & verifies.',
+    leader: 'agy-lead',
+    members: [
+      {
+        name: 'agy-lead',
         engine: 'agy',
         model: DEFAULT_MODELS.agy,
         effort: 'medium',
         workspace: 'inherit',
         readonly: false,
-        role: 'Swarm Coordinator',
+        role: 'Gemini Swarm Leader',
         brief:
-          'You coordinate this single-project Swarm. Break user goals into concrete, non-overlapping tasks, delegate to @gemini-dev and @codex-rev (or spawn extra specialists if genuinely needed), record agreed architecture/decisions in shared memory, resolve disagreements concisely, and report final verified outcomes to the human.',
+          'You lead this mixed-engine Swarm. Break user goals into concrete tasks on the shared task board, delegate implementation and verification across @gemini-dev and @codex-rev (or spawn/fork specialists if needed), maintain shared memory decisions, and synthesize verified outcomes.',
       },
       {
         name: 'gemini-dev',
@@ -69,7 +120,7 @@ export const TEAM_PRESETS = {
         readonly: false,
         role: 'Gemini Implementation Engineer',
         brief:
-          'You are the Gemini implementation engineer working in your assigned workspace. Read shared memory before coding, keep personal scratch notes in private memory, implement clean changes with tests, and post concise diffs/test results mentioning @codex-rev or @coordinator.',
+          'Implement assigned changes with tests in your isolated worktree. Read shared memory before coding, keep personal scratch notes in private memory, and post concise diffs/test results mentioning @codex-rev or @agy-lead.',
       },
       {
         name: 'codex-rev',
@@ -80,25 +131,15 @@ export const TEAM_PRESETS = {
         readonly: true,
         role: 'Codex Reviewer & Verifier',
         brief:
-          'You are the GPT/Codex reviewer and verifier. Inspect diffs, architecture, edge cases, and real test outputs rigorously without bikeshedding. Separate real correctness/safety blockers from minor notes, keep working notes in private memory, record key verified facts in shared memory, and reply concisely mentioning @gemini-dev or @coordinator.',
+          'Perform rigorous independent code reviews, edge-case hunting, and test verification without bikeshedding. Separate real correctness/safety blockers from minor notes, keep private notes in private memory, record verified facts in shared memory, and reply via @mentions.',
       },
     ],
   },
-  builders: {
-    label: 'Parallel Builders (Gemini + Codex)',
-    description: 'Coordinator + Gemini builder (worktree) + Codex builder (worktree) working in parallel.',
+  peers: {
+    label: 'Peer Swarm (Leaderless Gemini × Codex)',
+    description: 'Equal Gemini & Codex peers self-organizing via atomic Task Board claims and direct @mentions.',
+    leader: null,
     members: [
-      {
-        name: 'coordinator',
-        engine: 'agy',
-        model: DEFAULT_MODELS.agy,
-        effort: 'medium',
-        workspace: 'inherit',
-        readonly: false,
-        role: 'Swarm Coordinator',
-        brief:
-          'Coordinate parallel implementation across @gemini-dev and @codex-dev in separate worktrees so they never collide on the same files. Record shared contracts in shared memory and synthesize verified results.',
-      },
       {
         name: 'gemini-dev',
         engine: 'agy',
@@ -106,9 +147,9 @@ export const TEAM_PRESETS = {
         effort: 'high',
         workspace: 'worktree',
         readonly: false,
-        role: 'Gemini Builder',
+        role: 'Gemini Peer Engineer',
         brief:
-          'Implement assigned modules cleanly in your isolated worktree, verify with tests, keep personal notes in private memory, and hand off via @mentions on the board.',
+          'Collaborate as an equal peer alongside @codex-dev. Use the shared task board (`task_create`, `task_claim`, `task_update`) to avoid duplicated work, record agreed contracts in shared memory, review each other constructively, and escalate unresolved disagreements after 2 rounds to the human.',
       },
       {
         name: 'codex-dev',
@@ -117,18 +158,28 @@ export const TEAM_PRESETS = {
         effort: 'high',
         workspace: 'worktree',
         readonly: false,
-        role: 'Codex Builder',
+        role: 'Codex Peer Engineer',
         brief:
-          'Implement assigned modules cleanly in your isolated worktree, verify with tests, keep personal notes in private memory, and hand off via @mentions on the board.',
+          'Collaborate as an equal peer alongside @gemini-dev. Use the shared task board (`task_create`, `task_claim`, `task_update`) to coordinate disjoint workstreams, record verified facts in shared memory, cross-review teammate diffs, and escalate unresolved disagreements after 2 rounds to the human.',
       },
     ],
   },
+  duo: {
+    label: 'Gemini + Codex Duo (alias of AGY Lead)',
+    description: 'AGY leader + Gemini builder (worktree) + Codex reviewer/verifier.',
+    leader: 'agy-lead',
+    members: null, // Resolved dynamically to agy-lead members
+  },
   empty: {
     label: 'Blank Swarm',
-    description: 'Start with an empty roster and add members manually.',
+    description: 'Start with an empty roster and add Gemini or Codex members manually.',
+    leader: null,
     members: [],
   },
 };
+
+// Wire duo alias cleanly
+TEAM_PRESETS.duo.members = TEAM_PRESETS['agy-lead'].members;
 
 export function getStatePaths(projectRoot) {
   const root = path.resolve(projectRoot);
@@ -170,11 +221,8 @@ export function normalizeMemberName(raw) {
  */
 export function parseMentionsFromText(text, { knownNames = null, exclude = null } = {}) {
   if (!text || typeof text !== 'string') return [];
-  // Strip fenced code blocks (```...``` or ~~~...~~~)
   let stripped = text.replace(/(^|\n)(```|~~~)[\s\S]*?\n\2[ \t]*(?=\n|$)/g, '\n');
-  // Strip inline code spans (`...`)
   stripped = stripped.replace(/`[^`\n]+`/g, ' ');
-  // Strip markdown blockquote lines
   stripped = stripped
     .split('\n')
     .filter((line) => !/^\s*>/.test(line))

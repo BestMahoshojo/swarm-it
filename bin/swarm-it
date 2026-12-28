@@ -21,6 +21,8 @@ const BOOLEAN_FLAGS = new Set([
   'restricted',
   'remove-worktree',
   'force',
+  'pending',
+  'no-isolate-memories',
   'help',
   'h',
 ]);
@@ -66,17 +68,27 @@ function openBrowser(url) {
 }
 
 function printHelp() {
-  console.log(`Swarm it — Local-first Gemini (agy) + GPT (codex) single-project Swarm
+  console.log(`Swarm it v2 — Peer-equal Gemini (agy acp) × GPT (codex app-server) Swarm
 
 Usage:
-  swarm-it start [--project <dir>] [--port <n>] [--preset duo|builders|empty]
-                 [--max-hops <n>] [--max-members <n>] [--restricted] [--open]
+  swarm-it start [--project <dir>] [--port <n>]
+                 [--preset codex-lead|agy-lead|peers|duo|empty]
+                 [--leader <name|none>] [--goal "<project goal>"]
+                 [--approval-mode auto-safe|ask-human|auto-all]
+                 [--runtime persistent|batch] [--max-hops <n>] [--max-members <n>] [--open]
   swarm-it status [--json]
   swarm-it stop
+  swarm-it leader [<member-name> | none]
 
 Board commands:
   swarm-it board read [--since <id>] [--limit <n>] [--json]
   swarm-it board post [--to @a,@b] [--topic <tag>] ("<message>" | --stdin)
+
+Task board commands:
+  swarm-it task list [--status pending|in_progress|done|blocked] [--json]
+  swarm-it task create --title "<title>" [--description "<desc>"] [--owner <name>]
+  swarm-it task claim <task-id> [--owner <name>]
+  swarm-it task update <task-id> --status <pending|in_progress|done|blocked> [--result "<text>"]
 
 Memory commands:
   swarm-it mem read (--shared | --private [--member <name>]) [--json]
@@ -87,9 +99,15 @@ Member commands:
   swarm-it member add --name <slug> --engine <agy|codex> [--model <id>] [--effort <lvl>]
                       [--workspace inherit|worktree] [--readonly] [--role "<title>"]
                       --brief "<assignment>" [--wake]
+  swarm-it member fork <source> --name <new> [--workspace inherit|worktree] [--model <id>]
+                       [--effort <lvl>] [--role "<title>"] [--brief "<assignment>"] [--wake]
+  swarm-it member model <name> --model <id> [--effort <lvl>]
+  swarm-it member steer <name> "<mid-turn guidance>"
   swarm-it member (pause|resume|wake|abort|kill) <name> [--remove-worktree] [--force]
 
-Worktree commands:
+Approval & Worktree commands:
+  swarm-it approval list [--pending] [--json]
+  swarm-it approval resolve <id> --decision <accept|acceptForSession|decline|cancel> [--text "<answer>"]
   swarm-it worktree diff <name>
   swarm-it worktree merge <name>
 
@@ -101,32 +119,47 @@ MCP stdio bridge:
 async function cmdStart(flags) {
   const projectRoot = path.resolve(String(flags.project || process.cwd()));
   const port = flags.port ? Number(flags.port) : 4780;
-  const preset = typeof flags.preset === 'string' ? flags.preset : 'duo';
+  const preset = typeof flags.preset === 'string' ? flags.preset : 'codex-lead';
   const maxAutoDispatches = flags['max-hops']
     ? Number(flags['max-hops'])
     : DEFAULT_MAX_AUTO_DISPATCHES;
   const maxMembers = flags['max-members'] ? Number(flags['max-members']) : DEFAULT_MAX_MEMBERS;
+  const approvalMode = typeof flags['approval-mode'] === 'string' ? flags['approval-mode'] : 'auto-safe';
+  const runtimeMode = typeof flags.runtime === 'string' ? flags.runtime : 'persistent';
   const permissions = flags.restricted ? 'restricted' : 'unrestricted';
 
   const hub = new SwarmHub(projectRoot, {
     port,
     maxAutoDispatches,
     maxMembers,
+    approvalMode,
+    runtimeMode,
+    swarmGoal: typeof flags.goal === 'string' ? flags.goal : '',
+    isolateCodexMemories: !flags['no-isolate-memories'],
     permissions,
   });
 
   if (hub.store.listMembers({ includeKilled: true }).length === 0 && preset !== 'empty') {
     hub.dispatcher.applyPreset(preset);
   }
+  if (typeof flags.leader === 'string') {
+    const val = flags.leader.toLowerCase();
+    hub.dispatcher.setLeader(val === 'none' || val === 'null' ? null : val);
+  }
 
   const { url } = await hub.start();
   const state = hub.store.getSwarmState();
   const members = hub.store.listMembers({ includeKilled: false });
 
-  console.log(`\n🐝 Swarm it running for ${state.swarmName}`);
+  console.log(`\n🐝 Swarm it v2 running for ${state.swarmName}`);
   console.log(`   Project:   ${state.projectRoot}`);
   console.log(`   Dashboard: ${url}`);
-  console.log(`   Members:   ${members.map((m) => `@${m.name} (${m.engine}/${m.model})`).join(', ') || '(none)'}`);
+  console.log(`   Runtime:   ${state.runtimeMode} (${state.runtimeMode === 'persistent' ? 'agy acp + codex app-server + HTTP MCP' : 'batch CLI'})`);
+  console.log(`   Leader:    ${state.leaderMemberId ? `@${state.leaderMemberId}` : 'Peer Mode (Leaderless)'}`);
+  console.log(`   Approvals: ${state.approvalMode}`);
+  console.log(
+    `   Members:   ${members.map((m) => `@${m.name}${state.leaderMemberId === m.name ? '👑' : ''} (${m.engine}/${m.model})`).join(', ') || '(none)'}`
+  );
   console.log(`   Budget:    ${state.maxAutoDispatches} auto-dispatches per human turn`);
   console.log(`   Press Ctrl+C to stop.\n`);
 
@@ -142,6 +175,26 @@ async function cmdStart(flags) {
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
+}
+
+async function cmdLeader(sub, flags) {
+  const client = new SwarmClient();
+  if (!sub) {
+    const st = await client.getState();
+    console.log(
+      flags.json
+        ? JSON.stringify({ leaderMemberId: st.swarm.leaderMemberId })
+        : `Leader: ${st.swarm.leaderMemberId ? `@${st.swarm.leaderMemberId}` : 'Peer Mode (Leaderless)'}`
+    );
+    return;
+  }
+  const target = sub.toLowerCase() === 'none' || sub.toLowerCase() === 'null' ? null : sub;
+  const res = await client.updateSwarm({ leaderMemberId: target });
+  console.log(
+    flags.json
+      ? JSON.stringify(res, null, 2)
+      : `Leader set to: ${res.swarm.leaderMemberId ? `@${res.swarm.leaderMemberId}` : 'Peer Mode (Leaderless)'}`
+  );
 }
 
 async function cmdBoard(sub, rest, flags) {
@@ -191,6 +244,54 @@ async function cmdBoard(sub, rest, flags) {
   }
 
   throw new Error(`Unknown board subcommand "${sub}". Use: read, post.`);
+}
+
+async function cmdTask(sub, rest, flags) {
+  const client = new SwarmClient();
+  if (sub === 'list') {
+    const data = await client.listTasks({ status: typeof flags.status === 'string' ? flags.status : null });
+    if (flags.json) {
+      console.log(JSON.stringify(data, null, 2));
+      return;
+    }
+    if (!data.tasks.length) {
+      console.log('(No tasks)');
+      return;
+    }
+    for (const t of data.tasks) {
+      console.log(`#${t.id}\t[${t.status}]\t${t.owner ? `@${t.owner}` : '-'}\t${t.title}`);
+    }
+    return;
+  }
+  if (sub === 'create') {
+    const title = typeof flags.title === 'string' ? flags.title : rest.join(' ');
+    const data = await client.createTask({
+      title,
+      description: typeof flags.description === 'string' ? flags.description : '',
+      owner: typeof flags.owner === 'string' ? flags.owner : null,
+    });
+    console.log(flags.json ? JSON.stringify(data, null, 2) : `Created task #${data.task.id}: ${data.task.title}`);
+    return;
+  }
+  if (sub === 'claim') {
+    const id = Number(rest[0]);
+    if (!id) throw new Error('Specify task ID: swarm-it task claim <id>');
+    const data = await client.claimTask(id, typeof flags.owner === 'string' ? flags.owner : null);
+    console.log(flags.json ? JSON.stringify(data, null, 2) : `Claimed task #${id} -> @${data.task.owner}`);
+    return;
+  }
+  if (sub === 'update') {
+    const id = Number(rest[0]);
+    if (!id) throw new Error('Specify task ID: swarm-it task update <id> --status <status>');
+    const data = await client.updateTask(id, {
+      status: typeof flags.status === 'string' ? flags.status : undefined,
+      result: typeof flags.result === 'string' ? flags.result : undefined,
+      owner: typeof flags.owner === 'string' ? flags.owner : undefined,
+    });
+    console.log(flags.json ? JSON.stringify(data, null, 2) : `Updated task #${id} -> ${data.task.status}`);
+    return;
+  }
+  throw new Error(`Unknown task subcommand "${sub}". Use: list, create, claim, update.`);
 }
 
 async function cmdMem(sub, rest, flags) {
@@ -249,8 +350,9 @@ async function cmdMember(sub, rest, flags) {
       return;
     }
     for (const m of data.members) {
+      const crown = data.leaderMemberId === m.name ? ' [LEADER]' : '';
       console.log(
-        `@${m.name}\t[${m.engine}/${m.model}]\t${m.status}\t${m.workspaceMode}${m.readonly ? ',ro' : ''}\tturns=${m.totalTurns}\t${m.role}`
+        `@${m.name}${crown}\t[${m.engine}/${m.model}]\t${m.status}\t${m.workspaceMode}${m.readonly ? ',ro' : ''}\tturns=${m.totalTurns}\t${m.role}`
       );
     }
     return;
@@ -277,6 +379,51 @@ async function cmdMember(sub, rest, flags) {
     return;
   }
 
+  if (sub === 'fork') {
+    const source = rest[0];
+    if (!source || !flags.name) throw new Error('Usage: swarm-it member fork <source> --name <new>');
+    const data = await client.forkMember(source, {
+      name: flags.name,
+      role: typeof flags.role === 'string' ? flags.role : undefined,
+      brief: typeof flags.brief === 'string' ? flags.brief : undefined,
+      workspaceMode: typeof flags.workspace === 'string' ? flags.workspace : 'inherit',
+      model: typeof flags.model === 'string' ? flags.model : undefined,
+      effort: typeof flags.effort === 'string' ? flags.effort : undefined,
+      readonly: flags.readonly ? true : undefined,
+      wakeImmediately: Boolean(flags.wake),
+    });
+    console.log(
+      flags.json
+        ? JSON.stringify(data, null, 2)
+        : `Forked @${source} -> @${data.member.name} (nativeFork=${data.nativeForked})`
+    );
+    return;
+  }
+
+  if (sub === 'model') {
+    const target = rest[0];
+    if (!target || !flags.model) throw new Error('Usage: swarm-it member model <name> --model <id> [--effort <lvl>]');
+    const data = await client.updateMember(target, {
+      model: String(flags.model),
+      effort: typeof flags.effort === 'string' ? flags.effort : undefined,
+    });
+    console.log(
+      flags.json
+        ? JSON.stringify(data, null, 2)
+        : `Updated @${data.member.name} -> ${data.member.model} (effort=${data.member.effort}, session preserved)`
+    );
+    return;
+  }
+
+  if (sub === 'steer') {
+    const target = rest[0];
+    const text = flags.stdin ? readStdinAll() : rest.slice(1).join(' ');
+    if (!target || !text.trim()) throw new Error('Usage: swarm-it member steer <name> "<message>"');
+    const data = await client.steerMember(target, text);
+    console.log(flags.json ? JSON.stringify(data, null, 2) : `Steered @${target}: ${JSON.stringify(data)}`);
+    return;
+  }
+
   if (['pause', 'resume', 'wake', 'abort', 'kill'].includes(sub)) {
     const target = rest[0] || flags.name;
     if (!target) throw new Error(`Specify member name: swarm-it member ${sub} <name>`);
@@ -290,6 +437,32 @@ async function cmdMember(sub, rest, flags) {
   }
 
   throw new Error(`Unknown member subcommand "${sub}".`);
+}
+
+async function cmdApproval(sub, rest, flags) {
+  const client = new SwarmClient();
+  if (sub === 'list') {
+    const data = await client.listApprovals({ pendingOnly: Boolean(flags.pending) });
+    if (flags.json) {
+      console.log(JSON.stringify(data, null, 2));
+      return;
+    }
+    for (const a of data.approvals) {
+      console.log(`#${a.id}\t[${a.status}]\t@${a.memberName} (${a.engine})\t${a.kind}\t${a.title}`);
+    }
+    return;
+  }
+  if (sub === 'resolve') {
+    const id = Number(rest[0]);
+    if (!id) throw new Error('Usage: swarm-it approval resolve <id> --decision accept|decline|cancel');
+    const data = await client.resolveApproval(id, {
+      decision: typeof flags.decision === 'string' ? flags.decision : 'accept',
+      text: typeof flags.text === 'string' ? flags.text : undefined,
+    });
+    console.log(flags.json ? JSON.stringify(data, null, 2) : `Resolved approval #${id} -> ${data.approval.status}`);
+    return;
+  }
+  throw new Error(`Unknown approval subcommand "${sub}". Use: list, resolve.`);
 }
 
 async function cmdWorktree(sub, rest, flags) {
@@ -325,14 +498,9 @@ async function main() {
     return;
   }
 
-  if (cmd === 'start') {
-    await cmdStart(flags);
-    return;
-  }
-  if (cmd === 'mcp') {
-    runMcpStdioServer();
-    return;
-  }
+  if (cmd === 'start') return cmdStart(flags);
+  if (cmd === 'mcp') return runMcpStdioServer();
+  if (cmd === 'leader') return cmdLeader(sub, flags);
   if (cmd === 'status') {
     const client = new SwarmClient();
     const state = await client.getState();
@@ -340,10 +508,11 @@ async function main() {
       console.log(JSON.stringify(state, null, 2));
     } else {
       console.log(
-        `Swarm: ${state.swarm.swarmName} (${state.url}) | Paused: ${state.swarm.paused} | Budget: ${state.swarm.autoDispatchesUsed}/${state.swarm.maxAutoDispatches} | Posts: ${state.posts.length}`
+        `Swarm: ${state.swarm.swarmName} (${state.url}) | Runtime: ${state.swarm.runtimeMode} | Leader: ${state.swarm.leaderMemberId ? `@${state.swarm.leaderMemberId}` : 'Peer'} | Approvals: ${state.swarm.approvalMode} | Budget: ${state.swarm.autoDispatchesUsed}/${state.swarm.maxAutoDispatches}`
       );
       for (const m of state.members) {
-        console.log(`  @${m.name} [${m.engine}/${m.model}] ${m.status} (${m.workspaceMode}) turns=${m.totalTurns}`);
+        const crown = state.swarm.leaderMemberId === m.name ? '👑' : '';
+        console.log(`  @${m.name}${crown} [${m.engine}/${m.model}] ${m.status} (${m.workspaceMode}) turns=${m.totalTurns}`);
       }
     }
     return;
@@ -354,22 +523,12 @@ async function main() {
     console.log('Swarm it Hub stopped.');
     return;
   }
-  if (cmd === 'board') {
-    await cmdBoard(sub, rest, flags);
-    return;
-  }
-  if (cmd === 'mem' || cmd === 'memory') {
-    await cmdMem(sub, rest, flags);
-    return;
-  }
-  if (cmd === 'member' || cmd === 'members') {
-    await cmdMember(sub, rest, flags);
-    return;
-  }
-  if (cmd === 'worktree') {
-    await cmdWorktree(sub, rest, flags);
-    return;
-  }
+  if (cmd === 'board') return cmdBoard(sub, rest, flags);
+  if (cmd === 'task' || cmd === 'tasks') return cmdTask(sub, rest, flags);
+  if (cmd === 'mem' || cmd === 'memory') return cmdMem(sub, rest, flags);
+  if (cmd === 'member' || cmd === 'members') return cmdMember(sub, rest, flags);
+  if (cmd === 'approval' || cmd === 'approvals') return cmdApproval(sub, rest, flags);
+  if (cmd === 'worktree') return cmdWorktree(sub, rest, flags);
 
   throw new Error(`Unknown command "${cmd}". Run \`swarm-it --help\`.`);
 }

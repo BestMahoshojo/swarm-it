@@ -7,7 +7,9 @@ import {
   DEFAULT_MAX_AUTO_DISPATCHES,
   DEFAULT_MAX_MEMBERS,
   DEFAULT_MODELS,
+  VALID_APPROVAL_MODES,
   VALID_ENGINES,
+  VALID_TASK_STATUSES,
   VALID_WORKSPACES,
   getStatePaths,
   normalizeMemberName,
@@ -46,30 +48,10 @@ export class SwarmStore {
     this.db.exec('PRAGMA foreign_keys = ON;');
 
     this._initSchema();
+    this._migrateSchema();
     this._initDefaults(options);
     this._syncSharedMemoryFile();
     this._listeners = new Set();
-  }
-
-  recoverInterruptedTurns() {
-    const activeMembers = this.db
-      .prepare("SELECT name FROM members WHERE status = 'active'")
-      .all();
-    if (activeMembers.length === 0) return 0;
-    const ts = nowIso();
-    this._transaction(() => {
-      this.db
-        .prepare(
-          "UPDATE turns SET status = 'interrupted', ended_at = ?, error = 'Hub restarted while turn was active' WHERE status = 'running'"
-        )
-        .run(ts);
-      this.db
-        .prepare(
-          "UPDATE members SET status = 'waiting', current_activity = NULL, last_error = 'Previous turn interrupted by Hub restart', updated_at = ? WHERE status = 'active'"
-        )
-        .run(ts);
-    });
-    return activeMembers.length;
   }
 
   close() {
@@ -128,6 +110,7 @@ export class SwarmStore {
         readonly INTEGER NOT NULL DEFAULT 0,
         status TEXT NOT NULL DEFAULT 'waiting',
         session_id TEXT,
+        forked_from TEXT,
         token TEXT NOT NULL UNIQUE,
         last_seen_post_id INTEGER NOT NULL DEFAULT 0,
         last_seen_shared_rev INTEGER NOT NULL DEFAULT 0,
@@ -173,6 +156,33 @@ export class SwarmStore {
         FOREIGN KEY (member_name) REFERENCES members(name)
       );
 
+      CREATE TABLE IF NOT EXISTS tasks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'pending',
+        owner TEXT,
+        created_by TEXT NOT NULL DEFAULT 'human',
+        depends_on_json TEXT NOT NULL DEFAULT '[]',
+        result TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS approvals (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        member_name TEXT NOT NULL,
+        engine TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        title TEXT NOT NULL,
+        detail_json TEXT NOT NULL DEFAULT '{}',
+        options_json TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL DEFAULT 'pending',
+        decision_json TEXT,
+        created_at TEXT NOT NULL,
+        resolved_at TEXT
+      );
+
       CREATE TABLE IF NOT EXISTS shared_memory (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         content TEXT NOT NULL,
@@ -198,11 +208,32 @@ export class SwarmStore {
     `);
   }
 
+  _migrateSchema() {
+    // Seamless upgrade for v0.1 databases missing new columns
+    const cols = new Set(
+      this.db
+        .prepare('PRAGMA table_info(members)')
+        .all()
+        .map((r) => r.name)
+    );
+    if (!cols.has('forked_from')) {
+      this.db.exec('ALTER TABLE members ADD COLUMN forked_from TEXT');
+    }
+  }
+
   _initDefaults(options) {
     const projectName = options.swarmName || path.basename(this.paths.projectRoot);
+    const approvalMode = VALID_APPROVAL_MODES.has(options.approvalMode)
+      ? options.approvalMode
+      : 'auto-safe';
     const defaults = [
       ['project_root', this.paths.projectRoot],
       ['swarm_name', projectName],
+      ['swarm_goal', options.swarmGoal || ''],
+      ['leader_member_id', options.leaderMemberId || ''],
+      ['approval_mode', approvalMode],
+      ['runtime_mode', options.runtimeMode || 'persistent'],
+      ['isolate_codex_memories', options.isolateCodexMemories === false ? '0' : '1'],
       ['paused', '0'],
       ['pause_reason', ''],
       ['auto_dispatches_used', '0'],
@@ -214,8 +245,14 @@ export class SwarmStore {
     for (const [k, v] of defaults) {
       insertMeta.run(k, v);
     }
+    // Always reflect explicit runtime options on startup if provided
+    if (options.approvalMode && VALID_APPROVAL_MODES.has(options.approvalMode)) {
+      this.setMeta('approval_mode', options.approvalMode);
+    }
+    if (options.runtimeMode) {
+      this.setMeta('runtime_mode', options.runtimeMode);
+    }
 
-    // Ensure shared memory row exists
     const existingShared = this.db.prepare('SELECT id FROM shared_memory WHERE id = 1').get();
     if (!existingShared) {
       let initial = INITIAL_SHARED_MEMORY;
@@ -229,6 +266,36 @@ export class SwarmStore {
         )
         .run(initial, 'system', nowIso());
     }
+  }
+
+  recoverInterruptedTurns() {
+    const activeMembers = this.db
+      .prepare("SELECT name FROM members WHERE status = 'active'")
+      .all();
+    const pendingApprovals = this.db
+      .prepare("SELECT id FROM approvals WHERE status = 'pending'")
+      .all();
+    if (activeMembers.length === 0 && pendingApprovals.length === 0) return 0;
+
+    const ts = nowIso();
+    this._transaction(() => {
+      this.db
+        .prepare(
+          "UPDATE turns SET status = 'interrupted', ended_at = ?, error = 'Hub restarted while turn was active' WHERE status = 'running'"
+        )
+        .run(ts);
+      this.db
+        .prepare(
+          "UPDATE members SET status = 'waiting', current_activity = NULL, last_error = 'Previous turn interrupted by Hub restart', updated_at = ? WHERE status = 'active'"
+        )
+        .run(ts);
+      this.db
+        .prepare(
+          "UPDATE approvals SET status = 'cancelled', resolved_at = ? WHERE status = 'pending'"
+        )
+        .run(ts);
+    });
+    return activeMembers.length;
   }
 
   _recordEvent(type, payload) {
@@ -283,9 +350,15 @@ export class SwarmStore {
   }
 
   getSwarmState() {
+    const leaderId = this.getMeta('leader_member_id', '') || null;
     return {
       swarmName: this.getMeta('swarm_name'),
+      swarmGoal: this.getMeta('swarm_goal', ''),
       projectRoot: this.paths.projectRoot,
+      leaderMemberId: leaderId,
+      approvalMode: this.getMeta('approval_mode', 'auto-safe'),
+      runtimeMode: this.getMeta('runtime_mode', 'persistent'),
+      isolateCodexMemories: this.getMeta('isolate_codex_memories', '1') === '1',
       paused: this.getMeta('paused') === '1',
       pauseReason: this.getMeta('pause_reason') || '',
       autoDispatchesUsed: Number(this.getMeta('auto_dispatches_used', '0')),
@@ -298,7 +371,56 @@ export class SwarmStore {
     };
   }
 
-  updateSwarmSettings({ paused, pauseReason, maxAutoDispatches, maxMembers, resetBudget } = {}) {
+  setLeader(memberNameOrNull, { announce = true } = {}) {
+    const target = memberNameOrNull
+      ? String(memberNameOrNull).trim().replace(/^@+/, '').toLowerCase()
+      : null;
+
+    if (target) {
+      const m = this.getMember(target);
+      if (!m || m.status === 'killed') {
+        throw new Error(`Cannot elect "@${target}" as leader: member is missing or killed.`);
+      }
+    }
+
+    const prev = this.getMeta('leader_member_id', '') || null;
+    const events = this._transaction(() => {
+      const emitted = [];
+      this.setMeta('leader_member_id', target || '');
+      if (announce && prev !== target) {
+        const ts = nowIso();
+        const msg = target
+          ? `Leadership assigned to @${target} (${this.getMember(target).engine}). All native sessions retained.`
+          : 'Switched to Leaderless Peer Swarm mode. Members coordinate directly via @mentions and atomic task claims.';
+        const res = this.db
+          .prepare(
+            `INSERT INTO posts (author, author_engine, mentions_json, topic, body, kind, created_at)
+             VALUES ('system', 'system', '[]', 'leadership', ?, 'system', ?)`
+          )
+          .run(msg, ts);
+        emitted.push(this._recordEvent('post.created', this.getPost(Number(res.lastInsertRowid))));
+      }
+      emitted.push(this._recordEvent('swarm.updated', this.getSwarmState()));
+      return emitted;
+    });
+
+    for (const ev of events) this._notify(ev);
+    return this.getSwarmState();
+  }
+
+  updateSwarmSettings({
+    paused,
+    pauseReason,
+    maxAutoDispatches,
+    maxMembers,
+    resetBudget,
+    approvalMode,
+    swarmGoal,
+    isolateCodexMemories,
+  } = {}) {
+    if (approvalMode !== undefined && !VALID_APPROVAL_MODES.has(approvalMode)) {
+      throw new Error(`Invalid approvalMode "${approvalMode}". Use: auto-safe, ask-human, auto-all.`);
+    }
     const ev = this._transaction(() => {
       if (typeof paused === 'boolean') {
         this.setMeta('paused', paused ? '1' : '0');
@@ -312,6 +434,15 @@ export class SwarmStore {
       }
       if (Number.isInteger(maxMembers) && maxMembers >= 1) {
         this.setMeta('max_members', String(maxMembers));
+      }
+      if (approvalMode !== undefined) {
+        this.setMeta('approval_mode', approvalMode);
+      }
+      if (typeof swarmGoal === 'string') {
+        this.setMeta('swarm_goal', swarmGoal);
+      }
+      if (typeof isolateCodexMemories === 'boolean') {
+        this.setMeta('isolate_codex_memories', isolateCodexMemories ? '1' : '0');
       }
       if (resetBudget) {
         this.setMeta('auto_dispatches_used', '0');
@@ -343,6 +474,7 @@ export class SwarmStore {
       readonly: Boolean(row.readonly),
       status: row.status,
       sessionId: row.session_id || null,
+      forkedFrom: row.forked_from || null,
       lastSeenPostId: Number(row.last_seen_post_id || 0),
       lastSeenSharedRev: Number(row.last_seen_shared_rev || 0),
       pendingWake: Boolean(row.pending_wake),
@@ -416,18 +548,20 @@ export class SwarmStore {
     branchName = null,
     baseCommit = null,
     readonly = false,
+    sessionId = null,
+    forkedFrom = null,
+    token = null,
     createdBy = 'human',
     wakeImmediately = false,
     wakeFromHuman = false,
     postBrief = false,
   }) {
     const cleanName = this.validateNewMember({ name, engine, workspaceMode });
-
     const resolvedModel = model || DEFAULT_MODELS[engine] || DEFAULT_MODELS.agy;
     const resolvedEffort = effort || DEFAULT_EFFORTS[engine] || 'medium';
     const resolvedWorkspace = workspacePath || this.paths.projectRoot;
     const ts = nowIso();
-    const token = randomToken();
+    const resolvedToken = token || randomToken();
 
     const { member, events, post } = this._transaction(() => {
       const emitted = [];
@@ -435,9 +569,9 @@ export class SwarmStore {
         .prepare(
           `INSERT INTO members (
             name, engine, model, effort, role, brief, workspace_mode, workspace_path,
-            branch_name, base_commit, readonly, status, token, pending_wake, wake_reason,
-            wake_from_human, created_by, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?, ?, ?, ?, ?)`
+            branch_name, base_commit, readonly, status, session_id, forked_from, token,
+            pending_wake, wake_reason, wake_from_human, created_by, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           cleanName,
@@ -451,9 +585,11 @@ export class SwarmStore {
           branchName,
           baseCommit,
           readonly ? 1 : 0,
-          token,
+          sessionId,
+          forkedFrom,
+          resolvedToken,
           wakeImmediately ? 1 : 0,
-          wakeImmediately ? `Spawned by ${createdBy}` : null,
+          wakeImmediately ? (forkedFrom ? `Forked from @${forkedFrom} by ${createdBy}` : `Spawned by ${createdBy}`) : null,
           wakeFromHuman ? 1 : 0,
           createdBy,
           ts,
@@ -472,6 +608,7 @@ export class SwarmStore {
 
       let briefPost = null;
       if (postBrief) {
+        const forkNote = forkedFrom ? ` (forked from @${forkedFrom})` : '';
         const postRes = this.db
           .prepare(
             `INSERT INTO posts (author, author_engine, mentions_json, topic, body, kind, created_at)
@@ -482,7 +619,7 @@ export class SwarmStore {
             createdBy === 'human' ? 'human' : this.getMember(createdBy)?.engine || 'system',
             JSON.stringify([cleanName]),
             'roster',
-            `Added @${cleanName} (${engine}/${resolvedModel}, ${workspaceMode}${readonly ? ', readonly' : ''}): ${brief || role}`,
+            `Added @${cleanName}${forkNote} (${engine}/${resolvedModel}, ${workspaceMode}${readonly ? ', readonly' : ''}): ${brief || role}`,
             ts
           );
         briefPost = this.getPost(Number(postRes.lastInsertRowid));
@@ -509,6 +646,7 @@ export class SwarmStore {
       effort: 'effort',
       role: 'role',
       brief: 'brief',
+      readonly: 'readonly',
       status: 'status',
       sessionId: 'session_id',
       lastSeenPostId: 'last_seen_post_id',
@@ -533,15 +671,219 @@ export class SwarmStore {
     values.push(nowIso());
     values.push(cleanName);
 
-    const { updated, ev } = this._transaction(() => {
+    const { updated, events } = this._transaction(() => {
+      const emitted = [];
       this.db.prepare(`UPDATE members SET ${fields.join(', ')} WHERE name = ?`).run(...values);
+      // If the leader was killed, automatically return to peer mode
+      if (patch.status === 'killed' && this.getMeta('leader_member_id', '') === cleanName) {
+        this.setMeta('leader_member_id', '');
+        emitted.push(this._recordEvent('swarm.updated', this.getSwarmState()));
+      }
       const next = this.getMember(cleanName);
-      const event = this._recordEvent('member.updated', next);
-      return { updated: next, ev: event };
+      emitted.push(this._recordEvent('member.updated', next));
+      return { updated: next, events: emitted };
     });
-    this._notify(ev);
+    for (const ev of events) this._notify(ev);
     return updated;
   }
+
+  // ---- Shared Task Board (atomic claim for peer & leader teams) ----
+
+  _mapTaskRow(row) {
+    if (!row) return null;
+    return {
+      id: Number(row.id),
+      title: row.title,
+      description: row.description,
+      status: row.status,
+      owner: row.owner || null,
+      createdBy: row.created_by,
+      dependsOn: safeJsonParse(row.depends_on_json, []),
+      result: row.result || null,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  listTasks({ status = null } = {}) {
+    const rows = status
+      ? this.db.prepare('SELECT * FROM tasks WHERE status = ? ORDER BY id ASC').all(status)
+      : this.db.prepare('SELECT * FROM tasks ORDER BY id ASC').all();
+    return rows.map((r) => this._mapTaskRow(r));
+  }
+
+  getTask(id) {
+    const row = this.db.prepare('SELECT * FROM tasks WHERE id = ?').get(Number(id));
+    return this._mapTaskRow(row);
+  }
+
+  createTask({ title, description = '', owner = null, dependsOn = [], createdBy = 'human' }) {
+    const cleanTitle = String(title || '').trim();
+    if (!cleanTitle) throw new Error('Task title is required.');
+    const cleanOwner = owner ? String(owner).trim().replace(/^@+/, '').toLowerCase() : null;
+    const deps = Array.isArray(dependsOn) ? dependsOn.map(Number).filter(Number.isInteger) : [];
+    const ts = nowIso();
+
+    const { task, ev } = this._transaction(() => {
+      const res = this.db
+        .prepare(
+          `INSERT INTO tasks (title, description, status, owner, created_by, depends_on_json, created_at, updated_at)
+           VALUES (?, ?, 'pending', ?, ?, ?, ?, ?)`
+        )
+        .run(cleanTitle, String(description || ''), cleanOwner, createdBy, JSON.stringify(deps), ts, ts);
+      const created = this.getTask(Number(res.lastInsertRowid));
+      return { task: created, ev: this._recordEvent('task.updated', created) };
+    });
+    this._notify(ev);
+    return task;
+  }
+
+  claimTask(taskId, memberName) {
+    const cleanName = String(memberName || '').trim().replace(/^@+/, '').toLowerCase();
+    const ts = nowIso();
+    const { task, claimed, reason, ev } = this._transaction(() => {
+      const existing = this.getTask(taskId);
+      if (!existing) throw new Error(`Task #${taskId} not found.`);
+      if (existing.status === 'done') {
+        return { task: existing, claimed: false, reason: 'Task is already done.', ev: null };
+      }
+      // Verify dependencies are done
+      for (const depId of existing.dependsOn) {
+        const dep = this.getTask(depId);
+        if (dep && dep.status !== 'done') {
+          return {
+            task: existing,
+            claimed: false,
+            reason: `Blocked by unfinished dependency task #${depId} (${dep.status}).`,
+            ev: null,
+          };
+        }
+      }
+      if (existing.owner && existing.owner !== cleanName && existing.status === 'in_progress') {
+        return {
+          task: existing,
+          claimed: false,
+          reason: `Already claimed by @${existing.owner}.`,
+          ev: null,
+        };
+      }
+      const res = this.db
+        .prepare(
+          `UPDATE tasks SET status = 'in_progress', owner = ?, updated_at = ?
+           WHERE id = ? AND status IN ('pending', 'blocked', 'in_progress') AND (owner IS NULL OR owner = ?)`
+        )
+        .run(cleanName, ts, Number(taskId), cleanName);
+      const next = this.getTask(taskId);
+      if (res.changes === 0) {
+        return { task: next, claimed: false, reason: `Already claimed by @${next.owner}.`, ev: null };
+      }
+      return { task: next, claimed: true, reason: null, ev: this._recordEvent('task.updated', next) };
+    });
+    if (ev) this._notify(ev);
+    return { task, claimed, reason };
+  }
+
+  updateTask(taskId, { status, owner, result, description }) {
+    if (status !== undefined && !VALID_TASK_STATUSES.has(status)) {
+      throw new Error(`Invalid task status "${status}". Use: pending, in_progress, done, blocked.`);
+    }
+    const ts = nowIso();
+    const { task, ev } = this._transaction(() => {
+      const cur = this.getTask(taskId);
+      if (!cur) throw new Error(`Task #${taskId} not found.`);
+      const nextStatus = status ?? cur.status;
+      const nextOwner =
+        owner === undefined ? cur.owner : owner ? String(owner).replace(/^@+/, '').toLowerCase() : null;
+      const nextResult = result === undefined ? cur.result : String(result);
+      const nextDesc = description === undefined ? cur.description : String(description);
+      this.db
+        .prepare(
+          'UPDATE tasks SET status = ?, owner = ?, result = ?, description = ?, updated_at = ? WHERE id = ?'
+        )
+        .run(nextStatus, nextOwner, nextResult, nextDesc, ts, Number(taskId));
+      const updated = this.getTask(taskId);
+      return { task: updated, ev: this._recordEvent('task.updated', updated) };
+    });
+    this._notify(ev);
+    return task;
+  }
+
+  // ---- Interactive Approvals & Questions ----
+
+  _mapApprovalRow(row) {
+    if (!row) return null;
+    return {
+      id: Number(row.id),
+      memberName: row.member_name,
+      engine: row.engine,
+      kind: row.kind,
+      title: row.title,
+      detail: safeJsonParse(row.detail_json, {}),
+      options: safeJsonParse(row.options_json, []),
+      status: row.status,
+      decision: row.decision_json ? safeJsonParse(row.decision_json, null) : null,
+      createdAt: row.created_at,
+      resolvedAt: row.resolved_at || null,
+    };
+  }
+
+  createApproval({ memberName, engine, kind, title, detail = {}, options = [] }) {
+    const ts = nowIso();
+    const { approval, ev } = this._transaction(() => {
+      const res = this.db
+        .prepare(
+          `INSERT INTO approvals (member_name, engine, kind, title, detail_json, options_json, status, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`
+        )
+        .run(memberName, engine, kind, title, JSON.stringify(detail), JSON.stringify(options), ts);
+      const created = this._mapApprovalRow(
+        this.db.prepare('SELECT * FROM approvals WHERE id = ?').get(Number(res.lastInsertRowid))
+      );
+      return { approval: created, ev: this._recordEvent('approval.created', created) };
+    });
+    this._notify(ev);
+    return approval;
+  }
+
+  resolveApproval(id, { status, decision = null }) {
+    const ts = nowIso();
+    const { approval, ev } = this._transaction(() => {
+      const row = this.db.prepare('SELECT * FROM approvals WHERE id = ?').get(Number(id));
+      if (!row) throw new Error(`Approval #${id} not found.`);
+      if (row.status !== 'pending') {
+        const err = new Error(`Approval #${id} was already resolved (${row.status}).`);
+        err.statusCode = 409;
+        throw err;
+      }
+      const res = this.db
+        .prepare(
+          "UPDATE approvals SET status = ?, decision_json = ?, resolved_at = ? WHERE id = ? AND status = 'pending'"
+        )
+        .run(status, JSON.stringify(decision), ts, Number(id));
+      if (res.changes === 0) {
+        const err = new Error(`Approval #${id} was already resolved.`);
+        err.statusCode = 409;
+        throw err;
+      }
+      const updated = this._mapApprovalRow(
+        this.db.prepare('SELECT * FROM approvals WHERE id = ?').get(Number(id))
+      );
+      return { approval: updated, ev: this._recordEvent('approval.resolved', updated) };
+    });
+    this._notify(ev);
+    return approval;
+  }
+
+  listApprovals({ pendingOnly = false, limit = 50 } = {}) {
+    const rows = pendingOnly
+      ? this.db
+          .prepare("SELECT * FROM approvals WHERE status = 'pending' ORDER BY id ASC LIMIT ?")
+          .all(limit)
+      : this.db.prepare('SELECT * FROM approvals ORDER BY id DESC LIMIT ?').all(limit);
+    return rows.map((r) => this._mapApprovalRow(r));
+  }
+
+  // ---- Posts & Turn Lifecycle ----
 
   _mapPostRow(row) {
     if (!row) return null;
@@ -589,10 +931,6 @@ export class SwarmStore {
     return rows.map((r) => this._mapPostRow(r));
   }
 
-  /**
-   * Atomically append a post, update turn explicit_posts counter, reset budget on human post,
-   * and enqueue wakeups for mentioned members.
-   */
   addPost({
     author,
     authorEngine = 'system',
@@ -638,7 +976,6 @@ export class SwarmStore {
         emitted.push(this._recordEvent('swarm.updated', this.getSwarmState()));
       }
 
-      // Resolve target members to wake
       const activeRows = this.db
         .prepare("SELECT name, status FROM members WHERE status != 'killed'")
         .all();
@@ -655,6 +992,15 @@ export class SwarmStore {
           if (hit && hit.name !== author && hit.status !== 'paused') {
             targetNames.add(hit.name);
           }
+        }
+      }
+
+      // If human posted with NO explicit @mentions, auto-route to Leader (if elected) or all peers!
+      if (isHuman && targetNames.size === 0 && cleanMentions.length === 0) {
+        const leaderId = this.getMeta('leader_member_id', '');
+        if (leaderId) {
+          const hit = activeRows.find((r) => r.name === leaderId && r.status !== 'paused');
+          if (hit) targetNames.add(hit.name);
         }
       }
 
@@ -680,10 +1026,6 @@ export class SwarmStore {
     return { post, wokeMembers };
   }
 
-  /**
-   * Claim the next runnable waiting member with pending_wake=1 inside a transaction.
-   * Respects pause state and swarm-wide auto-dispatch budget.
-   */
   claimNextTurn({ excludeNames = null } = {}) {
     let result = null;
     const events = [];
@@ -799,7 +1141,6 @@ export class SwarmStore {
       let nextSeenPostId = Number(member.last_seen_post_id || 0);
 
       if (ok) {
-        // Advance only to claimedUpToPostId so intervening posts arriving mid-turn are never skipped.
         nextSeenPostId = Math.max(nextSeenPostId, Number(claimedUpToPostId || 0));
         if (Number(turn.explicit_posts || 0) === 0 && reply && reply.trim()) {
           const cleanMentions = [
@@ -818,7 +1159,6 @@ export class SwarmStore {
           const autoPostId = Number(postRes.lastInsertRowid);
           autoPost = this.getPost(autoPostId);
 
-          // Wake mentioned peers from fallback auto-reply
           const activeRows = this.db
             .prepare("SELECT name, status FROM members WHERE status != 'killed'")
             .all();
@@ -861,9 +1201,13 @@ export class SwarmStore {
           turnId
         );
 
-      // Preserve 'killed' or 'paused' if human changed status mid-turn
+      const isQuotaError = !ok && !aborted && /quota|rate.?limit|429|exhausted/i.test(String(error || ''));
       const nextMemberStatus =
-        member.status === 'killed' || member.status === 'paused' ? member.status : 'waiting';
+        member.status === 'killed' || member.status === 'paused'
+          ? member.status
+          : isQuotaError
+            ? 'paused'
+            : 'waiting';
 
       this.db
         .prepare(
@@ -894,12 +1238,15 @@ export class SwarmStore {
         );
 
       if (!ok && !aborted) {
+        const prefix = isQuotaError
+          ? `@${memberName} paused due to quota/rate limit (switch model & resume to keep conversation): `
+          : `@${memberName} turn #${turnId} failed: `;
         const errPostRes = this.db
           .prepare(
             `INSERT INTO posts (author, author_engine, mentions_json, topic, body, turn_id, kind, created_at)
              VALUES ('system', 'system', '[]', 'error', ?, ?, 'system', ?)`
           )
-          .run(`@${memberName} turn #${turnId} failed: ${error || 'unknown error'}`, turnId, ts);
+          .run(`${prefix}${error || 'unknown error'}`, turnId, ts);
         emitted.push(this._recordEvent('post.created', this.getPost(Number(errPostRes.lastInsertRowid))));
       }
 
