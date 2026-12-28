@@ -11,6 +11,10 @@ import { SwarmHub } from '../src/hub.mjs';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BIN_PATH = path.resolve(__dirname, '..', 'bin', 'swarm-it');
 
+if (!process.env.SWARM_IT_HOME) {
+  process.env.SWARM_IT_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'swarm-it-hub-home-'));
+}
+
 async function waitFor(predicate, timeoutMs = 4000) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {

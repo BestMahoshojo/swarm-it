@@ -13,8 +13,9 @@
           <span class="brand-mark">🐝</span>
           <div>
             <div class="brand-title">
-              Swarm it <span id="swarm-name" class="swarm-name"></span>
-              <span id="runtime-pill" class="pill pill-xs pill-muted">v2</span>
+              Swarm it
+              <select id="project-switcher" class="select-sm project-switcher" title="Switch between parallel running Swarm projects"></select>
+              <span id="runtime-pill" class="pill pill-xs pill-muted">v2.1</span>
             </div>
             <div id="project-root" class="project-root"></div>
           </div>
@@ -106,7 +107,7 @@
           <div class="tabs">
             <button class="tab active" data-tab="tasks">Tasks</button>
             <button class="tab" data-tab="shared">Shared</button>
-            <button class="tab" data-tab="private">Private</button>
+            <button class="tab" data-tab="links">Links</button>
             <button class="tab" data-tab="diff">Diff</button>
             <button class="tab" data-tab="turns">Turns</button>
           </div>
@@ -130,23 +131,27 @@
                 <button id="btn-shared-cancel" class="btn btn-ghost btn-xs hidden">Cancel</button>
               </div>
             </div>
+            <p class="muted tiny" style="margin-bottom:6px">Team shared memory only — private memories, skills &amp; MCPs run natively via AGY / Codex.</p>
             <div id="shared-view" class="memory-view markdown-body"></div>
             <textarea id="shared-editor" class="memory-editor hidden"></textarea>
           </div>
 
-          <!-- Tab: Private Memory -->
-          <div id="tab-private" class="tab-pane">
-            <div class="pane-toolbar">
-              <select id="private-member-select" class="select-sm"></select>
-              <div>
-                <button id="btn-private-edit" class="btn btn-secondary btn-xs">Edit</button>
-                <button id="btn-private-save" class="btn btn-primary btn-xs hidden">Save</button>
-                <button id="btn-private-cancel" class="btn btn-ghost btn-xs hidden">Cancel</button>
+          <!-- Tab: Cross-Project Links -->
+          <div id="tab-links" class="tab-pane">
+            <p class="muted tiny" style="margin-bottom:8px">Explicitly authorize this Swarm to read (RO) or read/write (RW) another project’s files, shared memory, board &amp; tasks.</p>
+            <form id="link-create-form" class="link-form">
+              <input id="link-path-input" list="running-project-paths" placeholder="Project directory path or pick live Swarm..." required />
+              <datalist id="running-project-paths"></datalist>
+              <div class="link-form-row">
+                <input id="link-alias-input" placeholder="Alias (optional)" />
+                <select id="link-mode-select" class="select-sm">
+                  <option value="ro">Read-Only (RO)</option>
+                  <option value="rw">Read-Write (RW)</option>
+                </select>
+                <button type="submit" class="btn btn-primary btn-xs">Authorize</button>
               </div>
-            </div>
-            <p class="muted tiny">Isolated per member via bearer token — visible only to that member and you.</p>
-            <div id="private-view" class="memory-view markdown-body"></div>
-            <textarea id="private-editor" class="memory-editor hidden"></textarea>
+            </form>
+            <div id="links-list" class="tasks-list"></div>
           </div>
 
           <!-- Tab: Worktree Diff -->
@@ -155,7 +160,8 @@
               <select id="diff-member-select" class="select-sm"></select>
               <div>
                 <button id="btn-diff-refresh" class="btn btn-secondary btn-xs">Refresh</button>
-                <button id="btn-diff-merge" class="btn btn-primary btn-xs">Merge Branch</button>
+                <button id="btn-diff-merge" class="btn btn-primary btn-xs">Merge</button>
+                <button id="btn-diff-prune" class="btn btn-ghost btn-xs" title="Remove clean inactive worktrees">Prune</button>
               </div>
             </div>
             <div id="diff-meta" class="muted small"></div>

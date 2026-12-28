@@ -37,7 +37,7 @@ export async function runCodexTurn({
   readonly = false,
   permissions = 'unrestricted',
   allowNativeSubagents = false,
-  isolateMemories = true,
+  isolateMemories = false,
   sessionId = null,
   env = {},
   mcpBridge = null,

@@ -75,12 +75,13 @@ function normalizeModeKey(s) {
  * fork, live permissions, hot model switching).
  */
 export class AgyAcpRuntime {
-  constructor({ cwd, env = {}, approvalMode = 'auto-safe', readonly = false } = {}) {
+  constructor({ cwd, env = {}, approvalMode = 'auto-safe', readonly = false, additionalDirs = [] } = {}) {
     this.engine = 'agy';
     this.cwd = cwd;
     this.env = env;
     this.approvalMode = approvalMode;
     this.readonly = readonly;
+    this.additionalDirs = [...new Set(additionalDirs)].sort();
 
     this.rpc = null;
     this.sessionId = null;
@@ -100,6 +101,9 @@ export class AgyAcpRuntime {
     // Never pass process-wide --dangerously-skip-permissions so live switches between
     // auto-all / auto-safe / ask-human always work on warm AGY sessions.
     const args = ['acp', '--stdio'];
+    for (const dir of this.additionalDirs) {
+      args.push('--add-dir', dir);
+    }
 
     const gate = acquireAgyGate();
     await gate.waitTurn();
@@ -273,9 +277,19 @@ export class AgyAcpRuntime {
     }
   }
 
-  async ensureSession({ member, hubUrl, systemPromptAppend, approvalMode, onSessionOpen }) {
+  async ensureSession({ member, hubUrl, systemPromptAppend, approvalMode, additionalDirs = [], onSessionOpen }) {
     this.approvalMode = approvalMode || this.approvalMode;
     this.readonly = Boolean(member.readonly);
+    const nextDirs = [...new Set(additionalDirs)].sort();
+    // If linked project directories changed while idle, recycle process cleanly and resume sessionId
+    if (this.isAlive && !this.turnActive && JSON.stringify(nextDirs) !== JSON.stringify(this.additionalDirs)) {
+      const savedSession = this.sessionId || member.sessionId;
+      await this.close();
+      this.additionalDirs = nextDirs;
+      member = { ...member, sessionId: savedSession };
+    } else {
+      this.additionalDirs = nextDirs;
+    }
     await this._ensureProcess();
 
     if (this.sessionId) {
@@ -369,6 +383,7 @@ export class AgyAcpRuntime {
     systemPromptAppend,
     prompt,
     approvalMode = 'auto-safe',
+    additionalDirs = [],
     timeoutMs = DEFAULT_TURN_TIMEOUT_MS,
     logPath = null,
     signal = null,
@@ -382,7 +397,14 @@ export class AgyAcpRuntime {
 
     const logStream = logPath ? fs.createWriteStream(logPath, { flags: 'a' }) : null;
     try {
-      await this.ensureSession({ member, hubUrl, systemPromptAppend, approvalMode, onSessionOpen });
+      await this.ensureSession({
+        member,
+        hubUrl,
+        systemPromptAppend,
+        approvalMode,
+        additionalDirs,
+        onSessionOpen,
+      });
       if (signal?.aborted) {
         return { ok: false, aborted: true, sessionId: this.sessionId, error: 'Turn aborted during setup' };
       }

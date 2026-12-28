@@ -1,24 +1,17 @@
-# Swarm it v2 🐝
+# Swarm it v2.1 🐝
 
-**Peer-equal, leader-selectable, local-first single-project Swarm bridging Google Antigravity (`agy acp` / Gemini) and OpenAI Codex (`codex app-server` / GPT) — without losing either agent's native superpowers.**
+**Peer-equal, leader-selectable, multi-project local Swarm bridging Google Antigravity (`agy acp` / Gemini) and OpenAI Codex (`codex app-server` / GPT) — without duplicating native agent memory or losing any official agent superpower.**
 
-Zero runtime npm dependencies. Uses Node.js built-in `node:sqlite`, `node:http` (REST + SSE + Streamable HTTP MCP), and both official persistent bidirectional JSON-RPC runtimes (`agy acp` v1 + `codex app-server` v2).
+Zero runtime npm dependencies. Built on Node.js `node:sqlite`, `node:http` (REST + SSE + Streamable HTTP MCP), and both official persistent bidirectional JSON-RPC runtimes (`agy acp` v1 + `codex app-server` v2).
 
 ---
 
-## What's New in v2
+## Design Philosophy (v2.1)
 
-- **True Persistent Official Protocols (Zero Capability Loss)**:
-  - **AGY (`agy acp --stdio`)**: Warm persistent sessions, native `session/fork`, hot `session/set_model` & `session/set_mode`, native per-session HTTP MCP (`mcpCapabilities.http`), `_meta.antigravity.systemPrompt.append`, live `session/request_permission` callbacks, and full preservation of all existing AGY skills, plugins, MCPs, `/browser`, and subagents.
-  - **Codex (`codex app-server` v2)**: Warm persistent threads, native `thread/fork`, native mid-turn `turn/steer` & `turn/interrupt`, per-thread HTTP MCP injection (`config.mcp_servers.swarm_it`) working even inside strict `read-only` / `workspace-write` sandboxes, live approval forwarding (`commandExecution`, `fileChange`, `permissions`, `requestUserInput`), Codex global memory isolation (`features.memories = false`), and full preservation of all pre-existing Codex skills, plugins, and MCP servers.
-- **Peer-Equal & User-Selectable Leadership**:
-  - Pick **Codex as Leader** (`--preset codex-lead`), **AGY as Leader** (`--preset agy-lead`), or **Leaderless Peer Swarm** (`--preset peers`) — and hot-switch `leaderMemberId` anytime mid-project while retaining all native sessions.
-- **Native Streamable HTTP MCP Bus (`/mcp/:token`)**:
-  - Both engines call the exact same 11 first-class MCP tools (`board_read`, `board_post`, `memory_read`, `memory_write`, `member_list`, `member_add`, `member_fork`, `task_list`, `task_create`, `task_claim`, `task_update`) directly with server-enforced per-member identity — no shell-CLI hacks or global config mutation.
-- **Shared Task Board + Atomic Claims**:
-  - Inspired by Claude Code Agent Teams: peers atomically claim pending tasks (`task_claim`) with dependency checks so no two agents duplicate work.
-- **Interactive Approvals, Mid-Turn Steer, Native Fork, Hot Model Switch**:
-  - Approve/decline sensitive agent commands and answer agent questions directly in the Web UI; nudge active agents mid-turn without killing them; fork any member's conversation context natively; swap models on quota exhaustion without losing conversation state.
+- **Native Agent Assets Stay Native**: Codex keeps its official `~/.codex/memories/`, skills, plugins, configured MCPs, and OS sandbox; AGY keeps its official skills, plugins, rules, MCPs, `/browser`, and subagents. **Swarm it only maintains the shared team layer**: Shared Message Board, Shared Task Board, Shared Project Memory (`shared.md`), Roster, Worktrees, and Approvals.
+- **Parallel Multi-Project Swarms + Opt-In Cross-Project Access**: Run multiple project Swarms concurrently with automatic port allocation (`4780+`), inspect all live projects via `swarmit ls`, switch between them in the Web UI, and explicitly authorize `ro` or `rw` cross-project access (`swarmit link <dir> --ro|--rw`) — propagating natively to Codex `writableRoots`, AGY `--add-dir`, and cross-project MCP tools (`project_list`, `project_read`, `project_write`).
+- **True Peer Equality & Hot-Swappable Leadership**: Run **Codex as Leader** (`-p codex`), **AGY as Leader** (`-p agy`), or **Leaderless Peer Swarm** (`-p peers`), and switch Leader anytime mid-project while retaining all native sessions.
+- **Native Official Protocols + Streamable HTTP MCP (`/mcp/:token`)**: Both engines call the exact same first-class MCP tools directly — even inside Codex's strict `read-only` / `workspace-write` sandboxes.
 
 ---
 
@@ -36,95 +29,75 @@ Zero runtime npm dependencies. Uses Node.js built-in `node:sqlite`, `node:http` 
 ```bash
 git clone https://github.com/BestMahoshojo/swarm-it.git
 cd swarm-it
+npm link    # installs `swarmit` and `swarm-it` globally
 
-# Start with Codex leading Gemini + Codex builders (default)
-node bin/swarm-it start --project /path/to/your/repo --preset codex-lead --open
+# Launch a Swarm in your current repo (defaults to Codex gpt-6.3-astra Leader + Gemini/Codex worktrees)
+swarmit up -o
 
-# Or AGY leading Gemini + Codex
-node bin/swarm-it start --project /path/to/your/repo --preset agy-lead --open
+# Run a second project in parallel (auto-picks next free port)
+swarmit up ../frontend -p peers -o
 
-# Or Leaderless Peer Swarm (atomic Task Board + direct @mentions)
-node bin/swarm-it start --project /path/to/your/repo --preset peers --open
+# Explicitly authorize backend Swarm to read/write frontend (or read-only with --ro)
+swarmit -P backend link ../frontend --rw
 
-# Optional: link `swarm-it` globally
-npm link
+# See all parallel running Swarms
+swarmit ls
 ```
-
-### Built-in Presets
-
-| Preset | Leader | Members | Best For |
-| --- | --- | --- | --- |
-| `codex-lead` *(default)* | `@codex-lead` (`codex`) | `@codex-lead`, `@gemini-dev` (`agy`, worktree), `@codex-dev` (`codex`, worktree) | GPT/Codex orchestrating parallel Gemini + Codex work |
-| `agy-lead` / `duo` | `@agy-lead` (`agy`) | `@agy-lead`, `@gemini-dev` (`agy`, worktree), `@codex-rev` (`codex`, readonly) | Gemini leading + independent Codex review/verification |
-| `peers` | `null` (Leaderless) | `@gemini-dev` (`agy`, worktree), `@codex-dev` (`codex`, worktree) | Equal peers self-coordinating via atomic `task_claim` |
-| `empty` | `null` | None | Custom roster |
 
 ---
 
-## CLI Reference
+## Everyday CLI Cheat Sheet
 
 ```bash
-# Hub lifecycle
-swarm-it start [--project <dir>] [--port <n>] [--preset codex-lead|agy-lead|peers|empty]
-               [--leader <name|none>] [--goal "<goal>"]
-               [--approval-mode auto-safe|ask-human|auto-all]
-               [--runtime persistent|batch] [--max-hops <n>] [--max-members <n>] [--open]
-swarm-it status [--json]
-swarm-it stop
-swarm-it leader [<member-name> | none]
+# Multi-project lifecycle (use `-P <name|dir>` on any command to target a specific running project)
+swarmit up [dir] [-p codex|agy|peers|empty] [-l <name|none>] [-a safe|ask|all] [--allow <dir>[:ro|:rw]] [-o]
+swarmit ls                                         # list all parallel running Swarm projects
+swarmit down [project|all]                         # stop current, named, or all Hubs
+swarmit open [project]                             # open Web Dashboard
+swarmit doctor                                     # check node, agy, codex, git & disk usage
 
-# Board & Shared Tasks
-swarm-it board read [--since <id>] [--json]
-swarm-it board post [--to @a,@b] ("message" | --stdin)
-swarm-it task list [--status pending|in_progress|done|blocked]
-swarm-it task create --title "<title>" [--owner <name>]
-swarm-it task claim <task-id>
-swarm-it task update <task-id> --status <status> [--result "<text>"]
+# Fast daily collaboration
+swarmit say "Build the auth endpoint and verify"   # posts to board (auto-routes to active Leader)
+swarmit say "@gemini-dev @codex-dev sync schema"   # wake specific peers
+swarmit lead codex-lead | agy-lead | none          # hot-switch Leader (keeps sessions)
+swarmit mem                                        # read Shared Project Memory
+swarmit mem "API uses JWT RS256"                   # append to Shared Project Memory
 
-# Dual-Layer Local Memory
-swarm-it mem read --shared | --private [--member <name>]
-swarm-it mem write --shared | --private [--append|--replace] [--rev <n>] ("<text>" | --stdin)
+# Shared Task Board
+swarmit tasks                                      # list tasks
+swarmit task add "Implement OAuth callback"        # create task
+swarmit task claim 1                               # atomic claim
+swarmit task done 1 "All 12 tests pass"            # mark done
 
-# Roster, Native Fork, Hot Model Switch, Mid-Turn Steer
-swarm-it member list [--all]
-swarm-it member add --name <slug> --engine <agy|codex> [--workspace inherit|worktree] [--readonly] --brief "..." [--wake]
-swarm-it member fork <source> --name <new> [--workspace inherit|worktree] [--brief "..."] [--wake]
-swarm-it member model <name> --model <id> [--effort <lvl>]
-swarm-it member steer <name> "<mid-turn guidance>"
-swarm-it member (pause|resume|wake|abort|kill) <name> [--remove-worktree]
+# Roster, Native Fork, Mid-Turn Steer, Hot Model Switch
+swarmit spawn tester codex "Write fuzz tests" -w   # spawn new member in isolated worktree
+swarmit fork codex-lead codex-perf "Profile CPU" -w
+swarmit steer gemini-dev "Keep existing API signature"
+swarmit model gemini-dev gemini-4-neon-xhigh xhigh
 
-# Approvals & Worktrees
-swarm-it approval list [--pending]
-swarm-it approval resolve <id> --decision <accept|acceptForSession|decline|cancel>
-swarm-it worktree diff <name>
-swarm-it worktree merge <name>
+# Opt-in Cross-Project Access
+swarmit link ../shared-lib --ro                    # grant read-only access
+swarmit link ../frontend --rw                      # grant read-write access (files + live Swarm MCP)
+swarmit links                                      # list authorized links
+swarmit unlink frontend                            # revoke access immediately
 
-# Standalone stdio MCP bridge
-swarm-it mcp
+# Worktrees
+swarmit diff gemini-dev                            # inspect isolated worktree diff
+swarmit merge gemini-dev                           # merge worktree branch into main
+swarmit prune                                      # remove clean inactive worktrees
 ```
 
 ---
 
-## Architecture (Two-Layer Protocol Stack)
+## MCP Tools Exposed to Both AGY & Codex (`/mcp/:token`)
 
-```text
-                ┌──────────────────────────────────────────┐
-                │   Swarm it Hub (SQLite + SSE + Web UI)   │
-                │  Board · Tasks · Shared/Private Memory   │
-                │   Approvals · Worktrees · Leader State   │
-                └──────┬────────────────────────────┬──────┘
-      Layer 1:         │ JSON-RPC (stdio)           │ JSON-RPC (stdio)
-      Runtime Control  ▼                            ▼
-            ┌─────────────────────┐      ┌────────────────────────┐
-            │  agy acp (ACP v1)   │      │ codex app-server (v2)  │
-            │  Skills/Plugins/MCP │      │ Skills/Plugins/MCP     │
-            │  /browser · fork    │      │ Sandbox · steer · fork │
-            └──────────┬──────────┘      └───────────┬────────────┘
-      Layer 2:         │ Streamable HTTP MCP         │ Streamable HTTP MCP
-      Swarm Bus        └──────────► /mcp/:token ◄────┘
-```
-
-All state stays cleanly inside `<project>/.swarm-it/` (automatically excluded via `.git/info/exclude`).
+| Category | Tools |
+| --- | --- |
+| **Shared Board** | `board_read`, `board_post` |
+| **Shared Project Memory** | `memory_read`, `memory_write` |
+| **Shared Task Board** | `task_list`, `task_create`, `task_claim`, `task_update` |
+| **Roster & Native Fork** | `member_list`, `member_add`, `member_fork` |
+| **Authorized Cross-Project** | `project_list`, `project_read`, `project_write` |
 
 ## Tests
 

@@ -195,6 +195,7 @@ export class SwarmDispatcher {
         readonly: resolvedReadonly,
       },
       swarmState,
+      linkedProjects: this.store.listLinkedProjects(),
       useMcpTools: true,
     });
 
@@ -530,9 +531,9 @@ export class SwarmDispatcher {
 
   async _runTurnAsync({ turnId, claimedUpToPostId, logPath, member }, controller) {
     const sharedMemory = this.store.getSharedMemory();
-    const privateMemory = this.store.getPrivateMemory(member.name);
     const roster = this.store.listMembers({ includeKilled: false });
     const tasks = this.store.listTasks();
+    const linkedProjects = this.store.listLinkedProjects();
     const swarmState = this.store.getSwarmState();
     const isPersistent = this.runtimeManager.usesPersistent(member.engine);
     const isFirstTurn = !member.sessionId;
@@ -548,6 +549,7 @@ export class SwarmDispatcher {
     const systemInstructions = buildSystemInstructions({
       member,
       swarmState,
+      linkedProjects,
       useMcpTools: isPersistent,
     });
 
@@ -556,13 +558,18 @@ export class SwarmDispatcher {
       swarmState,
       roster,
       tasks,
+      linkedProjects,
       deltaPosts,
       sharedMemory,
-      privateMemory,
       isFirstTurn,
       useMcpTools: isPersistent,
       inlineSystemInstructions: !isPersistent,
     });
+
+    const rwLinkedPaths = linkedProjects.filter((l) => l.mode === 'rw').map((l) => l.path);
+    // Only grant direct filesystem access (--add-dir / writableRoots) for RW-linked projects
+    // when the member itself is writable; RO-linked projects are served strictly via MCP project_read.
+    const additionalDirs = member.readonly ? [] : rwLinkedPaths;
 
     const hubUrl = this.hubUrlProvider();
     const childPath = `${BIN_DIR}${path.delimiter}${process.env.PATH || ''}`;
@@ -617,6 +624,8 @@ export class SwarmDispatcher {
         permissions: this.permissions,
         approvalMode: swarmState.approvalMode,
         isolateMemories: swarmState.isolateCodexMemories,
+        additionalDirs,
+        rwLinkedPaths,
         sessionId: member.sessionId,
         env,
         mcpBridge: hubUrl

@@ -9,8 +9,14 @@ import {
 } from './constants.mjs';
 import { SwarmDispatcher } from './dispatcher.mjs';
 import { handleHubMcpRpc } from './mcp-handler.mjs';
+import { isPidAlive, listRunningProjects, registerProject, unregisterProject } from './registry.mjs';
 import { SwarmStore } from './store.mjs';
-import { getWorktreeStatusAndDiff, inspectGitRepo } from './worktree.mjs';
+import {
+  getWorktreeStatusAndDiff,
+  inspectGitRepo,
+  measureStateDiskUsage,
+  pruneCleanWorktrees,
+} from './worktree.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(__dirname, '..', 'public');
@@ -24,16 +30,6 @@ const MIME_TYPES = {
 };
 
 const ACTIVE_HUB_ROOTS = new Set();
-
-function isPidAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return err?.code === 'EPERM';
-  }
-}
 
 async function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
   const chunks = [];
@@ -89,6 +85,7 @@ export class SwarmHub {
   constructor(projectRoot, options = {}) {
     this.projectRoot = path.resolve(projectRoot);
     this.port = options.port ?? 0;
+    this.autoPort = Boolean(options.autoPort);
     this.host = '127.0.0.1';
     this._assertNoLiveHub();
     ACTIVE_HUB_ROOTS.add(this.projectRoot);
@@ -303,6 +300,8 @@ export class SwarmHub {
       const tasks = this.store.listTasks();
       const pendingApprovals = this.store.listApprovals({ pendingOnly: true });
       const sharedMemory = this.store.getSharedMemory();
+      const linkedProjects = this.store.listLinkedProjects();
+      const runningProjects = listRunningProjects();
       const gitInfo = inspectGitRepo(this.projectRoot);
       const presets = Object.fromEntries(
         Object.entries(TEAM_PRESETS).map(([k, v]) => [
@@ -320,6 +319,8 @@ export class SwarmHub {
         tasks,
         pendingApprovals,
         sharedMemory,
+        linkedProjects,
+        runningProjects,
         presets,
         suggestedModels: SUGGESTED_MODELS,
         git: {
@@ -328,6 +329,59 @@ export class SwarmHub {
           currentBranch: gitInfo.currentBranch,
         },
       });
+      return;
+    }
+
+    // List all parallel running Swarm projects from global registry
+    if (method === 'GET' && pathname === '/api/projects') {
+      sendJson(res, 200, { projects: listRunningProjects() });
+      return;
+    }
+
+    // Explicit cross-project links
+    if (pathname === '/api/links') {
+      if (method === 'GET') {
+        const running = listRunningProjects();
+        const links = this.store.listLinkedProjects().map((l) => {
+          const hit = running.find((r) => r.projectRoot === l.path);
+          return { ...l, liveSwarm: hit ? { name: hit.name, url: hit.url } : null };
+        });
+        sendJson(res, 200, { links });
+        return;
+      }
+      if (method === 'POST') {
+        this._requireHuman(identity);
+        const body = await readJsonBody(req);
+        const link = this.store.linkProject({
+          projectPath: body.path || body.projectPath,
+          alias: body.alias || null,
+          mode: body.mode || 'ro',
+        });
+        sendJson(res, 201, { link, links: this.store.listLinkedProjects() });
+        return;
+      }
+    }
+
+    const linkDelMatch = /^\/api\/links\/([^/]+)$/.exec(pathname);
+    if (linkDelMatch && method === 'DELETE') {
+      this._requireHuman(identity);
+      const resDel = this.store.unlinkProject(decodeURIComponent(linkDelMatch[1]));
+      sendJson(res, 200, { ...resDel, links: this.store.listLinkedProjects() });
+      return;
+    }
+
+    // Disk usage & worktree prune
+    if (method === 'GET' && pathname === '/api/disk') {
+      sendJson(res, 200, measureStateDiskUsage(this.projectRoot));
+      return;
+    }
+    if (method === 'POST' && pathname === '/api/worktrees/prune') {
+      this._requireHuman(identity);
+      const body = await readJsonBody(req);
+      const pruned = pruneCleanWorktrees(this.projectRoot, this.store.listMembers({ includeKilled: true }), {
+        force: Boolean(body.force),
+      });
+      sendJson(res, 200, { ...pruned, disk: measureStateDiskUsage(this.projectRoot) });
       return;
     }
 
@@ -412,15 +466,31 @@ export class SwarmHub {
           ? Number(body.turnId || rawTurnHeader || this.dispatcher.getActiveTurnId(identity.name) || 0) || null
           : null;
 
+      const crossProject =
+        identity.kind === 'human' && body.crossProject && typeof body.crossProject === 'object'
+          ? body.crossProject
+          : null;
+      const isHumanPost = identity.kind === 'human' && !crossProject;
+      const author = crossProject
+        ? `${String(crossProject.fromProject || 'linked')}/@${String(crossProject.fromMember || 'agent')}`
+        : identity.kind === 'member'
+          ? identity.name
+          : 'human';
+      const authorEngine = crossProject
+        ? String(crossProject.fromEngine || 'cross-project')
+        : identity.kind === 'member'
+          ? identity.member.engine
+          : 'human';
+
       const { post, wokeMembers } = this.store.addPost({
-        author: identity.kind === 'member' ? identity.name : 'human',
-        authorEngine: identity.kind === 'member' ? identity.member.engine : 'human',
+        author,
+        authorEngine,
         mentions,
         body: text,
         topic: body.topic || null,
         turnId,
         kind: 'chat',
-        isHuman: identity.kind === 'human',
+        isHuman: isHumanPost,
       });
 
       this.dispatcher.schedule();
@@ -690,13 +760,30 @@ export class SwarmHub {
       });
     });
 
-    await new Promise((resolve, reject) => {
-      this.server.once('error', reject);
-      this.server.listen(this.port, this.host, () => {
-        this.server.removeListener('error', reject);
-        resolve();
+    const tryListen = (candidatePort) =>
+      new Promise((resolve, reject) => {
+        this.server.once('error', reject);
+        this.server.listen(candidatePort, this.host, () => {
+          this.server.removeListener('error', reject);
+          resolve();
+        });
       });
-    });
+
+    if (this.autoPort && this.port > 0) {
+      let bound = false;
+      for (let p = this.port; p <= this.port + 50; p++) {
+        try {
+          await tryListen(p);
+          bound = true;
+          break;
+        } catch (err) {
+          if (err?.code !== 'EADDRINUSE') throw err;
+        }
+      }
+      if (!bound) await tryListen(0);
+    } else {
+      await tryListen(this.port);
+    }
 
     const addr = this.server.address();
     this.port = addr.port;
@@ -704,6 +791,7 @@ export class SwarmHub {
 
     this.store.recoverInterruptedTurns();
 
+    const startedAt = new Date().toISOString();
     fs.writeFileSync(
       this.store.paths.runtimePath,
       JSON.stringify(
@@ -712,13 +800,22 @@ export class SwarmHub {
           port: this.port,
           url: this.url,
           projectRoot: this.projectRoot,
-          startedAt: new Date().toISOString(),
+          startedAt,
         },
         null,
         2
       ),
       'utf8'
     );
+
+    registerProject({
+      name: this.store.getSwarmState().swarmName,
+      projectRoot: this.projectRoot,
+      port: this.port,
+      url: this.url,
+      pid: process.pid,
+      startedAt,
+    });
 
     this.dispatcher.schedule();
     return { url: this.url, port: this.port };
@@ -749,6 +846,7 @@ export class SwarmHub {
     } catch {
       // Ignore cleanup errors
     }
+    unregisterProject(this.projectRoot, process.pid);
     this.store.close();
     ACTIVE_HUB_ROOTS.delete(this.projectRoot);
   }

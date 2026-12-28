@@ -30,6 +30,15 @@ function formatTasks(tasks) {
     .join('\n');
 }
 
+function formatLinkedProjects(linkedProjects) {
+  if (!linkedProjects || linkedProjects.length === 0) {
+    return '(None — restricted to this project only.)';
+  }
+  return linkedProjects
+    .map((l) => `- \`${l.alias}\` [${l.mode.toUpperCase()}] → \`${l.path}\``)
+    .join('\n');
+}
+
 function leadershipLine(member, leaderMemberId) {
   if (!leaderMemberId) {
     return 'Leadership mode: **Leaderless Peer Swarm** — all members are equal peers; coordinate via atomic `task_claim` and direct `@mentions`.';
@@ -43,23 +52,32 @@ function leadershipLine(member, leaderMemberId) {
 /**
  * Native system/developer instructions injected into AGY ACP (`systemPrompt.append`)
  * and Codex App Server (`developerInstructions`).
+ *
+ * Swarm it strictly manages the SHARED team layer; each agent retains 100% of its
+ * official native private memory, skills, plugins, MCPs, browser, and subagents.
  */
-export function buildSystemInstructions({ member, swarmState, useMcpTools = true }) {
+export function buildSystemInstructions({ member, swarmState, linkedProjects = [], useMcpTools = true }) {
   const toolGuide = useMcpTools
     ? [
-        `## Swarm Collaboration Tools (Native MCP server \`swarm_it\`)`,
-        `Use the attached \`swarm_it\` MCP tools directly (no shell CLI needed):`,
+        `## Shared Swarm Tools (Native MCP server \`swarm_it\`)`,
+        `Use your own official native private memory, skills, plugins, MCP servers, and tools directly.`,
+        `Use the attached \`swarm_it\` MCP tools strictly for the team's **shared** coordination layer:`,
         `- \`board_post({ to, body, topic? })\` / \`board_read({ since_id? })\`: communicate on the shared board & wake @mentioned teammates.`,
-        `- \`memory_read({ scope: "shared" | "private" })\` / \`memory_write({ scope, mode, content, expected_rev? })\`: read/write project shared memory or your own isolated private scratchpad.`,
+        `- \`memory_read()\` / \`memory_write({ mode?, content, expected_rev? })\`: read/write the team's **Shared Project Memory** (agreed decisions, architecture contracts, verified facts).`,
         `- \`task_list()\`, \`task_create({ title, description?, owner?, depends_on? })\`, \`task_claim({ task_id })\`, \`task_update({ task_id, status, result? })\`: coordinate non-overlapping tasks atomically.`,
         `- \`member_list()\`, \`member_add(...)\`, \`member_fork({ source_member, name, ... })\`: inspect roster, spawn a new Gemini/Codex teammate, or fork an existing teammate's session.`,
+        `- \`project_list()\`, \`project_read(...)\`, \`project_write(...)\`: access explicitly authorized linked projects (only those granted \`ro\` or \`rw\` by the human).`,
       ]
     : [
-        `## Swarm Collaboration Tools (CLI on PATH)`,
-        `- \`swarm-it board post --to @name "msg"\` / \`swarm-it board read\``,
-        `- \`swarm-it mem read --shared|--private\` / \`swarm-it mem write --shared|--private --append "..."\``,
-        `- \`swarm-it member list\` / \`swarm-it member add ...\``,
+        `## Shared Swarm Tools (CLI on PATH)`,
+        `- \`swarm-it say --to @name "msg"\` / \`swarm-it board read\``,
+        `- \`swarm-it mem\` / \`swarm-it mem "shared decision"\``,
+        `- \`swarm-it tasks\` / \`swarm-it member list\``,
       ];
+
+  const linksSection = linkedProjects.length
+    ? [``, `## Authorized Linked Projects (Cross-Project Access)`, formatLinkedProjects(linkedProjects)]
+    : [];
 
   return [
     `# Swarm It — Mixed-Engine Peer Session`,
@@ -70,31 +88,31 @@ export function buildSystemInstructions({ member, swarmState, useMcpTools = true
     ``,
     `## Role & Ownership`,
     member.brief,
+    ...linksSection,
     ``,
     ...toolGuide,
     ``,
     `## Collaboration Discipline`,
-    `1. Keep all your native agent capabilities (skills, other MCPs, browser, tools, tests) active and use them naturally.`,
+    `1. Leverage your full official native capabilities (native private memory, skills, plugins, other MCPs, browser, tests) naturally.`,
     `2. Only \`@mention\` a teammate when they must wake up and act; never post empty acknowledgements.`,
     `3. If a technical disagreement does not converge after 2 back-and-forth rounds, escalate concisely to the Leader or human instead of looping.`,
-    `4. Keep hypotheses and personal working notes in \`private\` memory; promote only verified facts and settled decisions to \`shared\` memory.`,
-    `5. End your turn by posting your concise result via \`board_post\` (if omitted, your final response will be auto-posted).`,
+    `4. Promote only verified facts, interfaces, and settled decisions into Shared Project Memory.`,
+    `5. Never touch external projects unless explicitly listed under Authorized Linked Projects (and respect \`ro\` vs \`rw\`).`,
+    `6. End your turn by posting your concise result via \`board_post\` (if omitted, your final response will be auto-posted).`,
   ].join('\n');
 }
 
 /**
  * Build the per-turn user prompt.
- * - Turn 1 (or batch mode): includes goal, roster, task board, shared/private memory snapshots, and recent board posts.
- * - Turn 2+ (warm resumed session): concise delta posts + current leadership/task/shared-memory deltas.
  */
 export function buildTurnPrompt({
   member,
   swarmState,
   roster,
   tasks = [],
+  linkedProjects = [],
   deltaPosts,
   sharedMemory,
-  privateMemory,
   isFirstTurn,
   useMcpTools = true,
   inlineSystemInstructions = false,
@@ -102,18 +120,14 @@ export function buildTurnPrompt({
   const parts = [];
 
   if (inlineSystemInstructions && isFirstTurn) {
-    parts.push(buildSystemInstructions({ member, swarmState, useMcpTools }), '');
+    parts.push(buildSystemInstructions({ member, swarmState, linkedProjects, useMcpTools }), '');
   }
 
   if (isFirstTurn) {
     const sharedExcerpt =
       sharedMemory.content.length > 6000
-        ? `${sharedMemory.content.slice(0, 6000)}\n...(truncated; call memory_read(scope="shared") for full text)`
+        ? `${sharedMemory.content.slice(0, 6000)}\n...(truncated; call memory_read() for full text)`
         : sharedMemory.content;
-    const privateExcerpt =
-      privateMemory.content.length > 3000
-        ? `${privateMemory.content.slice(0, 3000)}\n...(truncated; call memory_read(scope="private") for full text)`
-        : privateMemory.content;
 
     parts.push(
       `# Swarm Turn — @${member.name}`,
@@ -125,12 +139,10 @@ export function buildTurnPrompt({
       ``,
       `## Shared Task Board`,
       formatTasks(tasks),
+      linkedProjects.length ? `\n## Authorized Linked Projects\n${formatLinkedProjects(linkedProjects)}` : '',
       ``,
       `## Shared Project Memory (rev ${sharedMemory.rev})`,
       sharedExcerpt,
-      ``,
-      `## Your Private Memory (@${member.name})`,
-      privateExcerpt,
       ``,
       `## Recent Board Posts`,
       formatPosts(deltaPosts),
@@ -147,12 +159,13 @@ export function buildTurnPrompt({
     leadershipLine(member, swarmState.leaderMemberId),
     swarmState.swarmGoal ? `Project Goal: ${swarmState.swarmGoal}` : '',
     `Active roster:\n${formatRoster(roster, swarmState.leaderMemberId)}`,
-    tasks.length ? `Task board:\n${formatTasks(tasks)}` : ''
+    tasks.length ? `Task board:\n${formatTasks(tasks)}` : '',
+    linkedProjects.length ? `Authorized linked projects:\n${formatLinkedProjects(linkedProjects)}` : ''
   );
 
   if (sharedChanged) {
     parts.push(
-      `Note: Shared memory updated to rev ${sharedMemory.rev} (by ${sharedMemory.updatedBy}). Call \`memory_read(scope="shared")\` if relevant.`
+      `Note: Shared memory updated to rev ${sharedMemory.rev} (by ${sharedMemory.updatedBy}). Call \`memory_read()\` if relevant.`
     );
   }
 

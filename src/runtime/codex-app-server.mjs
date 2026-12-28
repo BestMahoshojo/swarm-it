@@ -23,10 +23,11 @@ function mapCodexSandbox(readonly, approvalMode) {
   return 'workspace-write';
 }
 
-function mapCodexSandboxPolicy(readonly, approvalMode, cwd) {
+function mapCodexSandboxPolicy(readonly, approvalMode, cwd, rwLinkedPaths = []) {
   if (readonly) return { type: 'readOnly', networkAccess: false };
   if (approvalMode === 'auto-all') return { type: 'dangerFullAccess' };
-  return { type: 'workspaceWrite', writableRoots: [cwd], networkAccess: false };
+  const roots = [...new Set([cwd, ...(Array.isArray(rwLinkedPaths) ? rwLinkedPaths : [])].filter(Boolean))];
+  return { type: 'workspaceWrite', writableRoots: roots, networkAccess: false };
 }
 
 function mapCodexApprovalPolicy(approvalMode) {
@@ -40,7 +41,7 @@ function mapCodexApprovalPolicy(approvalMode) {
  * `turn/interrupt`).
  */
 export class CodexAppServerRuntime {
-  constructor({ cwd, env = {}, approvalMode = 'auto-safe', isolateMemories = true } = {}) {
+  constructor({ cwd, env = {}, approvalMode = 'auto-safe', isolateMemories = false } = {}) {
     this.engine = 'codex';
     this.cwd = cwd;
     this.env = env;
@@ -367,7 +368,7 @@ export class CodexAppServerRuntime {
     developerInstructions,
     targetToken,
     hubUrl,
-    isolateMemories = true,
+    isolateMemories = false,
   }) {
     await this._ensureProcess();
     const config = buildCodexThreadConfig({ hubUrl, memberToken: targetToken, isolateMemories });
@@ -391,7 +392,8 @@ export class CodexAppServerRuntime {
     developerInstructions,
     prompt,
     approvalMode = 'auto-safe',
-    isolateMemories = true,
+    isolateMemories = false,
+    rwLinkedPaths = [],
     timeoutMs = DEFAULT_TURN_TIMEOUT_MS,
     logPath = null,
     signal = null,
@@ -468,7 +470,12 @@ export class CodexAppServerRuntime {
             model: member.model,
             effort: member.effort,
             approvalPolicy: mapCodexApprovalPolicy(approvalMode),
-            sandboxPolicy: mapCodexSandboxPolicy(member.readonly, approvalMode, member.workspacePath),
+            sandboxPolicy: mapCodexSandboxPolicy(
+              member.readonly,
+              approvalMode,
+              member.workspacePath,
+              rwLinkedPaths
+            ),
             input: [{ type: 'text', text: prompt }],
           },
           30000

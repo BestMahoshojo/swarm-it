@@ -1,8 +1,25 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { RUNTIME_FILE_NAME, STATE_DIR_NAME } from './constants.mjs';
+import { findRunningProject, isPidAlive } from './registry.mjs';
 
-export function discoverHubUrl(startDir = process.cwd()) {
+export function discoverHubUrl({ project = null, startDir = process.cwd() } = {}) {
+  if (project) {
+    const match = findRunningProject(project);
+    if (match?.url) return match.url;
+    // Also check explicit directory's runtime.json directly
+    const direct = path.join(path.resolve(project), STATE_DIR_NAME, RUNTIME_FILE_NAME);
+    if (fs.existsSync(direct)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(direct, 'utf8'));
+        if (parsed?.url && (!parsed.pid || isPidAlive(parsed.pid))) return parsed.url;
+      } catch {
+        // Ignore
+      }
+    }
+    throw new Error(`No running Swarm it Hub found for project "${project}". Run \`swarmit ls\` to see running projects.`);
+  }
+
   if (process.env.SWARM_IT_URL) return process.env.SWARM_IT_URL;
 
   let cur = path.resolve(startDir);
@@ -11,7 +28,7 @@ export function discoverHubUrl(startDir = process.cwd()) {
     if (fs.existsSync(candidate)) {
       try {
         const parsed = JSON.parse(fs.readFileSync(candidate, 'utf8'));
-        if (parsed?.url) return parsed.url;
+        if (parsed?.url && (!parsed.pid || isPidAlive(parsed.pid))) return parsed.url;
       } catch {
         // Keep walking up
       }
@@ -24,13 +41,13 @@ export function discoverHubUrl(startDir = process.cwd()) {
 }
 
 export class SwarmClient {
-  constructor({ url, token, turnId, cwd } = {}) {
-    this.url = (url || discoverHubUrl(cwd) || '').replace(/\/+$/, '');
+  constructor({ url, token, turnId, cwd, project } = {}) {
+    this.url = (url || discoverHubUrl({ project, startDir: cwd }) || '').replace(/\/+$/, '');
     this.token = token ?? process.env.SWARM_IT_TOKEN ?? null;
     this.turnId = turnId ?? process.env.SWARM_IT_TURN_ID ?? null;
     if (!this.url) {
       throw new Error(
-        'Cannot find an active Swarm It Hub. Start one with `swarm-it start` or set SWARM_IT_URL.'
+        'Cannot find an active Swarm it Hub. Start one with `swarmit up` (or pass `-P <project>` / set SWARM_IT_URL).'
       );
     }
   }
@@ -147,6 +164,30 @@ export class SwarmClient {
 
   resolveApproval(approvalId, payload) {
     return this.request('POST', `/api/approvals/${Number(approvalId)}/resolve`, payload);
+  }
+
+  listProjects() {
+    return this.request('GET', '/api/projects');
+  }
+
+  listLinks() {
+    return this.request('GET', '/api/links');
+  }
+
+  linkProject({ projectPath, path: targetPath, alias = null, mode = 'ro' } = {}) {
+    return this.request('POST', '/api/links', { path: projectPath || targetPath, alias, mode });
+  }
+
+  unlinkProject(alias) {
+    return this.request('DELETE', `/api/links/${encodeURIComponent(alias)}`);
+  }
+
+  getDiskUsage() {
+    return this.request('GET', '/api/disk');
+  }
+
+  pruneWorktrees({ force = false } = {}) {
+    return this.request('POST', '/api/worktrees/prune', { force });
   }
 
   shutdown() {

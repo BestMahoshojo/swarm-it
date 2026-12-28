@@ -23,7 +23,7 @@ export class RuntimeManager {
     return this.runtimes.get(memberName) || null;
   }
 
-  _getOrCreatePersistentRuntime(member, { env, approvalMode, isolateMemories }) {
+  _getOrCreatePersistentRuntime(member, { env, approvalMode, isolateMemories, additionalDirs = [] }) {
     let rt = this.runtimes.get(member.name);
     if (rt && rt.isAlive) return rt;
 
@@ -33,6 +33,7 @@ export class RuntimeManager {
         env,
         approvalMode,
         readonly: member.readonly,
+        additionalDirs,
       });
     } else if (member.engine === 'codex') {
       rt = new CodexAppServerRuntime({
@@ -59,6 +60,7 @@ export class RuntimeManager {
         env: params.env,
         approvalMode: params.approvalMode,
         isolateMemories: params.isolateMemories,
+        additionalDirs: params.additionalDirs || [],
       });
       return rt.runTurn(params);
     }

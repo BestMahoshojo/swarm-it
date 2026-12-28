@@ -1,9 +1,13 @@
-import { parseMentionsFromText } from './constants.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+import { getStatePaths, parseMentionsFromText } from './constants.mjs';
+import { findRunningProject, listRunningProjects } from './registry.mjs';
+import { SwarmStore } from './store.mjs';
 
 export const SWARM_MCP_TOOLS = [
   {
     name: 'board_read',
-    description: 'Read posts from the shared Swarm message board.',
+    description: 'Read posts from this project’s shared Swarm message board.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -15,7 +19,7 @@ export const SWARM_MCP_TOOLS = [
   {
     name: 'board_post',
     description:
-      'Post a message to the shared Swarm message board and wake @mentioned teammates.',
+      'Post a message to this project’s shared Swarm message board and wake @mentioned teammates.',
     inputSchema: {
       type: 'object',
       required: ['body'],
@@ -24,7 +28,7 @@ export const SWARM_MCP_TOOLS = [
           type: 'array',
           items: { type: 'string' },
           description:
-            'Optional list of teammate names (e.g. ["gemini-dev", "codex-rev"] or ["all"]).',
+            'Optional list of teammate names (e.g. ["gemini-dev", "codex-dev"] or ["all"]).',
         },
         body: { type: 'string', description: 'Concise message body (Markdown supported).' },
         topic: { type: 'string', description: 'Optional short topic tag.' },
@@ -34,24 +38,26 @@ export const SWARM_MCP_TOOLS = [
   {
     name: 'memory_read',
     description:
-      'Read project shared memory (agreed decisions/facts) or your own isolated private scratchpad.',
+      'Read this project’s Shared Project Memory (agreed decisions, contracts, verified facts). For personal/private memory, use your own official native memory directly.',
     inputSchema: {
       type: 'object',
-      required: ['scope'],
       properties: {
-        scope: { type: 'string', enum: ['shared', 'private'] },
+        scope: {
+          type: 'string',
+          enum: ['shared'],
+          description: 'Always "shared" (optional).',
+        },
       },
     },
   },
   {
     name: 'memory_write',
     description:
-      'Write to project shared memory (append or optimistic-rev replace) or your own private scratchpad.',
+      'Write to this project’s Shared Project Memory (append or optimistic-rev replace).',
     inputSchema: {
       type: 'object',
-      required: ['scope', 'content'],
+      required: ['content'],
       properties: {
-        scope: { type: 'string', enum: ['shared', 'private'] },
         mode: { type: 'string', enum: ['append', 'replace'], default: 'append' },
         content: { type: 'string' },
         expected_rev: {
@@ -164,16 +170,314 @@ export const SWARM_MCP_TOOLS = [
       },
     },
   },
+  {
+    name: 'project_list',
+    description:
+      'List all external projects explicitly authorized for cross-project access (ro or rw) and whether they have a live running Swarm Hub.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'project_read',
+    description:
+      'Read from an explicitly linked project (shared_memory, board, tasks, ls, or file). Requires the project to be linked via `swarmit link`.',
+    inputSchema: {
+      type: 'object',
+      required: ['project', 'target'],
+      properties: {
+        project: { type: 'string', description: 'Linked project alias or path.' },
+        target: {
+          type: 'string',
+          enum: ['shared_memory', 'board', 'tasks', 'file', 'ls'],
+        },
+        path: {
+          type: 'string',
+          description: 'Relative file or directory path inside the linked project (for target="file" or "ls").',
+        },
+        since_id: { type: 'integer', description: 'Optional post ID cursor when target="board".' },
+        limit: { type: 'integer', description: 'Optional limit when target="board".' },
+      },
+    },
+  },
+  {
+    name: 'project_write',
+    description:
+      'Write to an explicitly linked project (shared_memory, board, task, or file). Requires explicit `rw` permission granted by the human.',
+    inputSchema: {
+      type: 'object',
+      required: ['project', 'target'],
+      properties: {
+        project: { type: 'string', description: 'Linked project alias or path.' },
+        target: {
+          type: 'string',
+          enum: ['shared_memory', 'board', 'task', 'file'],
+        },
+        content: { type: 'string', description: 'Text content for shared_memory or file.' },
+        mode: {
+          type: 'string',
+          enum: ['append', 'replace'],
+          description: 'For shared_memory (default: append) or file (default: replace).',
+        },
+        body: { type: 'string', description: 'Message body when target="board".' },
+        to: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional mentions when target="board".',
+        },
+        title: { type: 'string', description: 'Task title when target="task".' },
+        description: { type: 'string', description: 'Task description when target="task".' },
+        path: { type: 'string', description: 'Relative file path when target="file".' },
+      },
+    },
+  },
 ];
+
+function isWithinRoot(canonicalRoot, targetPath) {
+  const rel = path.relative(canonicalRoot, targetPath);
+  return !(rel.startsWith('..') || path.isAbsolute(rel));
+}
+
+function resolveSafeSubpath(rootDir, relPath = '.') {
+  const canonicalRoot = fs.realpathSync(rootDir);
+  const candidate = path.resolve(canonicalRoot, String(relPath || '.'));
+  if (!isWithinRoot(canonicalRoot, candidate)) {
+    throw new Error(`Path "${relPath}" escapes the linked project root.`);
+  }
+  // Walk up using lstatSync (detects dangling symlinks too, unlike existsSync).
+  let probe = candidate;
+  const tailSegments = [];
+  while (true) {
+    let st = null;
+    try {
+      st = fs.lstatSync(probe);
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
+    }
+    if (st) {
+      if (st.isSymbolicLink()) {
+        // Resolve existing symlink via realpathSync, or check dangling symlink target explicitly.
+        try {
+          const realTarget = fs.realpathSync(probe);
+          if (!isWithinRoot(canonicalRoot, realTarget)) {
+            throw new Error(`Resolved symlink for "${relPath}" escapes the linked project root.`);
+          }
+          return tailSegments.length ? path.join(realTarget, ...tailSegments) : realTarget;
+        } catch (err) {
+          if (err?.code !== 'ENOENT') throw err;
+          // Dangling symlink: resolve its link target recursively within canonicalRoot.
+          const linkDest = fs.readlinkSync(probe);
+          const absLinkTarget = path.resolve(path.dirname(probe), linkDest);
+          const relFromRoot = path.relative(canonicalRoot, absLinkTarget);
+          const safeDest = resolveSafeSubpath(canonicalRoot, relFromRoot);
+          return tailSegments.length ? path.join(safeDest, ...tailSegments) : safeDest;
+        }
+      }
+      const realAncestor = fs.realpathSync(probe);
+      if (!isWithinRoot(canonicalRoot, realAncestor)) {
+        throw new Error(`Resolved symlink for "${relPath}" escapes the linked project root.`);
+      }
+      return tailSegments.length ? path.join(realAncestor, ...tailSegments) : realAncestor;
+    }
+    const parent = path.dirname(probe);
+    if (parent === probe) break;
+    tailSegments.unshift(path.basename(probe));
+    probe = parent;
+  }
+  return candidate;
+}
+
+async function fetchLiveHubJson(hubUrl, method, pathname, body = undefined) {
+  const res = await fetch(`${hubUrl}${pathname}`, {
+    method,
+    headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Remote Hub HTTP ${res.status}`);
+  return data;
+}
+
+async function handleProjectRead({ args, store }) {
+  const linked = store.getLinkedProject(args.project);
+  if (!linked) {
+    throw new Error(
+      `Cross-project access denied: "${args.project}" is not linked. Ask the human to run \`swarmit link <path> --ro|--rw\`.`
+    );
+  }
+  const live = findRunningProject(linked.path);
+
+  if (args.target === 'ls') {
+    const dir = resolveSafeSubpath(linked.path, args.path || '.');
+    const entries = fs
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((e) => e.name !== '.git' && e.name !== 'node_modules')
+      .slice(0, 200)
+      .map((e) => ({ name: e.name, type: e.isDirectory() ? 'dir' : 'file' }));
+    return { project: linked.alias, mode: linked.mode, path: args.path || '.', entries };
+  }
+
+  if (args.target === 'file') {
+    if (!args.path) throw new Error('Parameter "path" is required when target="file".');
+    const file = resolveSafeSubpath(linked.path, args.path);
+    if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) {
+      throw new Error(`File not found in linked project "${linked.alias}": ${args.path}`);
+    }
+    const raw = fs.readFileSync(file, 'utf8');
+    const truncated = raw.length > 64000;
+    return {
+      project: linked.alias,
+      mode: linked.mode,
+      path: args.path,
+      content: truncated ? `${raw.slice(0, 64000)}\n...(truncated)` : raw,
+      truncated,
+    };
+  }
+
+  if (args.target === 'shared_memory') {
+    if (live) {
+      const mem = await fetchLiveHubJson(live.url, 'GET', '/api/memory/shared');
+      return { project: linked.alias, liveHub: live.url, ...mem };
+    }
+    const diskPath = getStatePaths(linked.path).sharedMemoryPath;
+    if (!fs.existsSync(diskPath)) {
+      return { project: linked.alias, liveHub: null, content: '(No shared memory file yet.)' };
+    }
+    return { project: linked.alias, liveHub: null, content: fs.readFileSync(diskPath, 'utf8') };
+  }
+
+  if (args.target === 'board') {
+    if (!live) {
+      throw new Error(
+        `Linked project "${linked.alias}" has no live Swarm Hub running (start it with \`swarmit up ${linked.path}\`).`
+      );
+    }
+    const since = Number(args.since_id || 0);
+    const limit = Math.min(100, Math.max(1, Number(args.limit || 30)));
+    const data = await fetchLiveHubJson(live.url, 'GET', `/api/board?since=${since}&limit=${limit}`);
+    return { project: linked.alias, liveHub: live.url, ...data };
+  }
+
+  if (args.target === 'tasks') {
+    if (!live) {
+      throw new Error(
+        `Linked project "${linked.alias}" has no live Swarm Hub running (start it with \`swarmit up ${linked.path}\`).`
+      );
+    }
+    const data = await fetchLiveHubJson(live.url, 'GET', '/api/tasks');
+    return { project: linked.alias, liveHub: live.url, ...data };
+  }
+
+  throw new Error(`Unsupported project_read target: "${args.target}"`);
+}
+
+async function handleProjectWrite({ args, store, actorName, actorEngine, identity }) {
+  const linked = store.getLinkedProject(args.project);
+  if (!linked) {
+    throw new Error(
+      `Cross-project write denied: "${args.project}" is not linked. Ask the human to run \`swarmit link <path> --rw\`.`
+    );
+  }
+  if (linked.mode !== 'rw') {
+    throw new Error(
+      `Cross-project write denied: "${linked.alias}" is linked read-only (ro). Ask the human to grant rw (\`swarmit link ${linked.path} --rw\`).`
+    );
+  }
+
+  const originSwarm = store.getSwarmState().swarmName;
+  const originTag = `[from ${originSwarm}/@${actorName}]`;
+  const live = findRunningProject(linked.path);
+
+  if (args.target === 'file') {
+    if (identity?.kind === 'member' && identity.member?.readonly) {
+      throw new Error(
+        `Cross-project file write denied: @${actorName} is configured as read-only.`
+      );
+    }
+    if (!args.path) throw new Error('Parameter "path" is required when target="file".');
+    if (typeof args.content !== 'string') {
+      throw new Error('Parameter "content" (string) is required when target="file".');
+    }
+    const file = resolveSafeSubpath(linked.path, args.path);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const text = args.content;
+    if (args.mode === 'append' && fs.existsSync(file)) {
+      fs.appendFileSync(file, text, 'utf8');
+    } else {
+      fs.writeFileSync(file, text, 'utf8');
+    }
+    return { ok: true, project: linked.alias, path: args.path, bytes: Buffer.byteLength(text) };
+  }
+
+  if (args.target === 'shared_memory') {
+    const content = String(args.content ?? '').trim();
+    if (!content) throw new Error('Parameter "content" is required.');
+    if (live) {
+      const updated = await fetchLiveHubJson(live.url, 'PUT', '/api/memory/shared', {
+        mode: args.mode || 'append',
+        content: `${originTag} ${content}`,
+      });
+      return { project: linked.alias, liveHub: live.url, ...updated };
+    }
+    const targetPaths = getStatePaths(linked.path);
+    if (fs.existsSync(targetPaths.dbPath)) {
+      const offlineStore = new SwarmStore(linked.path);
+      try {
+        const updated = offlineStore.writeSharedMemory({
+          mode: args.mode || 'append',
+          content: `${originTag} ${content}`,
+          author: originTag,
+        });
+        return { project: linked.alias, liveHub: null, ...updated };
+      } finally {
+        offlineStore.close();
+      }
+    }
+    const diskPath = targetPaths.sharedMemoryPath;
+    fs.mkdirSync(path.dirname(diskPath), { recursive: true });
+    const ts = new Date().toISOString();
+    const entry = `\n\n### [${originTag} · ${ts}]\n${content}\n`;
+    if (args.mode === 'replace') fs.writeFileSync(diskPath, content, 'utf8');
+    else fs.appendFileSync(diskPath, entry, 'utf8');
+    return { ok: true, project: linked.alias, liveHub: null, path: diskPath };
+  }
+
+  if (args.target === 'board') {
+    if (!live) {
+      throw new Error(`Cannot post to "${linked.alias}" board: no live Swarm Hub running.`);
+    }
+    const body = String(args.body || args.content || '').trim();
+    if (!body) throw new Error('Parameter "body" is required when target="board".');
+    const res = await fetchLiveHubJson(live.url, 'POST', '/api/board', {
+      to: Array.isArray(args.to) ? args.to : [],
+      body: `${originTag} ${body}`,
+      topic: 'cross-project',
+      crossProject: {
+        fromProject: originSwarm,
+        fromMember: actorName,
+        fromEngine: actorEngine,
+      },
+    });
+    return { project: linked.alias, liveHub: live.url, ...res };
+  }
+
+  if (args.target === 'task') {
+    if (!live) {
+      throw new Error(`Cannot create task in "${linked.alias}": no live Swarm Hub running.`);
+    }
+    const res = await fetchLiveHubJson(live.url, 'POST', '/api/tasks', {
+      title: String(args.title || '').trim(),
+      description: `${originTag} ${args.description || ''}`.trim(),
+    });
+    return { project: linked.alias, liveHub: live.url, ...res };
+  }
+
+  throw new Error(`Unsupported project_write target: "${args.target}"`);
+}
 
 /**
  * Execute an MCP JSON-RPC request directly against the Hub's store & dispatcher.
- * Used by Streamable HTTP `/mcp/:token` so both AGY ACP and Codex App Server
- * get <2ms native tool execution with server-enforced member identity.
  */
 export async function handleHubMcpRpc({ rpc, identity, store, dispatcher }) {
   const { id, method, params } = rpc || {};
-  // JSON-RPC notifications have no id
   if (id === undefined) return { notification: true };
 
   if (method === 'initialize') {
@@ -183,7 +487,7 @@ export async function handleHubMcpRpc({ rpc, identity, store, dispatcher }) {
       result: {
         protocolVersion: params?.protocolVersion || '2025-03-26',
         capabilities: { tools: {} },
-        serverInfo: { name: 'swarm-it', version: '2.0.0' },
+        serverInfo: { name: 'swarm-it', version: '2.1.0' },
       },
     };
   }
@@ -254,32 +558,26 @@ export async function handleHubMcpRpc({ rpc, identity, store, dispatcher }) {
       }
 
       case 'memory_read':
-        if (args.scope === 'shared') {
-          data = store.getSharedMemory();
-        } else {
-          if (identity.kind !== 'member') {
-            throw new Error('Private memory_read via MCP requires a member token.');
-          }
+        if (args.scope === 'private' && identity.kind === 'member') {
           data = store.getPrivateMemory(identity.name);
+        } else {
+          data = store.getSharedMemory();
         }
         break;
 
       case 'memory_write':
-        if (args.scope === 'shared') {
+        if (args.scope === 'private' && identity.kind === 'member') {
+          data = store.writePrivateMemory({
+            memberName: identity.name,
+            mode: args.mode || 'append',
+            content: args.content,
+          });
+        } else {
           data = store.writeSharedMemory({
             mode: args.mode || 'append',
             content: args.content,
             author: actorName,
             expectedRev: args.expected_rev ?? null,
-          });
-        } else {
-          if (identity.kind !== 'member') {
-            throw new Error('Private memory_write via MCP requires a member token.');
-          }
-          data = store.writePrivateMemory({
-            memberName: identity.name,
-            mode: args.mode || 'append',
-            content: args.content,
           });
         }
         break;
@@ -350,6 +648,27 @@ export async function handleHubMcpRpc({ rpc, identity, store, dispatcher }) {
             result: args.result,
           }),
         };
+        break;
+
+      case 'project_list': {
+        const running = listRunningProjects();
+        const links = store.listLinkedProjects().map((l) => {
+          const hit = running.find((r) => r.projectRoot === l.path);
+          return {
+            ...l,
+            liveSwarm: hit ? { name: hit.name, url: hit.url } : null,
+          };
+        });
+        data = { currentProject: store.getSwarmState().swarmName, linkedProjects: links };
+        break;
+      }
+
+      case 'project_read':
+        data = await handleProjectRead({ args, store });
+        break;
+
+      case 'project_write':
+        data = await handleProjectWrite({ args, store, actorName, actorEngine, identity });
         break;
 
       default:

@@ -9,6 +9,7 @@ import {
   DEFAULT_MODELS,
   VALID_APPROVAL_MODES,
   VALID_ENGINES,
+  VALID_LINK_MODES,
   VALID_TASK_STATUSES,
   VALID_WORKSPACES,
   getStatePaths,
@@ -199,6 +200,13 @@ export class SwarmStore {
         FOREIGN KEY (member_name) REFERENCES members(name)
       );
 
+      CREATE TABLE IF NOT EXISTS linked_projects (
+        alias TEXT PRIMARY KEY,
+        path TEXT NOT NULL UNIQUE,
+        mode TEXT NOT NULL CHECK (mode IN ('ro', 'rw')),
+        created_at TEXT NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS events (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         type TEXT NOT NULL,
@@ -233,7 +241,7 @@ export class SwarmStore {
       ['leader_member_id', options.leaderMemberId || ''],
       ['approval_mode', approvalMode],
       ['runtime_mode', options.runtimeMode || 'persistent'],
-      ['isolate_codex_memories', options.isolateCodexMemories === false ? '0' : '1'],
+      ['isolate_codex_memories', options.isolateCodexMemories === true ? '1' : '0'],
       ['paused', '0'],
       ['pause_reason', ''],
       ['auto_dispatches_used', '0'],
@@ -251,6 +259,9 @@ export class SwarmStore {
     }
     if (options.runtimeMode) {
       this.setMeta('runtime_mode', options.runtimeMode);
+    }
+    if (typeof options.isolateCodexMemories === 'boolean') {
+      this.setMeta('isolate_codex_memories', options.isolateCodexMemories ? '1' : '0');
     }
 
     const existingShared = this.db.prepare('SELECT id FROM shared_memory WHERE id = 1').get();
@@ -358,7 +369,7 @@ export class SwarmStore {
       leaderMemberId: leaderId,
       approvalMode: this.getMeta('approval_mode', 'auto-safe'),
       runtimeMode: this.getMeta('runtime_mode', 'persistent'),
-      isolateCodexMemories: this.getMeta('isolate_codex_memories', '1') === '1',
+      isolateCodexMemories: this.getMeta('isolate_codex_memories', '0') === '1',
       paused: this.getMeta('paused') === '1',
       pauseReason: this.getMeta('pause_reason') || '',
       autoDispatchesUsed: Number(this.getMeta('auto_dispatches_used', '0')),
@@ -883,6 +894,110 @@ export class SwarmStore {
     return rows.map((r) => this._mapApprovalRow(r));
   }
 
+  // ---- Cross-Project Explicit Read/Write Links ----
+
+  _mapLinkRow(row) {
+    if (!row) return null;
+    return {
+      alias: row.alias,
+      path: row.path,
+      mode: row.mode,
+      createdAt: row.created_at,
+    };
+  }
+
+  listLinkedProjects() {
+    return this.db
+      .prepare('SELECT alias, path, mode, created_at FROM linked_projects ORDER BY alias ASC')
+      .all()
+      .map((r) => this._mapLinkRow(r));
+  }
+
+  getLinkedProject(aliasOrPath) {
+    const raw = String(aliasOrPath || '').trim();
+    if (!raw) return null;
+    const byAlias = this.db
+      .prepare('SELECT alias, path, mode, created_at FROM linked_projects WHERE alias = ?')
+      .get(raw.toLowerCase());
+    if (byAlias) return this._mapLinkRow(byAlias);
+    let canonical = path.resolve(raw);
+    try {
+      canonical = fs.realpathSync(canonical);
+    } catch {
+      // Use resolved path
+    }
+    const byPath = this.db
+      .prepare('SELECT alias, path, mode, created_at FROM linked_projects WHERE path = ?')
+      .get(canonical);
+    return this._mapLinkRow(byPath);
+  }
+
+  linkProject({ projectPath, alias = null, mode = 'ro' }) {
+    if (!VALID_LINK_MODES.has(mode)) {
+      throw new Error(`Invalid link mode "${mode}". Expected "ro" or "rw".`);
+    }
+    const rawPath = String(projectPath || '').trim();
+    if (!rawPath) {
+      throw new Error('Linked project path is required.');
+    }
+    const resolved = path.resolve(rawPath);
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+      throw new Error(`Linked project directory does not exist: ${resolved}`);
+    }
+    const canonical = fs.realpathSync(resolved);
+    let selfCanonical = this.paths.projectRoot;
+    try {
+      selfCanonical = fs.realpathSync(this.paths.projectRoot);
+    } catch {
+      // Keep projectRoot
+    }
+    if (canonical === selfCanonical) {
+      throw new Error('Cannot link a project to itself.');
+    }
+
+    const baseAlias = (alias || path.basename(canonical))
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+    if (!baseAlias) throw new Error('Invalid project alias.');
+
+    const ts = nowIso();
+    const { link, ev } = this._transaction(() => {
+      const existingByPath = this.db
+        .prepare('SELECT alias FROM linked_projects WHERE path = ?')
+        .get(canonical);
+      if (existingByPath) {
+        this.db
+          .prepare('UPDATE linked_projects SET mode = ?, alias = ? WHERE path = ?')
+          .run(mode, baseAlias, canonical);
+      } else {
+        this.db
+          .prepare(
+            `INSERT INTO linked_projects (alias, path, mode, created_at)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT(alias) DO UPDATE SET path = excluded.path, mode = excluded.mode`
+          )
+          .run(baseAlias, canonical, mode, ts);
+      }
+      const saved = this.getLinkedProject(baseAlias);
+      return { link: saved, ev: this._recordEvent('links.updated', this.listLinkedProjects()) };
+    });
+    this._notify(ev);
+    return link;
+  }
+
+  unlinkProject(aliasOrPath) {
+    const found = this.getLinkedProject(aliasOrPath);
+    if (!found) throw new Error(`Linked project "${aliasOrPath}" not found.`);
+    const ev = this._transaction(() => {
+      this.db.prepare('DELETE FROM linked_projects WHERE alias = ?').run(found.alias);
+      return this._recordEvent('links.updated', this.listLinkedProjects());
+    });
+    this._notify(ev);
+    return { unlinked: found };
+  }
+
   // ---- Posts & Turn Lifecycle ----
 
   _mapPostRow(row) {
@@ -1296,7 +1411,7 @@ export class SwarmStore {
 
   _syncSharedMemoryFile() {
     const row = this.getSharedMemory();
-    const tmp = `${this.paths.sharedMemoryPath}.tmp`;
+    const tmp = `${this.paths.sharedMemoryPath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
     fs.writeFileSync(tmp, row.content, 'utf8');
     fs.renameSync(tmp, this.paths.sharedMemoryPath);
   }
@@ -1304,7 +1419,7 @@ export class SwarmStore {
   _syncPrivateMemoryFile(memberName) {
     const row = this.getPrivateMemory(memberName);
     const target = path.join(this.paths.privateMemoryDir, `${memberName}.md`);
-    const tmp = `${target}.tmp`;
+    const tmp = `${target}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
     fs.writeFileSync(tmp, row.content, 'utf8');
     fs.renameSync(tmp, target);
   }

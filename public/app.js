@@ -1,23 +1,21 @@
 const state = {
   swarm: null,
+  currentUrl: '',
   members: [],
   posts: [],
   turns: [],
   tasks: [],
   pendingApprovals: [],
   sharedMemory: { content: '', rev: 1 },
-  privateMemories: {},
+  linkedProjects: [],
+  runningProjects: [],
   suggestedModels: { agy: [], codex: [] },
   git: { isGitRepo: false, hasCommits: false, currentBranch: null },
   activities: {},
-  selectedPrivateMember: null,
   selectedDiffMember: null,
   steerTarget: null,
   editingShared: false,
   sharedEditBaseRev: null,
-  editingPrivate: false,
-  privateEditTargetMember: null,
-  privateLoadSeq: 0,
   approvalDrafts: {},
   lastEventId: 0,
 };
@@ -117,7 +115,23 @@ function engineLabel(engine) {
 
 function renderTopbar() {
   if (!state.swarm) return;
-  $('swarm-name').textContent = state.swarm.swarmName;
+  const switcher = $('project-switcher');
+  const currentOrigin = state.currentUrl || window.location.origin;
+  const projects = state.runningProjects.length
+    ? state.runningProjects
+    : [{ name: state.swarm.swarmName, projectRoot: state.swarm.projectRoot, url: currentOrigin }];
+  switcher.innerHTML = '';
+  const curEntry =
+    projects.find((p) => p.url === currentOrigin) ||
+    projects.find((p) => p.projectRoot === state.swarm.projectRoot);
+  for (const p of projects) {
+    const opt = document.createElement('option');
+    opt.value = p.url;
+    opt.textContent = p === curEntry ? `${p.name} (current)` : `${p.name} · ${p.url}`;
+    switcher.appendChild(opt);
+  }
+  if (curEntry) switcher.value = curEntry.url;
+
   $('project-root').textContent = state.swarm.projectRoot;
   $('runtime-pill').textContent =
     state.swarm.runtimeMode === 'persistent' ? 'ACP × App-Server' : 'Batch CLI';
@@ -267,7 +281,6 @@ function renderRoster() {
       <div class="member-actions">
         ${m.status === 'active' ? `<button class="btn btn-primary btn-xs" data-act="steer" data-name="${escapeHtml(m.name)}">Steer</button>` : ''}
         ${m.status === 'active' ? `<button class="btn btn-danger btn-xs" data-act="abort" data-name="${escapeHtml(m.name)}">Abort</button>` : ''}
-        ${m.status !== 'killed' ? `<button class="btn btn-secondary btn-xs" data-act="private" data-name="${escapeHtml(m.name)}">Mem</button>` : ''}
         ${m.workspaceMode === 'worktree' ? `<button class="btn btn-secondary btn-xs" data-act="diff" data-name="${escapeHtml(m.name)}">Diff</button>` : ''}
         ${m.status !== 'killed' ? `<button class="btn btn-ghost btn-xs" data-act="fork" data-name="${escapeHtml(m.name)}">Fork</button>` : ''}
         ${m.status !== 'killed' ? `<button class="btn btn-ghost btn-xs" data-act="model" data-name="${escapeHtml(m.name)}">Model</button>` : ''}
@@ -301,20 +314,11 @@ function renderMentionChips() {
 }
 
 function renderMemberSelects() {
-  const privateSel = $('private-member-select');
   const diffSel = $('diff-member-select');
-  const prevPrivate = state.selectedPrivateMember || privateSel.value;
   const prevDiff = state.selectedDiffMember || diffSel.value;
-
-  privateSel.innerHTML = '';
   diffSel.innerHTML = '';
 
   for (const m of state.members) {
-    const opt1 = document.createElement('option');
-    opt1.value = m.name;
-    opt1.textContent = `@${m.name} (${engineLabel(m.engine)})`;
-    privateSel.appendChild(opt1);
-
     const opt2 = document.createElement('option');
     opt2.value = m.name;
     opt2.textContent = `@${m.name} (${m.workspaceMode})`;
@@ -322,11 +326,6 @@ function renderMemberSelects() {
   }
 
   if (state.members.length > 0) {
-    state.selectedPrivateMember = state.members.some((m) => m.name === prevPrivate)
-      ? prevPrivate
-      : state.members[0].name;
-    privateSel.value = state.selectedPrivateMember;
-
     const wtDefault = state.members.find((m) => m.workspaceMode === 'worktree')?.name || state.members[0].name;
     state.selectedDiffMember = state.members.some((m) => m.name === prevDiff) ? prevDiff : wtDefault;
     diffSel.value = state.selectedDiffMember;
@@ -440,25 +439,36 @@ function renderSharedMemory() {
   }
 }
 
-async function loadPrivateMemory(memberName) {
-  if (!memberName) return;
-  const seq = ++state.privateLoadSeq;
-  $('btn-private-edit').disabled = true;
-  if (!state.editingPrivate && state.selectedPrivateMember === memberName) {
-    $('private-view').textContent = 'Loading...';
+function renderLinks() {
+  const datalist = $('running-project-paths');
+  const others = state.runningProjects.filter((p) => p.projectRoot !== state.swarm?.projectRoot);
+  datalist.innerHTML = others
+    .map((p) => `<option value="${escapeHtml(p.projectRoot)}">${escapeHtml(p.name)} (${escapeHtml(p.url)})</option>`)
+    .join('');
+
+  const list = $('links-list');
+  list.innerHTML = '';
+  if (!state.linkedProjects.length) {
+    list.innerHTML =
+      '<p class="muted small">No linked external projects. Add a directory above (or run <code>swarmit link &lt;dir&gt; --ro|--rw</code>) to grant cross-project access.</p>';
+    return;
   }
-  try {
-    const data = await api('GET', `/api/memory/private?member=${encodeURIComponent(memberName)}`);
-    state.privateMemories[memberName] = data;
-    if (seq === state.privateLoadSeq && state.selectedPrivateMember === memberName) {
-      $('private-view').innerHTML = renderMarkdown(data.content);
-      if (!state.editingPrivate) $('private-editor').value = data.content;
-      $('btn-private-edit').disabled = false;
-    }
-  } catch (err) {
-    if (seq === state.privateLoadSeq && state.selectedPrivateMember === memberName) {
-      $('private-view').textContent = err.message;
-    }
+  for (const l of state.linkedProjects) {
+    const live = state.runningProjects.find((p) => p.projectRoot === l.path);
+    const card = document.createElement('div');
+    card.className = 'task-card';
+    card.innerHTML = `
+      <div class="task-head">
+        <strong>${escapeHtml(l.alias)}</strong>
+        <span class="pill pill-xs ${l.mode === 'rw' ? 'pill-warn' : 'pill-agy'}">${escapeHtml(l.mode.toUpperCase())}</span>
+      </div>
+      <div class="muted tiny" style="font-family:var(--mono);word-break:break-all">${escapeHtml(l.path)}</div>
+      <div class="member-actions">
+        ${live ? `<a class="btn btn-secondary btn-xs" href="${escapeHtml(live.url)}" target="_blank" style="text-decoration:none">Open Swarm ↗</a>` : ''}
+        <button class="btn btn-ghost btn-xs" data-unlink="${escapeHtml(l.alias)}">Revoke</button>
+      </div>
+    `;
+    list.appendChild(card);
   }
 }
 
@@ -509,14 +519,26 @@ function switchTab(tabName) {
   document.querySelectorAll('.tab-pane').forEach((pane) => {
     pane.classList.toggle('active', pane.id === `tab-${tabName}`);
   });
-  if (tabName === 'private' && state.selectedPrivateMember) {
-    loadPrivateMemory(state.selectedPrivateMember);
+  if (tabName === 'links') {
+    refreshProjectsAndLinks();
   }
   if (tabName === 'diff' && state.selectedDiffMember) {
     loadDiff(state.selectedDiffMember);
   }
   if (tabName === 'turns') {
     refreshTurns();
+  }
+}
+
+async function refreshProjectsAndLinks() {
+  try {
+    const [pData, lData] = await Promise.all([api('GET', '/api/projects'), api('GET', '/api/links')]);
+    state.runningProjects = pData.projects || [];
+    state.linkedProjects = lData.links || [];
+    renderTopbar();
+    renderLinks();
+  } catch {
+    // Ignore transient refresh errors
   }
 }
 
@@ -542,6 +564,7 @@ async function refreshSharedMemory() {
 async function bootstrap() {
   const data = await api('GET', '/api/state');
   state.lastEventId = Number(data.latestEventId || 0);
+  state.currentUrl = data.url || '';
   state.swarm = data.swarm;
   state.members = data.members;
   state.posts = data.posts;
@@ -549,6 +572,8 @@ async function bootstrap() {
   state.tasks = data.tasks || [];
   state.pendingApprovals = data.pendingApprovals || [];
   state.sharedMemory = data.sharedMemory;
+  state.linkedProjects = data.linkedProjects || [];
+  state.runningProjects = data.runningProjects || [];
   state.suggestedModels = data.suggestedModels || { agy: [], codex: [] };
   state.git = data.git || state.git;
 
@@ -557,12 +582,9 @@ async function bootstrap() {
   renderBoard({ scrollToBottom: true });
   renderTasks();
   renderSharedMemory();
+  renderLinks();
   renderTurns();
   updateModelSuggestions();
-
-  if (state.selectedPrivateMember) {
-    loadPrivateMemory(state.selectedPrivateMember);
-  }
 }
 
 function upsertMember(member) {
@@ -657,12 +679,10 @@ function connectSse() {
     trackId(e);
     refreshSharedMemory();
   });
-  es.addEventListener('memory.private.updated', (e) => {
+  es.addEventListener('links.updated', (e) => {
     trackId(e);
-    const payload = JSON.parse(e.data);
-    if (payload.memberName === state.selectedPrivateMember) {
-      loadPrivateMemory(payload.memberName);
-    }
+    state.linkedProjects = JSON.parse(e.data);
+    renderLinks();
   });
   es.addEventListener('turn.completed', (e) => {
     trackId(e);
@@ -684,6 +704,13 @@ function updateModelSuggestions() {
 }
 
 // Topbar controls
+$('project-switcher').addEventListener('change', (e) => {
+  const url = e.target.value;
+  if (url && url !== window.location.origin && url !== state.currentUrl) {
+    window.location.href = url;
+  }
+});
+
 $('leader-select').addEventListener('change', async (e) => {
   try {
     const val = e.target.value || null;
@@ -807,12 +834,6 @@ $('roster-list').addEventListener('click', async (e) => {
   if (!btn) return;
   const { act, name } = btn.dataset;
   try {
-    if (act === 'private') {
-      state.selectedPrivateMember = name;
-      $('private-member-select').value = name;
-      switchTab('private');
-      return;
-    }
     if (act === 'diff') {
       state.selectedDiffMember = name;
       $('diff-member-select').value = name;
@@ -934,48 +955,33 @@ $('btn-shared-save').addEventListener('click', async () => {
   }
 });
 
-// Private Memory Editor
-$('private-member-select').addEventListener('change', (e) => {
-  state.selectedPrivateMember = e.target.value;
-  closePrivateEditor();
-  loadPrivateMemory(state.selectedPrivateMember);
-});
-
-$('btn-private-edit').addEventListener('click', () => {
-  if (!state.selectedPrivateMember || !state.privateMemories[state.selectedPrivateMember]) return;
-  state.editingPrivate = true;
-  state.privateEditTargetMember = state.selectedPrivateMember;
-  $('private-editor').value = state.privateMemories[state.selectedPrivateMember].content;
-  $('private-view').classList.add('hidden');
-  $('private-editor').classList.remove('hidden');
-  $('btn-private-edit').classList.add('hidden');
-  $('btn-private-save').classList.remove('hidden');
-  $('btn-private-cancel').classList.remove('hidden');
-});
-
-function closePrivateEditor() {
-  state.editingPrivate = false;
-  state.privateEditTargetMember = null;
-  $('private-view').classList.remove('hidden');
-  $('private-editor').classList.add('hidden');
-  $('btn-private-edit').classList.remove('hidden');
-  $('btn-private-save').classList.add('hidden');
-  $('btn-private-cancel').classList.add('hidden');
-}
-
-$('btn-private-cancel').addEventListener('click', closePrivateEditor);
-$('btn-private-save').addEventListener('click', async () => {
-  const targetMember = state.privateEditTargetMember;
-  if (!targetMember) return;
+// Cross-project links controls
+$('link-create-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const projectPath = $('link-path-input').value.trim();
+  const alias = $('link-alias-input').value.trim() || null;
+  const mode = $('link-mode-select').value;
+  if (!projectPath) return;
   try {
-    await api('PUT', '/api/memory/private', {
-      member: targetMember,
-      mode: 'replace',
-      content: $('private-editor').value,
-    });
-    closePrivateEditor();
-    await loadPrivateMemory(targetMember);
-    showToast(`Saved private memory for @${targetMember}`);
+    const res = await api('POST', '/api/links', { path: projectPath, alias, mode });
+    $('link-path-input').value = '';
+    $('link-alias-input').value = '';
+    state.linkedProjects = res.links || [];
+    renderLinks();
+    showToast(`Linked ${res.link.alias} [${res.link.mode.toUpperCase()}]`);
+  } catch (err) {
+    showToast(err.message);
+  }
+});
+
+$('links-list').addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-unlink]');
+  if (!btn) return;
+  try {
+    const res = await api('DELETE', `/api/links/${encodeURIComponent(btn.dataset.unlink)}`);
+    state.linkedProjects = res.links || [];
+    renderLinks();
+    showToast(`Revoked link ${btn.dataset.unlink}`);
   } catch (err) {
     showToast(err.message);
   }
@@ -993,6 +999,14 @@ $('btn-diff-merge').addEventListener('click', async () => {
     const res = await api('POST', `/api/members/${encodeURIComponent(state.selectedDiffMember)}/merge`, {});
     showToast(`Merged ${res.branchName}`);
     loadDiff(state.selectedDiffMember);
+  } catch (err) {
+    showToast(err.message);
+  }
+});
+$('btn-diff-prune').addEventListener('click', async () => {
+  try {
+    const res = await api('POST', '/api/worktrees/prune', {});
+    showToast(`Pruned ${res.removed.length} worktree(s).`);
   } catch (err) {
     showToast(err.message);
   }

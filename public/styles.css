@@ -81,6 +81,33 @@ body {
   font-weight: 600;
 }
 
+.project-switcher {
+  color: var(--gemini);
+  font-weight: 600;
+  border-color: var(--border);
+  background: var(--panel-alt);
+}
+
+.link-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.link-form-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.link-form-row input {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  padding: 4px 8px;
+}
+
 .project-root {
   color: var(--muted);
   font-size: 11px;

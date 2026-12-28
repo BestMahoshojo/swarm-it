@@ -19,7 +19,33 @@ export const VALID_WORKSPACES = new Set(['inherit', 'worktree']);
 export const VALID_APPROVAL_MODES = new Set(['auto-safe', 'ask-human', 'auto-all']);
 export const VALID_RUNTIME_MODES = new Set(['persistent', 'batch']);
 export const VALID_TASK_STATUSES = new Set(['pending', 'in_progress', 'done', 'blocked']);
+export const VALID_LINK_MODES = new Set(['ro', 'rw']);
 export const RESERVED_NAMES = new Set(['all', 'human', 'user', 'system', 'swarm']);
+
+export const PRESET_ALIASES = {
+  codex: 'codex-lead',
+  agy: 'agy-lead',
+  gemini: 'agy-lead',
+  peer: 'peers',
+  blank: 'empty',
+};
+
+export const APPROVAL_MODE_ALIASES = {
+  safe: 'auto-safe',
+  ask: 'ask-human',
+  human: 'ask-human',
+  all: 'auto-all',
+};
+
+export function resolvePresetName(raw) {
+  const key = String(raw || 'codex-lead').trim().toLowerCase();
+  return PRESET_ALIASES[key] || key;
+}
+
+export function resolveApprovalMode(raw) {
+  const key = String(raw || 'auto-safe').trim().toLowerCase();
+  return APPROVAL_MODE_ALIASES[key] || key;
+}
 
 export const DEFAULT_MODELS = {
   agy: 'gemini-4-neon-high',
@@ -80,7 +106,7 @@ export const TEAM_PRESETS = {
         readonly: false,
         role: 'Gemini Engineer',
         brief:
-          'Implement assigned tasks cleanly in your isolated worktree leveraging your native AGY skills, browser, and tools. Keep personal scratch notes in private memory, update shared memory with verified interfaces, and hand off via @mentions.',
+          'Implement assigned tasks cleanly in your isolated worktree leveraging your native AGY skills, browser, and tools. Record verified interfaces/decisions in shared memory and hand off via @mentions.',
       },
       {
         name: 'codex-dev',
@@ -91,7 +117,7 @@ export const TEAM_PRESETS = {
         readonly: false,
         role: 'Codex Engineer',
         brief:
-          'Implement assigned tasks and deep verification tests cleanly in your isolated worktree. Keep personal working notes in private memory, update task statuses, and collaborate with @gemini-dev and @codex-lead on the shared board.',
+          'Implement assigned tasks and deep verification tests cleanly in your isolated worktree using your native Codex skills, memory, and tools. Update task statuses and collaborate with @gemini-dev and @codex-lead on the shared board.',
       },
     ],
   },
@@ -120,7 +146,7 @@ export const TEAM_PRESETS = {
         readonly: false,
         role: 'Gemini Implementation Engineer',
         brief:
-          'Implement assigned changes with tests in your isolated worktree. Read shared memory before coding, keep personal scratch notes in private memory, and post concise diffs/test results mentioning @codex-rev or @agy-lead.',
+          'Implement assigned changes with tests in your isolated worktree. Read shared memory before coding, leverage your native AGY skills/tools, and post concise diffs/test results mentioning @codex-rev or @agy-lead.',
       },
       {
         name: 'codex-rev',
@@ -131,7 +157,7 @@ export const TEAM_PRESETS = {
         readonly: true,
         role: 'Codex Reviewer & Verifier',
         brief:
-          'Perform rigorous independent code reviews, edge-case hunting, and test verification without bikeshedding. Separate real correctness/safety blockers from minor notes, keep private notes in private memory, record verified facts in shared memory, and reply via @mentions.',
+          'Perform rigorous independent code reviews, edge-case hunting, and test verification without bikeshedding. Separate real correctness/safety blockers from minor notes, record verified facts in shared memory, and reply via @mentions.',
       },
     ],
   },

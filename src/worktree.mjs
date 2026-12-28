@@ -183,3 +183,82 @@ export function mergeMemberWorktree(projectRoot, member) {
   ]);
   return { merged: true, branchName: member.branchName, output };
 }
+
+function directorySizeBytes(dirPath) {
+  if (!fs.existsSync(dirPath)) return 0;
+  let total = 0;
+  const stack = [dirPath];
+  while (stack.length > 0) {
+    const cur = stack.pop();
+    let entries;
+    try {
+      entries = fs.readdirSync(cur, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const ent of entries) {
+      const full = path.join(cur, ent.name);
+      try {
+        if (ent.isSymbolicLink()) continue;
+        if (ent.isDirectory()) stack.push(full);
+        else total += fs.statSync(full).size;
+      } catch {
+        // Ignore transient files
+      }
+    }
+  }
+  return total;
+}
+
+export function measureStateDiskUsage(projectRoot) {
+  const paths = getStatePaths(projectRoot);
+  const worktrees = [];
+  if (fs.existsSync(paths.worktreesDir)) {
+    for (const name of fs.readdirSync(paths.worktreesDir)) {
+      const full = path.join(paths.worktreesDir, name);
+      if (fs.statSync(full).isDirectory()) {
+        worktrees.push({ name, path: full, bytes: directorySizeBytes(full) });
+      }
+    }
+  }
+  return {
+    stateDir: paths.stateDir,
+    totalBytes: directorySizeBytes(paths.stateDir),
+    logsBytes: directorySizeBytes(paths.logsDir),
+    worktrees,
+  };
+}
+
+export function pruneCleanWorktrees(projectRoot, members = [], { force = false } = {}) {
+  const paths = getStatePaths(projectRoot);
+  const activeNames = new Set(
+    members.filter((m) => m.status !== 'killed').map((m) => m.name)
+  );
+  const removed = [];
+  const skipped = [];
+
+  if (fs.existsSync(paths.worktreesDir)) {
+    for (const name of fs.readdirSync(paths.worktreesDir)) {
+      const full = path.join(paths.worktreesDir, name);
+      if (!fs.statSync(full).isDirectory()) continue;
+      if (activeNames.has(name)) {
+        skipped.push({ name, reason: 'member still active/waiting' });
+        continue;
+      }
+      try {
+        const res = removeMemberWorktree(projectRoot, full, { force });
+        if (res.removed) removed.push(name);
+        else skipped.push({ name, reason: res.reason });
+      } catch (err) {
+        skipped.push({ name, reason: err.message });
+      }
+    }
+  }
+
+  try {
+    runGit(projectRoot, ['worktree', 'prune']);
+  } catch {
+    // Non-git or nothing to prune
+  }
+  return { removed, skipped };
+}

@@ -2,6 +2,10 @@ import readline from 'node:readline';
 import { SwarmClient } from './client.mjs';
 import { SWARM_MCP_TOOLS } from './mcp-handler.mjs';
 
+const STDIO_MCP_TOOLS = SWARM_MCP_TOOLS.filter(
+  (t) => t.name !== 'project_read' && t.name !== 'project_write'
+);
+
 function writeJsonRpc(msg) {
   process.stdout.write(`${JSON.stringify(msg)}\n`);
 }
@@ -13,18 +17,22 @@ async function executeTool(client, name, args = {}) {
     case 'board_post':
       return client.postBoard({ to: args.to || [], body: args.body, topic: args.topic || null });
     case 'memory_read':
-      return args.scope === 'shared' ? client.readSharedMemory() : client.readPrivateMemory();
+      return args.scope === 'private' ? client.readPrivateMemory() : client.readSharedMemory();
     case 'memory_write':
-      return args.scope === 'shared'
-        ? client.writeSharedMemory({
+      return args.scope === 'private'
+        ? client.writePrivateMemory({ mode: args.mode || 'append', content: args.content })
+        : client.writeSharedMemory({
             mode: args.mode || 'append',
             content: args.content,
             expectedRev: args.expected_rev ?? null,
-          })
-        : client.writePrivateMemory({
-            mode: args.mode || 'append',
-            content: args.content,
           });
+    case 'project_list':
+      return client.listLinks();
+    case 'project_read':
+    case 'project_write':
+      throw new Error(
+        `Tool "${name}" is served directly over the Hub's Streamable HTTP MCP endpoint (/mcp/:token).`
+      );
     case 'member_list':
       return client.listMembers({ all: Boolean(args.include_killed) });
     case 'member_add':
@@ -95,7 +103,7 @@ export function runMcpStdioServer() {
           result: {
             protocolVersion: params?.protocolVersion || '2025-03-26',
             capabilities: { tools: {} },
-            serverInfo: { name: 'swarm-it', version: '2.0.0' },
+            serverInfo: { name: 'swarm-it', version: '2.1.0' },
           },
         });
         return;
@@ -107,7 +115,7 @@ export function runMcpStdioServer() {
       }
 
       if (method === 'tools/list') {
-        writeJsonRpc({ jsonrpc: '2.0', id, result: { tools: SWARM_MCP_TOOLS } });
+        writeJsonRpc({ jsonrpc: '2.0', id, result: { tools: STDIO_MCP_TOOLS } });
         return;
       }
 

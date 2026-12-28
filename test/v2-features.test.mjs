@@ -10,6 +10,10 @@ function makeTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'swarm-it-v2-'));
 }
 
+if (!process.env.SWARM_IT_HOME) {
+  process.env.SWARM_IT_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'swarm-it-v2-home-'));
+}
+
 async function waitFor(predicate, timeoutMs = 4000) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
@@ -104,7 +108,7 @@ test('v2 Streamable HTTP MCP, atomic Task Board claims, leader hot-switch, hot m
       params: { protocolVersion: '2025-03-26' },
     });
     assert.equal(initRes.status, 200);
-    assert.equal(initRes.json.result.serverInfo.version, '2.0.0');
+    assert.equal(initRes.json.result.serverInfo.version, '2.1.0');
 
     // Notification returns 202
     const notifRes = await postMcp(url, gToken, { jsonrpc: '2.0', method: 'notifications/initialized' });
