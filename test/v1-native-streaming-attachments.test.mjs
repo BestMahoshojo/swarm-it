@@ -222,7 +222,46 @@ test('v1.0 native approval default, file/image attachments, live SSE streaming, 
     assert.equal(cmp2.json.result.ok, true);
     assert.equal(compactCalls.length, 2);
 
-    // 5. TUI renders live stream & attachments cleanly
+    // 5. Per-member native security policy, project rename, and /fork + /pause + /resume slash commands
+    const polPatch = await reqJson(hub.url, 'PATCH', '/api/members/gemini-dev', { nativePolicy: 'auto' });
+    assert.equal(polPatch.status, 200);
+    assert.equal(polPatch.json.member.nativePolicy, 'auto');
+
+    const codexAdd = await reqJson(hub.url, 'POST', '/api/members', {
+      name: 'codex-dev',
+      engine: 'codex',
+      role: 'Coder',
+      brief: 'Code',
+      nativePolicy: 'codex:full-access',
+      wake: false,
+    });
+    assert.equal(codexAdd.status, 201);
+    assert.equal(codexAdd.json.member.nativePolicy, 'codex:full-access');
+
+    // Rename project via PATCH /api/swarm -> updates runningProjects immediately
+    const renProj = await reqJson(hub.url, 'PATCH', '/api/swarm', { swarmName: 'renamed-proj' });
+    assert.equal(renProj.status, 200);
+    assert.equal(renProj.json.swarm.swarmName, 'renamed-proj');
+    assert.ok(renProj.json.runningProjects.some((p) => p.name === 'renamed-proj'));
+
+    // Slash commands: /fork, /pause, /resume
+    const forkCmd = await reqJson(hub.url, 'POST', '/api/board', {
+      body: '/fork @codex-dev codex-alt explore alternative',
+    });
+    assert.equal(forkCmd.status, 201);
+    assert.equal(forkCmd.json.forked, true);
+    assert.equal(forkCmd.json.member.name, 'codex-alt');
+    assert.equal(forkCmd.json.member.nativePolicy, 'codex:full-access');
+
+    const pauseCmd = await reqJson(hub.url, 'POST', '/api/board', { body: '/pause @codex-alt' });
+    assert.equal(pauseCmd.status, 200);
+    assert.equal(pauseCmd.json.member.status, 'paused');
+
+    const resumeCmd = await reqJson(hub.url, 'POST', '/api/board', { body: '/resume @codex-alt' });
+    assert.equal(resumeCmd.status, 200);
+    assert.equal(resumeCmd.json.member.status, 'waiting');
+
+    // 6. TUI renders live stream & attachments cleanly
     const frame = renderTuiFrame(
       {
         panes: [

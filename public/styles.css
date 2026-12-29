@@ -700,8 +700,15 @@ body.is-resizing .split-pane-frame {
   font-weight: 600;
   font-size: 13px;
   min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+.member-name-text {
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .status-dot {
@@ -779,17 +786,127 @@ body.is-resizing .split-pane-frame {
 
 .member-actions {
   display: flex;
-  flex-wrap: wrap;
+  align-items: center;
+  flex-wrap: nowrap;
   gap: 2px;
-  margin-top: 3px;
-  padding-left: 10px;
-  opacity: 0.72;
+  margin-top: 4px;
+  padding-left: 11px;
+  opacity: 0.62;
   transition: opacity 0.12s;
 }
 
 .member-card:hover .member-actions,
+.member-card:focus-within .member-actions,
 .member-card.status-active .member-actions {
   opacity: 1;
+}
+
+.card-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 24px;
+  min-width: 24px;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  font-family: var(--sans);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+
+.card-icon-btn:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text);
+}
+
+.card-icon-btn.danger-hover:hover {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.card-icon-btn.confirming,
+.btn.confirming {
+  background: var(--danger) !important;
+  color: #ffffff !important;
+  border-color: var(--danger) !important;
+  padding: 0 8px;
+}
+
+.composer-wrap {
+  position: relative;
+  padding: 6px 20px 16px;
+  background: var(--bg-canvas);
+}
+
+.slash-menu {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: calc(100% - 2px);
+  width: min(780px, calc(100% - 40px));
+  max-height: 250px;
+  overflow-y: auto;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  padding: 5px;
+  box-shadow: var(--shadow-modal);
+  z-index: 25;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.slash-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 9px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 12.5px;
+  cursor: pointer;
+  text-align: left;
+  width: 100%;
+}
+
+.slash-item:hover,
+.slash-item.active {
+  background: var(--bg-surface);
+}
+
+.slash-item-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.slash-cmd-name {
+  font-family: var(--mono);
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.slash-cmd-desc {
+  font-size: 11.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .rail-footer {
@@ -1150,10 +1267,6 @@ body.is-resizing .split-pane-frame {
 }
 
 /* Floating Composer Card (AGY / Codex signature!) */
-.composer-wrap {
-  padding: 6px 20px 16px;
-  background: var(--bg-canvas);
-}
 
 .composer {
   max-width: 780px;
@@ -1651,6 +1764,7 @@ body.pane-mode .topbar {
 
 body.pane-mode #btn-home,
 body.pane-mode #project-switcher,
+body.pane-mode #btn-rename-project,
 body.pane-mode #btn-projects,
 body.pane-mode #btn-split,
 body.pane-mode .topbar-pref-group,

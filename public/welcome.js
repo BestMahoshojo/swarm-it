@@ -10,8 +10,16 @@ const WELCOME_I18N = {
     secStart: 'Start',
     startOpen: 'Open Folder...',
     startNew: 'New Project Folder...',
+    startManual: 'Open by Path / Options...',
     startImport: 'Import from Codex / AGY...',
     startSplit: 'Open Split Workspace...',
+    btnBrowse: 'Choose...',
+    btnRename: 'Rename',
+    modalRenameTitle: 'Rename Project',
+    lblRenameName: 'Project Name',
+    btnSave: 'Save',
+    confirmStopBtn: 'Confirm stop?',
+    renamedToast: 'Renamed to "{name}"',
     secRecent: 'Recent',
     noRecent: 'No recent projects yet.',
     secRunning: 'Running Swarms',
@@ -67,8 +75,16 @@ const WELCOME_I18N = {
     secStart: '开始',
     startOpen: '打开已有项目...',
     startNew: '新建项目文件夹...',
+    startManual: '按路径打开 / 高级选项...',
     startImport: '从 Codex / AGY 导入...',
     startSplit: '多项目分屏工作区...',
+    btnBrowse: '选择文件夹...',
+    btnRename: '重命名',
+    modalRenameTitle: '重命名项目',
+    lblRenameName: '项目名称',
+    btnSave: '保存',
+    confirmStopBtn: '确认停止?',
+    renamedToast: '已重命名为“{name}”',
     secRecent: '最近',
     noRecent: '暂无最近打开的项目。',
     secRunning: '运行中的项目',
@@ -271,8 +287,14 @@ function renderStaticText() {
   $('sec-start').textContent = t('secStart');
   $('lbl-start-open').textContent = t('startOpen');
   $('lbl-start-new').textContent = t('startNew');
+  $('lbl-start-manual').textContent = t('startManual');
   $('lbl-start-import').textContent = t('startImport');
   $('lbl-start-split').textContent = t('startSplit');
+  $('btn-w-browse').textContent = t('btnBrowse');
+  $('modal-rename-title').textContent = t('modalRenameTitle');
+  $('lbl-wr-name').textContent = t('lblRenameName');
+  $('btn-wr-cancel').textContent = t('cancel');
+  $('btn-wr-save').textContent = t('btnSave');
   $('sec-recent').textContent = t('secRecent');
   $('sec-running').textContent = t('secRunning');
   $('sec-import').textContent = t('secImport');
@@ -362,6 +384,7 @@ function renderAll() {
              </button>`;
       row.innerHTML = `
         ${mainTag}
+        <button type="button" class="welcome-recent-del" data-rename-root="${escapeHtml(r.projectRoot)}" data-rename-name="${escapeHtml(r.name)}" title="${escapeHtml(t('btnRename'))}">✎</button>
         <button type="button" class="welcome-recent-del" data-del-recent="${escapeHtml(r.projectRoot)}" title="${escapeHtml(t('btnRemove'))}">✕</button>
       `;
       recEl.appendChild(row);
@@ -388,6 +411,7 @@ function renderAll() {
       </div>
       <div class="walkthrough-actions">
         <a class="btn btn-primary btn-xs" href="${escapeHtml(p.url)}">${escapeHtml(t('btnEnter'))}</a>
+        <button type="button" class="btn btn-ghost btn-xs" data-rename-root="${escapeHtml(p.projectRoot)}" data-rename-name="${escapeHtml(p.name)}" title="${escapeHtml(t('btnRename'))}">✎</button>
         <button type="button" class="btn btn-ghost btn-xs" data-stop-url="${escapeHtml(p.url)}" data-stop-root="${escapeHtml(p.projectRoot)}" data-stop-pid="${escapeHtml(p.pid)}" data-stop-name="${escapeHtml(p.name)}">${escapeHtml(t('btnStop'))}</button>
       </div>
     `;
@@ -510,19 +534,70 @@ $('btn-lang').addEventListener('click', () => {
 
 $('btn-welcome-refresh').addEventListener('click', () => refresh().catch((e) => showToast(e.message)));
 
+async function pickFolderAndOpen({ promptText, launchImmediately = true, initGit = false } = {}) {
+  try {
+    const res = await api('POST', '/api/pick-folder', {
+      prompt: promptText || (state.lang === 'zh' ? '选择项目文件夹' : 'Select Project Folder'),
+    });
+    if (res.cancelled || !res.path) return;
+    if (launchImmediately) {
+      await launchProject({
+        projectPath: res.path,
+        createDir: false,
+        initGit,
+        preset: 'empty',
+        approvalMode: null,
+        newTab: false,
+      });
+    } else {
+      $('w-path').value = res.path;
+      $('w-path').focus();
+    }
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+let renameOpenerEl = null;
+function openRenameModal(projectRoot, currentName) {
+  renameOpenerEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  $('wr-error').classList.add('hidden');
+  $('wr-root').value = projectRoot;
+  $('wr-name').value = currentName || '';
+  document.querySelector('.welcome-shell')?.setAttribute('inert', '');
+  $('welcome-rename-modal').classList.remove('hidden');
+  $('wr-name').focus();
+  $('wr-name').select();
+}
+
+function closeRenameModal() {
+  $('welcome-rename-modal').classList.add('hidden');
+  document.querySelector('.welcome-shell')?.removeAttribute('inert');
+  renameOpenerEl?.focus?.();
+  renameOpenerEl = null;
+}
+
 $('btn-spotlight-primary').addEventListener('click', (e) => {
   const act = e.currentTarget.dataset.action;
   if (act === 'split') openSplitAll();
   else if (act === 'enter-one' && state.runningProjects[0]?.url) {
     window.location.href = state.runningProjects[0].url;
   } else {
-    openProjectModal('open');
+    pickFolderAndOpen({ launchImmediately: true });
   }
 });
 
-$('btn-spotlight-secondary').addEventListener('click', () => openProjectModal('open'));
-$('act-open-folder').addEventListener('click', () => openProjectModal('open'));
-$('act-new-folder').addEventListener('click', () => openProjectModal('new'));
+$('btn-spotlight-secondary').addEventListener('click', () => pickFolderAndOpen({ launchImmediately: true }));
+$('act-open-folder').addEventListener('click', () => pickFolderAndOpen({ launchImmediately: true }));
+$('act-new-folder').addEventListener('click', () =>
+  pickFolderAndOpen({
+    promptText: state.lang === 'zh' ? '选择或新建项目文件夹' : 'Select or Create Project Folder',
+    launchImmediately: true,
+    initGit: true,
+  })
+);
+$('act-open-manual').addEventListener('click', () => openProjectModal('open'));
+$('btn-w-browse').addEventListener('click', () => pickFolderAndOpen({ launchImmediately: false }));
 $('act-open-split').addEventListener('click', openSplitAll);
 $('act-import-jump').addEventListener('click', () => {
   $('sec-import-wrap')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -533,8 +608,33 @@ $('btn-w-modal-cancel').addEventListener('click', closeProjectModal);
 $('welcome-open-modal').addEventListener('click', (e) => {
   if (e.target === $('welcome-open-modal')) closeProjectModal();
 });
+$('btn-wr-close').addEventListener('click', closeRenameModal);
+$('btn-wr-cancel').addEventListener('click', closeRenameModal);
+$('welcome-rename-modal').addEventListener('click', (e) => {
+  if (e.target === $('welcome-rename-modal')) closeRenameModal();
+});
+$('welcome-rename-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const errEl = $('wr-error');
+  errEl.classList.add('hidden');
+  const projectRoot = $('wr-root').value;
+  const name = $('wr-name').value.trim();
+  if (!name) return;
+  try {
+    await api('POST', '/api/launcher/rename', { projectRoot, name });
+    closeRenameModal();
+    showToast(t('renamedToast', { name }));
+    await refresh();
+  } catch (err) {
+    errEl.textContent = err.message;
+    errEl.classList.remove('hidden');
+  }
+});
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') closeProjectModal();
+  if (e.key === 'Escape') {
+    closeProjectModal();
+    closeRenameModal();
+  }
 });
 
 $('btn-fill-cwd').addEventListener('click', () => {
@@ -570,11 +670,32 @@ $('btn-w-newtab').addEventListener('click', () => {
   });
 });
 
+let pendingStopKey = null;
+let pendingStopTimer = null;
+
 $('running-list').addEventListener('click', async (e) => {
+  const ren = e.target.closest('[data-rename-root]');
+  if (ren) {
+    openRenameModal(ren.dataset.renameRoot, ren.dataset.renameName);
+    return;
+  }
   const btn = e.target.closest('[data-stop-url]');
   if (!btn) return;
   const name = btn.dataset.stopName;
-  if (!confirm(t('confirmStop', { name }))) return;
+  const key = btn.dataset.stopUrl;
+  if (pendingStopKey !== key) {
+    pendingStopKey = key;
+    btn.classList.add('confirming');
+    btn.textContent = t('confirmStopBtn');
+    clearTimeout(pendingStopTimer);
+    pendingStopTimer = setTimeout(() => {
+      pendingStopKey = null;
+      renderAll();
+    }, 3500);
+    return;
+  }
+  clearTimeout(pendingStopTimer);
+  pendingStopKey = null;
   try {
     await api('POST', '/api/projects/stop', {
       url: btn.dataset.stopUrl,
@@ -589,6 +710,11 @@ $('running-list').addEventListener('click', async (e) => {
 });
 
 $('recent-list').addEventListener('click', async (e) => {
+  const ren = e.target.closest('[data-rename-root]');
+  if (ren) {
+    openRenameModal(ren.dataset.renameRoot, ren.dataset.renameName);
+    return;
+  }
   const del = e.target.closest('[data-del-recent]');
   if (del) {
     await api('DELETE', '/api/launcher/recent', { projectRoot: del.dataset.delRecent }).catch(() => {});

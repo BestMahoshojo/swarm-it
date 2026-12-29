@@ -24,24 +24,59 @@ function buildCodexThreadConfig({ hubUrl, memberToken, isolateMemories, rwLinked
   return cfg;
 }
 
-function mapCodexSandbox(readonly, approvalMode) {
-  if (readonly) return 'read-only';
-  if (!approvalMode || approvalMode === 'native') return undefined;
-  if (approvalMode === 'auto-all') return 'danger-full-access';
-  return 'workspace-write';
-}
-
-function mapCodexSandboxPolicy(readonly, approvalMode, cwd, rwLinkedPaths = []) {
-  if (readonly) return { type: 'readOnly', networkAccess: false };
-  if (!approvalMode || approvalMode === 'native') return undefined;
-  if (approvalMode === 'auto-all') return { type: 'dangerFullAccess' };
+function resolveCodexNativePolicy(readonly, nativePolicy, approvalMode, cwd, rwLinkedPaths = []) {
+  if (readonly) {
+    return {
+      sandbox: 'read-only',
+      sandboxPolicy: { type: 'readOnly', networkAccess: false },
+      approvalPolicy: 'on-request',
+    };
+  }
   const roots = [...new Set([cwd, ...(Array.isArray(rwLinkedPaths) ? rwLinkedPaths : [])].filter(Boolean))];
-  return { type: 'workspaceWrite', writableRoots: roots, networkAccess: false };
-}
-
-function mapCodexApprovalPolicy(approvalMode) {
-  if (!approvalMode || approvalMode === 'native') return undefined;
-  return approvalMode === 'auto-all' ? 'never' : 'on-request';
+  if (nativePolicy === 'codex:read-only') {
+    return {
+      sandbox: 'read-only',
+      sandboxPolicy: { type: 'readOnly', networkAccess: false },
+      approvalPolicy: 'on-request',
+    };
+  }
+  if (nativePolicy === 'codex:workspace-on-request') {
+    return {
+      sandbox: 'workspace-write',
+      sandboxPolicy: { type: 'workspaceWrite', writableRoots: roots, networkAccess: false },
+      approvalPolicy: 'on-request',
+    };
+  }
+  if (nativePolicy === 'codex:workspace-never') {
+    return {
+      sandbox: 'workspace-write',
+      sandboxPolicy: { type: 'workspaceWrite', writableRoots: roots, networkAccess: false },
+      approvalPolicy: 'never',
+    };
+  }
+  if (nativePolicy === 'codex:full-access') {
+    return {
+      sandbox: 'danger-full-access',
+      sandboxPolicy: { type: 'dangerFullAccess' },
+      approvalPolicy: 'never',
+    };
+  }
+  // 'native' (default): defer directly to ~/.codex/config.toml unless legacy swarm-level override was set
+  if (!approvalMode || approvalMode === 'native') {
+    return { sandbox: undefined, sandboxPolicy: undefined, approvalPolicy: undefined };
+  }
+  if (approvalMode === 'auto-all') {
+    return {
+      sandbox: 'danger-full-access',
+      sandboxPolicy: { type: 'dangerFullAccess' },
+      approvalPolicy: 'never',
+    };
+  }
+  return {
+    sandbox: 'workspace-write',
+    sandboxPolicy: { type: 'workspaceWrite', writableRoots: roots, networkAccess: false },
+    approvalPolicy: 'on-request',
+  };
 }
 
 function buildCodexUserInput(prompt, attachments = []) {
@@ -82,6 +117,7 @@ export class CodexAppServerRuntime {
     this._compactWaiter = null;
     this._lastRwLinkedKey = '';
     this._appliedApprovalMode = this.approvalMode;
+    this._appliedNativePolicy = 'native';
     this._appliedReadonly = false;
   }
 
@@ -404,6 +440,7 @@ export class CodexAppServerRuntime {
     onSessionOpen,
   }) {
     const nextApprovalMode = approvalMode || this.approvalMode || 'native';
+    const nextNativePolicy = member.nativePolicy || 'native';
     const nextReadonly = Boolean(member.readonly);
     const nextIsolate = isolateMemories ?? this.isolateMemories;
     const nextRwKey = JSON.stringify([...new Set(rwLinkedPaths)].sort());
@@ -412,6 +449,7 @@ export class CodexAppServerRuntime {
       (nextIsolate !== this.isolateMemories ||
         nextRwKey !== this._lastRwLinkedKey ||
         nextApprovalMode !== this._appliedApprovalMode ||
+        nextNativePolicy !== this._appliedNativePolicy ||
         nextReadonly !== this._appliedReadonly)
     ) {
       this.threadId = null;
@@ -420,6 +458,7 @@ export class CodexAppServerRuntime {
     this.isolateMemories = nextIsolate;
     this._lastRwLinkedKey = nextRwKey;
     this._appliedApprovalMode = nextApprovalMode;
+    this._appliedNativePolicy = nextNativePolicy;
     this._appliedReadonly = nextReadonly;
     await this._ensureProcess();
 
@@ -432,8 +471,13 @@ export class CodexAppServerRuntime {
       rwLinkedPaths,
       readonly: member.readonly,
     });
-    const sandbox = mapCodexSandbox(member.readonly, this.approvalMode);
-    const approvalPolicy = mapCodexApprovalPolicy(this.approvalMode);
+    const { sandbox, approvalPolicy } = resolveCodexNativePolicy(
+      member.readonly,
+      nextNativePolicy,
+      this.approvalMode,
+      member.workspacePath,
+      rwLinkedPaths
+    );
 
     const commonParams = {
       cwd: member.workspacePath,
@@ -642,9 +686,9 @@ export class CodexAppServerRuntime {
           effort: member.effort,
           input: buildCodexUserInput(prompt, attachments),
         };
-        const approvalPolicy = mapCodexApprovalPolicy(approvalMode);
-        const sandboxPolicy = mapCodexSandboxPolicy(
+        const { approvalPolicy, sandboxPolicy } = resolveCodexNativePolicy(
           member.readonly,
+          member.nativePolicy || 'native',
           approvalMode,
           member.workspacePath,
           rwLinkedPaths

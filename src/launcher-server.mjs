@@ -4,6 +4,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { pickNativeFolder } from './folder-picker.mjs';
 import { discoverImportableProjects } from './importer.mjs';
 import { spawnDetachedProjectHub } from './launcher.mjs';
 import {
@@ -11,6 +12,7 @@ import {
   getRunningLauncher,
   listRecentProjects,
   listRunningProjects,
+  recordRecentProject,
   registerLauncher,
   removeRecentProject,
   unregisterLauncher,
@@ -107,6 +109,47 @@ export class SwarmLauncherServer {
         runningProjects: listRunningProjects(),
         recentProjects: listRecentProjects(),
         discoveredProjects: discoverImportableProjects({ source }),
+      });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/pick-folder') {
+      const body = await readJsonBody(req);
+      const picked = await pickNativeFolder({
+        prompt: body.prompt || 'Select Project Folder',
+        defaultPath: body.defaultPath || this.defaultCwd,
+      });
+      sendJson(res, 200, picked);
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/launcher/rename') {
+      const body = await readJsonBody(req);
+      const newName = String(body.name || '').trim().slice(0, 80);
+      const projectRoot = body.projectRoot ? path.resolve(String(body.projectRoot)) : null;
+      if (!newName || !projectRoot) {
+        sendJson(res, 400, { error: 'projectRoot and name are required.' });
+        return;
+      }
+      const live = findRunningProject(projectRoot);
+      if (live?.url) {
+        const patchRes = await fetch(`${live.url}/api/swarm`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ swarmName: newName }),
+        });
+        if (!patchRes.ok) {
+          const errJson = await patchRes.json().catch(() => ({}));
+          sendJson(res, 502, { error: errJson.error || `Failed to rename running project (HTTP ${patchRes.status})` });
+          return;
+        }
+      } else {
+        recordRecentProject({ projectRoot, name: newName });
+      }
+      sendJson(res, 200, {
+        ok: true,
+        runningProjects: listRunningProjects(),
+        recentProjects: listRecentProjects(),
       });
       return;
     }

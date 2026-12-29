@@ -3,12 +3,14 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  NATIVE_POLICIES,
   ROLE_PRESETS,
   SUGGESTED_MODELS,
   TEAM_PRESETS,
   parseMentionsFromText,
 } from './constants.mjs';
 import { SwarmDispatcher } from './dispatcher.mjs';
+import { pickNativeFolder } from './folder-picker.mjs';
 import { discoverImportableProjects } from './importer.mjs';
 import { handleHubMcpRpc } from './mcp-handler.mjs';
 import { spawnDetachedProjectHub } from './launcher.mjs';
@@ -17,6 +19,7 @@ import {
   getRunningLauncher,
   isPidAlive,
   listRunningProjects,
+  recordRecentProject,
   registerProject,
   unregisterProject,
 } from './registry.mjs';
@@ -358,6 +361,8 @@ export class SwarmHub {
         runningProjects,
         liveStreams: this.dispatcher.getLiveStreams(),
         contextUsages: this.dispatcher.getContextUsages(),
+        nativePolicies: NATIVE_POLICIES,
+        slashCommands: this.dispatcher.getNativeCommands(),
         presets,
         rolePresets: ROLE_PRESETS,
         suggestedModels: SUGGESTED_MODELS,
@@ -380,6 +385,18 @@ export class SwarmHub {
     if (method === 'GET' && pathname === '/api/projects/discover') {
       const source = reqUrl.searchParams.get('source') || 'all';
       sendJson(res, 200, discoverImportableProjects({ source }));
+      return;
+    }
+
+    // Open OS native folder picker dialog (macOS Finder / Linux zenity / Windows)
+    if (method === 'POST' && pathname === '/api/pick-folder') {
+      this._requireHuman(identity);
+      const body = await readJsonBody(req);
+      const picked = await pickNativeFolder({
+        prompt: body.prompt || 'Select Project Folder',
+        defaultPath: body.defaultPath || path.dirname(this.projectRoot),
+      });
+      sendJson(res, 200, picked);
       return;
     }
 
@@ -565,8 +582,9 @@ export class SwarmHub {
           url: this.url,
           pid: process.pid,
         });
+        recordRecentProject({ projectRoot: this.projectRoot, name: state.swarmName });
       }
-      sendJson(res, 200, { swarm: state });
+      sendJson(res, 200, { swarm: state, runningProjects: listRunningProjects() });
       return;
     }
 
@@ -676,27 +694,88 @@ export class SwarmHub {
         this.store.listMembers({ includeKilled: false }).map((m) => m.name)
       );
 
-      // Native `/compact` slash command straight from board composer (human only)
+      // Swarm / native control slash commands straight from board composer (human only)
       const crossProjectCheck = identity.kind === 'human' && body.crossProject && typeof body.crossProject === 'object';
-      if (identity.kind === 'human' && !crossProjectCheck && /^\/compact(?:\s|$)/i.test(text)) {
-        const argTokens = text
-          .replace(/^\/compact\b/i, '')
-          .trim()
-          .split(/[\s,]+/)
-          .map((s) => s.replace(/^@+/, '').toLowerCase())
-          .filter(Boolean);
-        let targets = null;
-        if (argTokens.length > 0 && !argTokens.includes('all')) {
-          const unknown = argTokens.filter((n) => !knownNames.has(n));
-          if (unknown.length > 0) {
-            sendJson(res, 400, { error: `Unknown member(s) for /compact: ${unknown.map((n) => `@${n}`).join(', ')}` });
+      if (identity.kind === 'human' && !crossProjectCheck && text.startsWith('/')) {
+        if (/^\/compact(?:\s|$)/i.test(text)) {
+          const argTokens = text
+            .replace(/^\/compact\b/i, '')
+            .trim()
+            .split(/[\s,]+/)
+            .map((s) => s.replace(/^@+/, '').toLowerCase())
+            .filter(Boolean);
+          let targets = null;
+          if (argTokens.length > 0 && !argTokens.includes('all')) {
+            const unknown = argTokens.filter((n) => !knownNames.has(n));
+            if (unknown.length > 0) {
+              sendJson(res, 400, { error: `Unknown member(s) for /compact: ${unknown.map((n) => `@${n}`).join(', ')}` });
+              return;
+            }
+            targets = [...new Set(argTokens)];
+          }
+          const results = await this.dispatcher.compactMembers({ targets });
+          sendJson(res, 200, { compacted: true, results });
+          return;
+        }
+
+        if (/^\/fork(?:\s|$)/i.test(text)) {
+          const tokens = text.replace(/^\/fork\b/i, '').trim().split(/\s+/).filter(Boolean);
+          const rawSrc = tokens[0]?.replace(/^@+/, '').toLowerCase();
+          const rawDst = tokens[1]?.replace(/^@+/, '').toLowerCase();
+          if (!rawSrc || !rawDst) {
+            sendJson(res, 400, { error: 'Usage: /fork @source <new-name> [-w] [brief...]' });
             return;
           }
-          targets = [...new Set(argTokens)];
+          let workspaceMode = 'inherit';
+          const briefTokens = [];
+          for (const tok of tokens.slice(2)) {
+            if (tok === '-w' || tok === '--worktree') workspaceMode = 'worktree';
+            else briefTokens.push(tok);
+          }
+          const resFork = await this.dispatcher.forkMember({
+            sourceName: rawSrc,
+            name: rawDst,
+            workspaceMode,
+            brief: briefTokens.join(' ').trim() || undefined,
+            createdBy: 'human',
+            wakeImmediately: true,
+            wakeFromHuman: true,
+          });
+          sendJson(res, 201, { forked: true, ...resFork });
+          return;
         }
-        const results = await this.dispatcher.compactMembers({ targets });
-        sendJson(res, 200, { compacted: true, results });
-        return;
+
+        if (/^\/(wake|pause|resume)(?:\s|$)/i.test(text)) {
+          const [, op, restRaw = ''] = /^\/(wake|pause|resume)(?:\s+(.*))?$/i.exec(text) || [];
+          const target = restRaw.trim().split(/\s+/)[0]?.replace(/^@+/, '').toLowerCase();
+          if (!target) {
+            sendJson(res, 400, { error: `Usage: /${op.toLowerCase()} @member` });
+            return;
+          }
+          const cmdLower = op.toLowerCase();
+          const member =
+            cmdLower === 'wake'
+              ? this.dispatcher.wakeMember(target, 'Woken via /wake command')
+              : cmdLower === 'pause'
+                ? this.dispatcher.pauseMember(target)
+                : this.dispatcher.resumeMember(target);
+          sendJson(res, 200, { command: cmdLower, member });
+          return;
+        }
+
+        if (/^\/steer(?:\s|$)/i.test(text)) {
+          const rest = text.replace(/^\/steer\b/i, '').trim();
+          const spaceIdx = rest.search(/\s/);
+          if (spaceIdx === -1) {
+            sendJson(res, 400, { error: 'Usage: /steer @member <guidance>' });
+            return;
+          }
+          const target = rest.slice(0, spaceIdx).replace(/^@+/, '').toLowerCase();
+          const guidance = rest.slice(spaceIdx + 1).trim();
+          const resSteer = await this.dispatcher.steerMember(target, guidance);
+          sendJson(res, 200, { command: 'steer', target, ...resSteer });
+          return;
+        }
       }
 
       if (!text && attachments.length === 0) {
@@ -780,6 +859,7 @@ export class SwarmHub {
         brief: body.brief || '',
         workspaceMode: body.workspace || body.workspaceMode || 'inherit',
         readonly: Boolean(body.readonly),
+        nativePolicy: body.nativePolicy || 'native',
         createdBy: identity.kind === 'member' ? identity.name : 'human',
         wakeImmediately: Boolean(body.wake || body.wakeImmediately),
         wakeFromHuman: identity.kind === 'human',

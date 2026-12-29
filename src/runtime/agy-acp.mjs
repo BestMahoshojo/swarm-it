@@ -145,8 +145,10 @@ export class AgyAcpRuntime {
     this.currentModel = null;
     this.currentMode = null;
     this.availableModes = [];
+    this.availableCommands = [];
     this.promptCapabilities = null;
     this._appliedApprovalMode = this.approvalMode;
+    this._appliedNativePolicy = 'native';
     this._appliedReadonly = this.readonly;
     this.turnActive = false;
     this._turnCallbacks = null;
@@ -274,11 +276,19 @@ export class AgyAcpRuntime {
 
   _handleNotification(msg) {
     if (msg.method !== 'session/update') return;
-    const cb = this._turnCallbacks;
-    if (!cb) return;
     if (msg.params?.sessionId && this.sessionId && msg.params.sessionId !== this.sessionId) return;
     const u = msg.params?.update || msg.params || {};
     const kind = u.sessionUpdate || u.type;
+
+    if (kind === 'available_commands_update' && Array.isArray(u.availableCommands)) {
+      this.availableCommands = u.availableCommands
+        .filter((c) => c && typeof c.name === 'string')
+        .map((c) => ({ name: c.name, description: c.description || '' }));
+      return;
+    }
+
+    const cb = this._turnCallbacks;
+    if (!cb) return;
 
     if (kind === 'agent_message_chunk') {
       const text =
@@ -327,7 +337,7 @@ export class AgyAcpRuntime {
     }
   }
 
-  async _syncModelAndMode({ model, readonly, approvalMode }) {
+  async _syncModelAndMode({ model, readonly, nativePolicy = 'native', approvalMode }) {
     if (model && model !== this.currentModel) {
       try {
         await this.rpc.request('session/set_model', {
@@ -340,10 +350,13 @@ export class AgyAcpRuntime {
       }
     }
 
-    // In 'native' mode, keep AGY's own configured mode untouched unless the role is explicitly readonly ('plan')
+    // Map per-member official AGY mode directly to AGY's official `session/set_mode`.
+    // In 'native' mode, keep AGY's own configured mode untouched unless the role is explicitly readonly ('plan').
     let desiredMode = null;
     if (readonly) desiredMode = 'plan';
-    else if (approvalMode === 'ask-human') desiredMode = 'default';
+    else if (nativePolicy && nativePolicy !== 'native' && !nativePolicy.startsWith('codex:')) {
+      desiredMode = nativePolicy;
+    } else if (approvalMode === 'ask-human') desiredMode = 'default';
     else if (approvalMode === 'auto-safe') desiredMode = 'auto';
     else if (approvalMode === 'auto-all') desiredMode = 'accept-edits';
 
@@ -377,12 +390,14 @@ export class AgyAcpRuntime {
     onSessionOpen,
   }) {
     const nextApprovalMode = approvalMode || this.approvalMode || 'native';
+    const nextNativePolicy = member.nativePolicy || 'native';
     const nextReadonly = Boolean(member.readonly);
     const policyResetNeeded =
       this.isAlive &&
       !this.turnActive &&
       ((this._appliedApprovalMode !== nextApprovalMode && nextApprovalMode === 'native') ||
-        (this._appliedReadonly && !nextReadonly && nextApprovalMode === 'native'));
+        (this._appliedNativePolicy !== nextNativePolicy && nextNativePolicy === 'native') ||
+        (this._appliedReadonly && !nextReadonly && nextNativePolicy === 'native' && nextApprovalMode === 'native'));
     this.approvalMode = nextApprovalMode;
     this.readonly = nextReadonly;
     const nextDirs = [...new Set(additionalDirs)].sort();
@@ -400,6 +415,7 @@ export class AgyAcpRuntime {
       this.additionalDirs = nextDirs;
     }
     this._appliedApprovalMode = this.approvalMode;
+    this._appliedNativePolicy = nextNativePolicy;
     this._appliedReadonly = this.readonly;
     await this._ensureProcess();
 
@@ -407,6 +423,7 @@ export class AgyAcpRuntime {
       await this._syncModelAndMode({
         model: member.model,
         readonly: member.readonly,
+        nativePolicy: nextNativePolicy,
         approvalMode: this.approvalMode,
       });
       return this.sessionId;
@@ -475,6 +492,7 @@ export class AgyAcpRuntime {
     await this._syncModelAndMode({
       model: member.model,
       readonly: member.readonly,
+      nativePolicy: nextNativePolicy,
       approvalMode: this.approvalMode,
     });
     return this.sessionId;

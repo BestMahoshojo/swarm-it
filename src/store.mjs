@@ -15,6 +15,7 @@ import {
   VALID_WORKSPACES,
   getStatePaths,
   normalizeMemberName,
+  normalizeNativePolicy,
 } from './constants.mjs';
 
 const INITIAL_SHARED_MEMORY = `# Shared Project Memory\n\nRecord agreed architecture decisions, interfaces, constraints, and verified facts here.\n`;
@@ -111,6 +112,7 @@ export class SwarmStore {
         branch_name TEXT,
         base_commit TEXT,
         readonly INTEGER NOT NULL DEFAULT 0,
+        native_policy TEXT NOT NULL DEFAULT 'native',
         status TEXT NOT NULL DEFAULT 'waiting',
         session_id TEXT,
         forked_from TEXT,
@@ -239,6 +241,9 @@ export class SwarmStore {
     );
     if (!memberCols.has('forked_from')) {
       this.db.exec('ALTER TABLE members ADD COLUMN forked_from TEXT');
+    }
+    if (!memberCols.has('native_policy')) {
+      this.db.exec("ALTER TABLE members ADD COLUMN native_policy TEXT NOT NULL DEFAULT 'native'");
     }
     const postCols = new Set(
       this.db
@@ -533,6 +538,7 @@ export class SwarmStore {
       branchName: row.branch_name || null,
       baseCommit: row.base_commit || null,
       readonly: Boolean(row.readonly),
+      nativePolicy: row.native_policy || 'native',
       status: row.status,
       sessionId: row.session_id || null,
       forkedFrom: row.forked_from || null,
@@ -609,6 +615,7 @@ export class SwarmStore {
     branchName = null,
     baseCommit = null,
     readonly = false,
+    nativePolicy = 'native',
     sessionId = null,
     forkedFrom = null,
     token = null,
@@ -620,6 +627,7 @@ export class SwarmStore {
     const cleanName = this.validateNewMember({ name, engine, workspaceMode });
     const resolvedModel = model || DEFAULT_MODELS[engine] || DEFAULT_MODELS.agy;
     const resolvedEffort = effort || DEFAULT_EFFORTS[engine] || 'medium';
+    const resolvedPolicy = normalizeNativePolicy(nativePolicy, engine);
     const resolvedWorkspace = workspacePath || this.paths.projectRoot;
     const ts = nowIso();
     const resolvedToken = token || randomToken();
@@ -630,9 +638,9 @@ export class SwarmStore {
         .prepare(
           `INSERT INTO members (
             name, engine, model, effort, role, brief, workspace_mode, workspace_path,
-            branch_name, base_commit, readonly, status, session_id, forked_from, token,
+            branch_name, base_commit, readonly, native_policy, status, session_id, forked_from, token,
             pending_wake, wake_reason, wake_from_human, created_by, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           cleanName,
@@ -646,6 +654,7 @@ export class SwarmStore {
           branchName,
           baseCommit,
           readonly ? 1 : 0,
+          resolvedPolicy,
           sessionId,
           forkedFrom,
           resolvedToken,
@@ -709,6 +718,7 @@ export class SwarmStore {
       role: 'role',
       brief: 'brief',
       readonly: 'readonly',
+      nativePolicy: 'native_policy',
       status: 'status',
       sessionId: 'session_id',
       lastSeenPostId: 'last_seen_post_id',
@@ -722,6 +732,17 @@ export class SwarmStore {
 
     if (patch.engine !== undefined && !VALID_ENGINES.has(patch.engine)) {
       throw new Error(`Invalid engine "${patch.engine}". Use: agy or codex.`);
+    }
+    if (patch.nativePolicy !== undefined) {
+      patch = {
+        ...patch,
+        nativePolicy: normalizeNativePolicy(patch.nativePolicy, patch.engine || current.engine),
+      };
+    } else if (patch.engine !== undefined && patch.engine !== current.engine) {
+      patch = {
+        ...patch,
+        nativePolicy: normalizeNativePolicy(current.nativePolicy, patch.engine),
+      };
     }
 
     for (const [jsKey, col] of Object.entries(map)) {

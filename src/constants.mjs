@@ -20,6 +20,45 @@ export const VALID_ENGINES = new Set(['agy', 'codex', 'mock']);
 export const VALID_WORKSPACES = new Set(['inherit', 'worktree']);
 export const VALID_APPROVAL_MODES = new Set(['native', 'auto-safe', 'ask-human', 'auto-all']);
 export const VALID_RUNTIME_MODES = new Set(['persistent', 'batch']);
+
+/**
+ * Per-member native security/approval policies mapped 1:1 to each official agent runtime.
+ * Swarm it does not implement its own approval engine; it passes the official mode/policy directly.
+ */
+export const NATIVE_POLICIES = {
+  agy: [
+    { id: 'native', label: 'AGY Default (Follow Native Settings)', labelZh: '跟随 AGY 默认设置' },
+    { id: 'default', label: 'Default — Ask per AGY permissions', labelZh: 'Default（按 AGY 权限规则询问）' },
+    { id: 'accept-edits', label: 'Accept Edits — Auto-approve workspace edits', labelZh: 'Accept Edits（工作区编辑免确认）' },
+    { id: 'auto', label: 'Auto — Approve safe actions, ask irreversible', labelZh: 'Auto（自动放行安全操作，高危询问）' },
+    { id: 'plan', label: 'Plan — Read-only planning mode', labelZh: 'Plan（只读规划模式）' },
+  ],
+  codex: [
+    { id: 'native', label: 'Codex Default (~/.codex/config.toml)', labelZh: '跟随 Codex 默认设置（~/.codex/config.toml）' },
+    { id: 'codex:read-only', label: 'Read-Only (read-only · on-request)', labelZh: '只读模式（read-only · on-request）' },
+    { id: 'codex:workspace-on-request', label: 'Workspace Write · Ask (on-request)', labelZh: '工作区写入 · 按需审批（on-request）' },
+    { id: 'codex:workspace-never', label: 'Workspace Write · Auto (never ask)', labelZh: '工作区写入 · 自动批准（never）' },
+    { id: 'codex:full-access', label: 'Full Access (danger-full-access · never)', labelZh: '完全访问（danger-full-access · never）' },
+  ],
+};
+
+export const VALID_NATIVE_POLICIES = new Set([
+  'native',
+  ...NATIVE_POLICIES.agy.map((p) => p.id),
+  ...NATIVE_POLICIES.codex.map((p) => p.id),
+]);
+
+export function normalizeNativePolicy(raw, engine = null) {
+  const val = String(raw || 'native').trim();
+  if (!val || val === 'native') return 'native';
+  if (!VALID_NATIVE_POLICIES.has(val)) {
+    throw new Error(`Invalid nativePolicy "${val}".`);
+  }
+  if (engine && NATIVE_POLICIES[engine] && !NATIVE_POLICIES[engine].some((p) => p.id === val)) {
+    return 'native';
+  }
+  return val;
+}
 export const VALID_TASK_STATUSES = new Set(['pending', 'in_progress', 'done', 'blocked']);
 export const VALID_LINK_MODES = new Set(['ro', 'rw']);
 export const RESERVED_NAMES = new Set(['all', 'human', 'user', 'system', 'swarm']);

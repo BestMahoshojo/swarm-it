@@ -125,6 +125,13 @@
                   </svg>
                   <span id="lbl-start-new"></span>
                 </button>
+                <button id="act-open-manual" type="button" class="welcome-start-link">
+                  <svg class="icon" viewBox="0 0 24 24">
+                    <polyline points="4 17 10 11 4 5"></polyline>
+                    <line x1="12" y1="19" x2="20" y2="19"></line>
+                  </svg>
+                  <span id="lbl-start-manual"></span>
+                </button>
                 <button id="act-import-jump" type="button" class="welcome-start-link">
                   <svg class="icon" viewBox="0 0 24 24">
                     <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
@@ -201,6 +208,7 @@
             <span id="lbl-path"></span>
             <div style="display:flex;gap:6px">
               <input id="w-path" required style="flex:1;min-width:0" />
+              <button type="button" id="btn-w-browse" class="btn btn-secondary btn-xs"></button>
               <button type="button" id="btn-fill-cwd" class="btn btn-secondary btn-xs hidden"></button>
             </div>
           </label>
@@ -232,6 +240,28 @@
             <button type="button" id="btn-w-modal-cancel" class="btn btn-ghost"></button>
             <button type="button" id="btn-w-newtab" class="btn btn-secondary"></button>
             <button type="submit" id="btn-w-open" class="btn btn-primary"></button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Clean Modal: Rename Project on Welcome Home -->
+    <div id="welcome-rename-modal" class="modal-backdrop hidden">
+      <div class="modal" style="width:min(420px, 92vw)">
+        <div class="modal-header">
+          <h3 id="modal-rename-title"></h3>
+          <button id="btn-wr-close" type="button" class="btn btn-ghost btn-xs">✕</button>
+        </div>
+        <form id="welcome-rename-form" class="modal-body">
+          <input type="hidden" id="wr-root" />
+          <label>
+            <span id="lbl-wr-name"></span>
+            <input id="wr-name" required maxlength="80" />
+          </label>
+          <div id="wr-error" class="error-text hidden"></div>
+          <div class="modal-footer">
+            <button type="button" id="btn-wr-cancel" class="btn btn-ghost"></button>
+            <button type="submit" id="btn-wr-save" class="btn btn-primary"></button>
           </div>
         </form>
       </div>

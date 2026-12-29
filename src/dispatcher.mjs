@@ -71,6 +71,42 @@ export class SwarmDispatcher {
     return Object.fromEntries(this.contextUsages.entries());
   }
 
+  getNativeCommands() {
+    const base = [
+      { name: 'compact', source: 'native', usage: '/compact [@member|@all]', description: 'Native context compaction (Codex / AGY)', descriptionZh: '调用原生上下文压缩（Codex / AGY）' },
+      { name: 'fork', source: 'native', usage: '/fork @source <new-name> [-w] [brief]', description: 'Native session fork (Codex / AGY)', descriptionZh: '原生分叉成员会话（Codex / AGY）' },
+      { name: 'plan', source: 'native', usage: '/plan [@member] <task>', description: 'Native planning mode (AGY / Codex)', descriptionZh: '调用原 Agent 规划模式' },
+      { name: 'review', source: 'codex', usage: '/review [@codex] [scope]', description: 'Native code review (Codex / AGY)', descriptionZh: '调用原 Agent 代码审查' },
+      { name: 'browser', source: 'agy', usage: '/browser [@gemini] <task>', description: 'Native browser agent (AGY)', descriptionZh: '调用 AGY 原生浏览器指令' },
+      { name: 'goal', source: 'agy', usage: '/goal [@gemini] <objective>', description: 'Native goal runner (AGY)', descriptionZh: '调用 AGY 原生 /goal 指令' },
+      { name: 'grill-me', source: 'agy', usage: '/grill-me [@gemini] <topic>', description: 'Native design interview (AGY)', descriptionZh: '调用 AGY 原生 /grill-me 访谈' },
+      { name: 'boost', source: 'agy', usage: '/boost [@gemini] <task>', description: 'Native deep-thinking mode (AGY)', descriptionZh: '调用 AGY 原生 /boost 指令' },
+      { name: 'learn', source: 'agy', usage: '/learn [@gemini] [lesson]', description: 'Native skill/rule learning (AGY)', descriptionZh: '调用 AGY 原生 /learn 指令' },
+      { name: 'steer', source: 'swarm', usage: '/steer @member <guidance>', description: 'Mid-turn guidance without abort', descriptionZh: '向运行中成员发送中途纠偏' },
+      { name: 'wake', source: 'swarm', usage: '/wake @member', description: 'Manually wake an idle member', descriptionZh: '手动唤醒空闲成员' },
+      { name: 'pause', source: 'swarm', usage: '/pause @member', description: 'Pause member scheduling', descriptionZh: '暂停成员调度' },
+      { name: 'resume', source: 'swarm', usage: '/resume @member', description: 'Resume paused member', descriptionZh: '恢复已暂停成员' },
+    ];
+    const seen = new Set(base.map((c) => c.name));
+    for (const rt of this.runtimeManager.runtimes.values()) {
+      if (Array.isArray(rt?.availableCommands)) {
+        for (const cmd of rt.availableCommands) {
+          if (cmd?.name && !seen.has(cmd.name)) {
+            seen.add(cmd.name);
+            base.push({
+              name: cmd.name,
+              source: rt.engine || 'agy',
+              usage: `/${cmd.name} [@member]`,
+              description: cmd.description || '',
+              descriptionZh: cmd.description || '',
+            });
+          }
+        }
+      }
+    }
+    return base;
+  }
+
   _emitStream(payload) {
     for (const fn of this._streamListeners) {
       try {
@@ -156,6 +192,7 @@ export class SwarmDispatcher {
     brief = '',
     workspaceMode = 'inherit',
     readonly = false,
+    nativePolicy = 'native',
     sessionId = null,
     forkedFrom = null,
     token = null,
@@ -192,6 +229,7 @@ export class SwarmDispatcher {
       branchName,
       baseCommit,
       readonly,
+      nativePolicy,
       sessionId,
       forkedFrom,
       token,
@@ -250,6 +288,7 @@ export class SwarmDispatcher {
     const resolvedRole = role || `${source.role} (Fork)`;
     const resolvedBrief = brief || source.brief;
     const resolvedReadonly = readonly !== undefined ? Boolean(readonly) : source.readonly;
+    const resolvedPolicy = source.nativePolicy || 'native';
 
     const devInstructions = buildSystemInstructions({
       member: {
@@ -300,6 +339,7 @@ export class SwarmDispatcher {
       branchName,
       baseCommit,
       readonly: resolvedReadonly,
+      nativePolicy: resolvedPolicy,
       sessionId: forkedSessionId,
       forkedFrom: source.name,
       token: newToken,
@@ -327,7 +367,10 @@ export class SwarmDispatcher {
     return { ...added, nativeForked: Boolean(forkedSessionId) };
   }
 
-  async updateMemberConfig(name, { newName, name: altNewName, engine, model, effort, role, brief, readonly } = {}) {
+  async updateMemberConfig(
+    name,
+    { newName, name: altNewName, engine, model, effort, role, brief, readonly, nativePolicy } = {}
+  ) {
     let clean = String(name || '').replace(/^@+/, '').toLowerCase();
     const current = this.store.getMember(clean);
     if (!current) throw new Error(`Member "@${clean}" not found.`);
@@ -364,7 +407,7 @@ export class SwarmDispatcher {
         clean = normalizedNew;
       }
 
-      const patch = { model, effort, role, brief, readonly };
+      const patch = { model, effort, role, brief, readonly, nativePolicy };
       if (switchingEngine) {
         await this.runtimeManager.closeMember(clean);
         patch.engine = engine;
@@ -778,7 +821,7 @@ export class SwarmDispatcher {
       useMcpTools: isPersistent,
     });
 
-    const prompt = buildTurnPrompt({
+    let prompt = buildTurnPrompt({
       member,
       swarmState,
       roster,
@@ -790,6 +833,16 @@ export class SwarmDispatcher {
       useMcpTools: isPersistent,
       inlineSystemInstructions: !isPersistent,
     });
+
+    // Preserve official native slash commands (e.g. `/plan`, `/browser`, `/review`, `/goal`, `/grill-me`, `/boost`)
+    // right at line 1 of the prompt on warm sessions so AGY ACP / Codex genuinely triggers its native command!
+    const lastDelta = deltaPosts[deltaPosts.length - 1];
+    if (isPersistent && lastDelta?.authorEngine === 'human' && /^\/([a-z][a-z0-9_-]*)(?:\s|$)/i.test(lastDelta.body || '')) {
+      const cleanedCmd = String(lastDelta.body)
+        .replace(new RegExp(`^(\\/[a-z][a-z0-9_-]*)(?:\\s+@${member.name}\\b|\\s+@all\\b)+`, 'i'), '$1')
+        .trim();
+      prompt = `${cleanedCmd}\n\n${prompt}`;
+    }
 
     const rwLinkedPaths = linkedProjects.filter((l) => l.mode === 'rw').map((l) => l.path);
     // Only grant direct filesystem access (--add-dir / writableRoots) for RW-linked projects

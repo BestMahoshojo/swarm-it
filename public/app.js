@@ -16,6 +16,11 @@ const state = {
   discoveredProjects: { codex: [], agy: [], all: [] },
   importFilter: 'all',
   rolePresets: [],
+  nativePolicies: { agy: [], codex: [] },
+  slashCommands: [],
+  slashSelectedIdx: 0,
+  pendingDangerKey: null,
+  pendingDangerTimer: null,
   suggestedModels: { agy: [], codex: [] },
   git: { isGitRepo: false, hasCommits: false, currentBranch: null },
   activities: {},
@@ -646,6 +651,33 @@ function renderApprovals() {
   }
 }
 
+const ICONS = {
+  gear: '<svg class="icon icon-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>',
+  x: '<svg class="icon icon-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>',
+  pause: '<svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1"></rect><rect x="14" y="4" width="4" height="16" rx="1"></rect></svg>',
+  play: '<svg class="icon icon-sm" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>',
+  stop: '<svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"></rect></svg>',
+  diff: '<svg class="icon icon-sm" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="13"></line><line x1="8" y1="9" x2="16" y2="9"></line><line x1="8" y1="18" x2="16" y2="18"></line></svg>',
+};
+
+function shortPolicyLabel(engine, policyId) {
+  if (!policyId || policyId === 'native') return '';
+  const list = state.nativePolicies?.[engine] || [];
+  const found = list.find((p) => p.id === policyId);
+  if (!found) return policyId;
+  const raw = state.lang === 'zh' ? found.labelZh : found.label;
+  return raw.split(/[（(—]/)[0].trim();
+}
+
+function clearPendingDanger() {
+  if (state.pendingDangerTimer) clearTimeout(state.pendingDangerTimer);
+  state.pendingDangerTimer = null;
+  if (state.pendingDangerKey !== null) {
+    state.pendingDangerKey = null;
+    renderRoster();
+  }
+}
+
 function renderRoster() {
   const activeCount = state.members.filter((m) => m.status !== 'killed').length;
   $('roster-count').textContent = `${activeCount}/${state.swarm?.maxMembers ?? 8}`;
@@ -659,13 +691,18 @@ function renderRoster() {
     const liveActivity = state.activities[m.name] || m.currentActivity;
     const ctxUsage = state.contextUsages[m.name];
     const isLeader = leaderId === m.name;
+    const policyTag = shortPolicyLabel(m.engine, m.nativePolicy);
+    const killKey = `kill:${m.name}`;
+    const abortKey = `abort:${m.name}`;
+    const isKillConfirm = state.pendingDangerKey === killKey;
+    const isAbortConfirm = state.pendingDangerKey === abortKey;
     const card = document.createElement('div');
     card.className = `member-card status-${m.status}`;
     card.innerHTML = `
       <div class="member-top">
         <div class="member-name-wrap">
           <span class="status-dot ${m.status}"></span>
-          <span>@${escapeHtml(m.name)}</span>
+          <span class="member-name-text" title="@${escapeHtml(m.name)}">@${escapeHtml(m.name)}</span>
           ${isLeader ? `<span class="pill pill-xs pill-leader">${escapeHtml(t('leaderBadge'))}</span>` : ''}
         </div>
         <span class="pill pill-xs pill-${escapeHtml(m.engine)}">${escapeHtml(engineLabel(m.engine))}</span>
@@ -677,6 +714,7 @@ function renderRoster() {
         <span>·</span>
         <span>${m.totalTurns}t (${fmtTokens(m.totalInputTokens)}/${fmtTokens(m.totalOutputTokens)})</span>
         ${ctxUsage?.pct != null ? `<span>· ctx ${ctxUsage.pct}%</span>` : ''}
+        ${policyTag ? `<span>· ${escapeHtml(policyTag)}</span>` : ''}
       </div>
       <div class="member-role-line">${escapeHtml(m.role)}${m.forkedFrom ? ` · ${escapeHtml(t('forkedFrom', { src: m.forkedFrom }))}` : ''}</div>
       ${m.status === 'active' && liveActivity ? `<div class="member-activity">${escapeHtml(liveActivity)}</div>` : ''}
@@ -684,15 +722,36 @@ function renderRoster() {
       ${m.lastError ? `<div class="member-error">${escapeHtml(m.lastError)}</div>` : ''}
       <div class="member-actions">
         ${m.status === 'active' ? `<button class="btn btn-primary btn-xs" data-act="steer" data-name="${escapeHtml(m.name)}">${escapeHtml(t('actSteer'))}</button>` : ''}
-        ${m.status === 'active' ? `<button class="btn btn-danger btn-xs" data-act="abort" data-name="${escapeHtml(m.name)}">${escapeHtml(t('actAbort'))}</button>` : ''}
-        ${m.workspaceMode === 'worktree' ? `<button class="btn btn-secondary btn-xs" data-act="diff" data-name="${escapeHtml(m.name)}">${escapeHtml(t('actDiff'))}</button>` : ''}
-        ${m.status !== 'killed' ? `<button class="btn btn-ghost btn-xs" data-act="edit" data-name="${escapeHtml(m.name)}">${escapeHtml(t('actEdit'))}</button>` : ''}
-        ${m.status !== 'killed' ? `<button class="btn btn-ghost btn-xs" data-act="fork" data-name="${escapeHtml(m.name)}">${escapeHtml(t('actFork'))}</button>` : ''}
-        ${m.status === 'waiting' ? `<button class="btn btn-ghost btn-xs" data-act="compact" data-name="${escapeHtml(m.name)}">${escapeHtml(t('actCompact'))}</button>` : ''}
-        ${m.status === 'waiting' ? `<button class="btn btn-ghost btn-xs" data-act="wake" data-name="${escapeHtml(m.name)}">${escapeHtml(t('actWake'))}</button>` : ''}
-        ${m.status === 'waiting' ? `<button class="btn btn-ghost btn-xs" data-act="pause" data-name="${escapeHtml(m.name)}">${escapeHtml(t('actPause'))}</button>` : ''}
-        ${m.status === 'paused' ? `<button class="btn btn-secondary btn-xs" data-act="resume" data-name="${escapeHtml(m.name)}">${escapeHtml(t('actResume'))}</button>` : ''}
-        ${m.status !== 'killed' ? `<button class="btn btn-ghost btn-xs" data-act="kill" data-name="${escapeHtml(m.name)}">${escapeHtml(t('actKill'))}</button>` : ''}
+        ${
+          m.status === 'active'
+            ? `<button class="card-icon-btn danger-hover${isAbortConfirm ? ' confirming' : ''}" data-act="abort" data-name="${escapeHtml(m.name)}" title="${escapeHtml(t('actAbort'))}" aria-label="${escapeHtml(t('actAbort'))}">${isAbortConfirm ? escapeHtml(t('actConfirmAbort')) : ICONS.stop}</button>`
+            : ''
+        }
+        ${
+          m.workspaceMode === 'worktree'
+            ? `<button class="card-icon-btn" data-act="diff" data-name="${escapeHtml(m.name)}" title="${escapeHtml(t('actDiff'))}" aria-label="${escapeHtml(t('actDiff'))}">${ICONS.diff}</button>`
+            : ''
+        }
+        ${
+          m.status !== 'killed'
+            ? `<button class="card-icon-btn" data-act="edit" data-name="${escapeHtml(m.name)}" title="${escapeHtml(t('actEdit'))}" aria-label="${escapeHtml(t('actEdit'))}">${ICONS.gear}</button>`
+            : ''
+        }
+        ${
+          m.status === 'waiting'
+            ? `<button class="card-icon-btn" data-act="pause" data-name="${escapeHtml(m.name)}" title="${escapeHtml(t('actPause'))}" aria-label="${escapeHtml(t('actPause'))}">${ICONS.pause}</button>`
+            : ''
+        }
+        ${
+          m.status === 'paused'
+            ? `<button class="card-icon-btn" data-act="resume" data-name="${escapeHtml(m.name)}" title="${escapeHtml(t('actResume'))}" aria-label="${escapeHtml(t('actResume'))}">${ICONS.play}</button>`
+            : ''
+        }
+        ${
+          m.status !== 'killed'
+            ? `<button class="card-icon-btn danger-hover${isKillConfirm ? ' confirming' : ''}" data-act="kill" data-name="${escapeHtml(m.name)}" title="${escapeHtml(t('actKill'))}" aria-label="${escapeHtml(t('actKill'))}">${isKillConfirm ? escapeHtml(t('actConfirmKill')) : ICONS.x}</button>`
+            : ''
+        }
       </div>
     `;
     list.appendChild(card);
@@ -1233,6 +1292,8 @@ async function bootstrap() {
   state.runningProjects = data.runningProjects || [];
   state.liveStreams = data.liveStreams || {};
   state.contextUsages = data.contextUsages || {};
+  state.nativePolicies = data.nativePolicies || { agy: [], codex: [] };
+  state.slashCommands = data.slashCommands || [];
   state.rolePresets = data.rolePresets || [];
   state.suggestedModels = data.suggestedModels || { agy: [], codex: [] };
   state.git = data.git || state.git;
@@ -1367,12 +1428,28 @@ function connectSse() {
   });
 }
 
+function populateNativePolicySelect(selectId, engine, selected = 'native') {
+  const sel = $(selectId);
+  if (!sel) return;
+  const options = state.nativePolicies?.[engine] || [
+    { id: 'native', label: 'Agent Default', labelZh: '跟随默认设置' },
+  ];
+  sel.innerHTML = options
+    .map(
+      (p) =>
+        `<option value="${escapeHtml(p.id)}">${escapeHtml(state.lang === 'zh' ? p.labelZh : p.label)}</option>`
+    )
+    .join('');
+  sel.value = options.some((p) => p.id === selected) ? selected : 'native';
+}
+
 function updateModelSuggestions() {
   const engine = $('m-engine').value;
   const list = $('model-suggestions');
   const models = state.suggestedModels[engine] || [];
   list.innerHTML = models.map((m) => `<option value="${escapeHtml(m)}"></option>`).join('');
   $('m-model').placeholder = models[0] ? `Default: ${models[0]}` : 'Model ID';
+  populateNativePolicySelect('m-policy', engine, 'native');
   const canWt = state.git.isGitRepo && state.git.hasCommits;
   for (const selId of ['m-workspace', 'f-workspace']) {
     const wtOpt = $(selId)?.querySelector('option[value="worktree"]');
@@ -1380,13 +1457,14 @@ function updateModelSuggestions() {
   }
 }
 
-function updateEditModelSuggestions(resetToDefault = false) {
+function updateEditModelSuggestions(resetToDefault = false, selectedPolicy = null) {
   const engine = $('e-engine').value;
   const models = state.suggestedModels[engine] || [];
   $('edit-model-suggestions').innerHTML = models.map((m) => `<option value="${escapeHtml(m)}"></option>`).join('');
   if (resetToDefault && models[0]) {
     $('e-model').value = models[0];
   }
+  populateNativePolicySelect('e-policy', engine, resetToDefault ? 'native' : selectedPolicy || $('e-policy')?.value || 'native');
 }
 
 // ---- Theme, Language & Split Controls ----
@@ -1509,6 +1587,7 @@ $('settings-form').addEventListener('submit', async (e) => {
       resetBudget: $('cfg-reset-budget').checked,
     });
     state.swarm = res.swarm;
+    if (Array.isArray(res.runningProjects)) state.runningProjects = res.runningProjects;
     renderRoster();
     closeSettingsModal();
     showToast(t('toastSettingsSaved'));
@@ -1644,6 +1723,9 @@ $('btn-project-launch-tab').addEventListener('click', () => {
   handleLaunchProject({ openInNewTab: true });
 });
 
+let pendingProjStopKey = null;
+let pendingProjStopTimer = null;
+
 $('modal-projects-list').addEventListener('click', async (e) => {
   const swBtn = e.target.closest('[data-proj-switch]');
   if (swBtn) {
@@ -1662,7 +1744,19 @@ $('modal-projects-list').addEventListener('click', async (e) => {
     const projectRoot = stopBtn.dataset.projStopRoot || undefined;
     const pid = stopBtn.dataset.projStopPid ? Number(stopBtn.dataset.projStopPid) : undefined;
     const name = stopBtn.dataset.projStopName;
-    if (!confirm(t('confirmStopProject', { name }))) return;
+    if (pendingProjStopKey !== url) {
+      pendingProjStopKey = url;
+      stopBtn.classList.add('confirming');
+      stopBtn.textContent = t('actConfirmStop');
+      clearTimeout(pendingProjStopTimer);
+      pendingProjStopTimer = setTimeout(() => {
+        pendingProjStopKey = null;
+        renderProjectsModal();
+      }, 3500);
+      return;
+    }
+    clearTimeout(pendingProjStopTimer);
+    pendingProjStopKey = null;
     try {
       const res = await api('POST', '/api/projects/stop', { url, projectRoot, pid });
       state.runningProjects = res.projects || [];
@@ -1673,6 +1767,65 @@ $('modal-projects-list').addEventListener('click', async (e) => {
     } catch (err) {
       showToast(err.message);
     }
+  }
+});
+
+// ---- Native OS Folder Picker & Project Rename ----
+
+async function pickFolderIntoInput(inputEl, promptText) {
+  try {
+    const res = await api('POST', '/api/pick-folder', {
+      prompt: promptText || (state.lang === 'zh' ? '选择项目文件夹' : 'Select Project Folder'),
+    });
+    if (!res.cancelled && res.path && inputEl) {
+      inputEl.value = res.path;
+      inputEl.focus();
+    }
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+$('btn-p-browse')?.addEventListener('click', () => {
+  pickFolderIntoInput($('p-path'));
+});
+
+$('btn-link-browse')?.addEventListener('click', () => {
+  pickFolderIntoInput($('link-path-input'));
+});
+
+function openRenameProjectModal() {
+  if (!state.swarm) return;
+  $('rename-project-error').classList.add('hidden');
+  $('rp-name').value = state.swarm.swarmName || '';
+  $('rename-project-backdrop').classList.remove('hidden');
+  $('rp-name').focus();
+  $('rp-name').select();
+}
+
+function closeRenameProjectModal() {
+  $('rename-project-backdrop').classList.add('hidden');
+}
+
+$('btn-rename-project')?.addEventListener('click', openRenameProjectModal);
+$('btn-rename-project-close')?.addEventListener('click', closeRenameProjectModal);
+$('btn-rename-project-cancel')?.addEventListener('click', closeRenameProjectModal);
+$('rename-project-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const errEl = $('rename-project-error');
+  errEl.classList.add('hidden');
+  const nextName = $('rp-name').value.trim();
+  if (!nextName) return;
+  try {
+    const res = await api('PATCH', '/api/swarm', { swarmName: nextName });
+    state.swarm = res.swarm;
+    if (Array.isArray(res.runningProjects)) state.runningProjects = res.runningProjects;
+    renderTopbar();
+    closeRenameProjectModal();
+    showToast(t('toastProjectRenamed', { name: res.swarm.swarmName }));
+  } catch (err) {
+    errEl.textContent = err.message;
+    errEl.classList.remove('hidden');
   }
 });
 
@@ -1783,8 +1936,74 @@ if (composerEl) {
   });
 }
 
+// ---- Slash Command Autocomplete Palette (Native AGY / Codex + Swarm commands) ----
+
+function getMatchingSlashCommands(rawValue) {
+  const m = /^\/([a-z0-9_-]*)$/i.exec(rawValue);
+  if (!m) return [];
+  const q = m[1].toLowerCase();
+  return (state.slashCommands || []).filter((c) => !q || c.name.toLowerCase().startsWith(q));
+}
+
+function hideSlashMenu() {
+  $('slash-menu')?.classList.add('hidden');
+  state.slashSelectedIdx = 0;
+}
+
+function renderSlashMenu() {
+  const menu = $('slash-menu');
+  const input = $('composer-input');
+  if (!menu || !input) return;
+  const matches = getMatchingSlashCommands(input.value);
+  if (matches.length === 0) {
+    hideSlashMenu();
+    return;
+  }
+  if (state.slashSelectedIdx >= matches.length) state.slashSelectedIdx = 0;
+  menu.classList.remove('hidden');
+  menu.innerHTML = matches
+    .slice(0, 10)
+    .map((c, idx) => {
+      const desc = state.lang === 'zh' ? c.descriptionZh || c.description : c.description;
+      const srcPill =
+        c.source === 'agy'
+          ? '<span class="pill pill-xs pill-agy">AGY</span>'
+          : c.source === 'codex'
+            ? '<span class="pill pill-xs pill-codex">Codex</span>'
+            : '<span class="pill pill-xs pill-muted">Native</span>';
+      return `
+        <button type="button" class="slash-item${idx === state.slashSelectedIdx ? ' active' : ''}" data-slash-cmd="${escapeHtml(c.name)}">
+          <span class="slash-item-left">
+            <span class="slash-cmd-name">/${escapeHtml(c.name)}</span>
+            <span class="slash-cmd-desc">${escapeHtml(desc)}</span>
+          </span>
+          ${srcPill}
+        </button>`;
+    })
+    .join('');
+}
+
+function applySlashSelection(cmdName) {
+  const input = $('composer-input');
+  if (!input) return;
+  input.value = `/${cmdName} `;
+  hideSlashMenu();
+  input.focus();
+}
+
+$('slash-menu')?.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-slash-cmd]');
+  if (!btn) return;
+  applySlashSelection(btn.dataset.slashCmd);
+});
+
+$('composer-input')?.addEventListener('input', () => {
+  renderSlashMenu();
+});
+
 $('composer').addEventListener('submit', async (e) => {
   e.preventDefault();
+  hideSlashMenu();
   if (state.uploadPromises.length > 0) {
     await Promise.allSettled([...state.uploadPromises]);
   }
@@ -1803,6 +2022,16 @@ $('composer').addEventListener('submit', async (e) => {
         .map((r) => (r.ok ? `@${r.member} ✓` : `@${r.member} (${r.error})`))
         .join(' · ');
       showToast(t('toastCompacted', { summary: summary || 'OK' }));
+    } else if (res?.forked && res.member) {
+      showToast(
+        t('toastForked', {
+          src: res.member.forkedFrom || 'source',
+          dst: res.member.name,
+          mode: res.nativeForked ? t('nativeForkLabel') : t('freshForkLabel'),
+        })
+      );
+    } else if (res?.command) {
+      showToast(`/${res.command} -> @${res.member?.name || res.target || ''}`);
     }
   } catch (err) {
     showToast(err.message);
@@ -1810,6 +2039,33 @@ $('composer').addEventListener('submit', async (e) => {
 });
 
 $('composer-input').addEventListener('keydown', (e) => {
+  const menu = $('slash-menu');
+  const menuOpen = menu && !menu.classList.contains('hidden');
+  if (menuOpen) {
+    const matches = getMatchingSlashCommands($('composer-input').value).slice(0, 10);
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      state.slashSelectedIdx = (state.slashSelectedIdx + 1) % Math.max(1, matches.length);
+      renderSlashMenu();
+      return;
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      state.slashSelectedIdx = (state.slashSelectedIdx - 1 + matches.length) % Math.max(1, matches.length);
+      renderSlashMenu();
+      return;
+    }
+    if ((e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey)) && matches[state.slashSelectedIdx]) {
+      e.preventDefault();
+      applySlashSelection(matches[state.slashSelectedIdx].name);
+      return;
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      hideSlashMenu();
+      return;
+    }
+  }
   if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
     e.preventDefault();
     $('composer').requestSubmit();
@@ -1902,7 +2158,7 @@ $('roster-list').addEventListener('click', async (e) => {
       $('e-readonly').checked = Boolean(m.readonly);
       $('edit-modal-title').textContent = t('modalEditTitleFor', { name: m.name });
       $('edit-error').classList.add('hidden');
-      updateEditModelSuggestions(false);
+      updateEditModelSuggestions(false, m.nativePolicy || 'native');
       $('edit-modal-backdrop').classList.remove('hidden');
       $('e-name').focus();
       return;
@@ -1927,8 +2183,20 @@ $('roster-list').addEventListener('click', async (e) => {
       );
       return;
     }
-    if (act === 'kill' && !confirm(t('confirmKillMember', { name }))) {
-      return;
+    // Two-step inline confirmation for dangerous member actions (kill / abort)
+    if (act === 'kill' || act === 'abort') {
+      const key = `${act}:${name}`;
+      if (state.pendingDangerKey !== key) {
+        state.pendingDangerKey = key;
+        if (state.pendingDangerTimer) clearTimeout(state.pendingDangerTimer);
+        state.pendingDangerTimer = setTimeout(() => {
+          state.pendingDangerKey = null;
+          renderRoster();
+        }, 3500);
+        renderRoster();
+        return;
+      }
+      clearPendingDanger();
     }
     await api('POST', `/api/members/${encodeURIComponent(name)}/${act}`, {});
     showToast(`${act} -> @${name}`);
@@ -2117,6 +2385,7 @@ $('add-member-form').addEventListener('submit', async (e) => {
       role: $('m-role').value.trim(),
       brief: $('m-brief').value.trim(),
       readonly: $('m-readonly').checked,
+      nativePolicy: $('m-policy')?.value || 'native',
       wakeImmediately: $('m-wake').checked,
     });
     $('add-member-form').reset();
@@ -2147,6 +2416,7 @@ $('edit-member-form').addEventListener('submit', async (e) => {
       role: $('e-role').value.trim(),
       brief: $('e-brief').value.trim(),
       readonly: $('e-readonly').checked,
+      nativePolicy: $('e-policy')?.value || 'native',
     });
     $('edit-modal-backdrop').classList.add('hidden');
     await bootstrap();
@@ -2190,6 +2460,9 @@ document.addEventListener('keydown', (e) => {
     closeModal();
     closeProjectsModal();
     closeSettingsModal();
+    closeRenameProjectModal();
+    hideSlashMenu();
+    clearPendingDanger();
     $('edit-modal-backdrop').classList.add('hidden');
     $('fork-modal-backdrop').classList.add('hidden');
   }
