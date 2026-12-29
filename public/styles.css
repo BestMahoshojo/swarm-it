@@ -1756,14 +1756,14 @@ body.welcome-page {
 
 .welcome-spotlight {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 252px;
+  grid-template-columns: minmax(0, 1fr) 244px;
   gap: 24px;
   align-items: center;
   background: var(--bg-spotlight);
   border: 1px solid var(--border-hairline);
   border-radius: 14px;
-  padding: 24px 28px;
-  margin-bottom: 34px;
+  padding: 20px 26px;
+  margin-bottom: 32px;
 }
 
 @media (max-width: 760px) {
@@ -1787,7 +1787,7 @@ body.welcome-page {
 }
 
 .welcome-spotlight h2 {
-  margin: 0 0 6px 0;
+  margin: 0 0 14px 0;
   font-size: 18px;
   font-weight: 600;
   letter-spacing: -0.015em;
@@ -1810,8 +1810,8 @@ body.welcome-page {
 }
 
 .welcome-spotlight-art {
-  width: 252px;
-  height: 142px;
+  width: 244px;
+  height: 126px;
   border-radius: 10px;
   background: var(--bg-elevated);
   border: 1px solid var(--border-hairline);

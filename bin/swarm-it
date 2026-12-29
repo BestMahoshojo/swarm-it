@@ -246,7 +246,7 @@ function printHelp(topic = null) {
       return;
     }
   }
-  console.log(`🐝 Swarm it v2.5 — Gemini (agy acp) × GPT (codex app-server) Peer Swarm
+  console.log(`◈ Swarm it v2.5 — Gemini (agy acp) × GPT (codex app-server) Peer Swarm
 
 ┌─ Welcome Home & Multi-Pane Console ────────────────────────────────────────────┐
 │  swarmit up                    Open VS Code-style Welcome Home (no cwd setup)  │
@@ -295,7 +295,7 @@ async function cmdHome(flags) {
     });
     const { url, reused } = await server.start();
     if (reused) return;
-    console.log(`\n🐝 Swarm it v2.5 Welcome Launcher running at ${url}`);
+    console.log(`\n◈ Swarm it v2.5 Welcome Launcher running at ${url}`);
     if ((flags.open || flags.o) && !flags['no-open']) openBrowser(url);
     let stopping = false;
     const shutdown = async () => {
@@ -318,8 +318,8 @@ async function cmdHome(flags) {
   if (shouldOpen) openBrowser(openUrl);
   console.log(
     res.alreadyRunning
-      ? `🐝 Swarm it Welcome Home is running at ${res.launcher.url} (pid ${res.launcher.pid})`
-      : `🐝 Swarm it Welcome Home started at ${res.launcher.url} (pid ${res.launcher.pid})`
+      ? `◈ Swarm it Welcome Home is running at ${res.launcher.url} (pid ${res.launcher.pid})`
+      : `◈ Swarm it Welcome Home started at ${res.launcher.url} (pid ${res.launcher.pid})`
   );
   console.log(
     `   Pick, create, or import a project in your browser${shouldOpen ? ' (opened)' : ''} — or run \`swarmit up <dir>\` directly.`
@@ -396,8 +396,8 @@ async function cmdUp(positionalRest, flags) {
     }
     console.log(
       res.alreadyRunning
-        ? `🐝 Swarm it already running for ${res.project.name} at ${res.project.url} (pid ${res.project.pid})`
-        : `🐝 Swarm it started in background for ${res.project.name} at ${res.project.url} (pid ${res.project.pid})`
+        ? `◈ Swarm it already running for ${res.project.name} at ${res.project.url} (pid ${res.project.pid})`
+        : `◈ Swarm it started in background for ${res.project.name} at ${res.project.url} (pid ${res.project.pid})`
     );
     console.log(
       `   Web UI: ${res.project.url}${shouldOpen ? ' (opened)' : ''}   |   TUI: swarmit attach ${res.project.name}   |   Stop: swarmit down ${res.project.name}`
@@ -447,7 +447,7 @@ async function cmdUp(positionalRest, flags) {
   const members = hub.store.listMembers({ includeKilled: false });
   const links = hub.store.listLinkedProjects();
 
-  console.log(`\n🐝 Swarm it v2.5 running for ${state.swarmName}`);
+  console.log(`\n◈ Swarm it v2.5 running for ${state.swarmName}`);
   console.log(`   Project:   ${state.projectRoot}`);
   console.log(`   Dashboard: ${url}`);
   console.log(`   Runtime:   ${state.runtimeMode} (native agent memories & skills enabled)`);

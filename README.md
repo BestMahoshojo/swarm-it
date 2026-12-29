@@ -1,28 +1,63 @@
-# Swarm it v2.5 🐝
+<p align="center">
+  <img src="assets/logo.svg" width="72" height="72" alt="Swarm it" />
+</p>
 
-**Peer-equal, leader-selectable, multi-project local Swarm bridging Google Antigravity (`agy acp` / Gemini) and OpenAI Codex (`codex app-server` / GPT) — without duplicating native agent memory or losing any official agent superpower.**
+<h1 align="center">Swarm it</h1>
 
-Zero runtime npm dependencies. Built on Node.js `node:sqlite`, `node:http` (REST + SSE + Streamable HTTP MCP), and both official persistent bidirectional JSON-RPC runtimes (`agy acp` v1 + `codex app-server` v2).
+<p align="center">
+  <strong>A local multi-agent workspace where Google Antigravity (Gemini) and OpenAI Codex (GPT) collaborate as equals on real projects — without giving up their native capabilities.</strong>
+</p>
+
+<p align="center">
+  Zero runtime dependencies · Built on Node.js <code>node:sqlite</code>, <code>node:http</code>, <code>agy acp</code> &amp; <code>codex app-server</code>
+</p>
 
 ---
 
-## Design Philosophy (v2.5)
+## Why Swarm it?
 
-- **Native Agent Assets Stay Native**: Codex keeps its official `~/.codex/memories/`, skills, plugins, configured MCPs, and OS sandbox; AGY keeps its official skills, plugins, rules, MCPs, `/browser`, and subagents. **Swarm it only maintains the shared team layer**: Shared Message Board, Shared Task Board, Shared Project Memory (`shared.md`), Roster, Worktrees, and Approvals.
-- **Leaderless Peer Mode by Default · Imported Projects Keep Original AI as Leader**: Fresh Swarms default to **Peer Mode (`peers`, no Leader)** so Gemini & Codex collaborate as equals. Projects imported from **Codex (`~/.codex`)** or **Antigravity (`~/.gemini/antigravity`)** via `swarmit import` or the Web UI automatically assign the original AI as default Leader and attach its native session ID.
-- **Dynamic Team Self-Organization & Tunable Limits**: Humans *and* AIs (via `member_add`, `member_fork`, `member_update`, `member_remove`, `leader_set`) can rename AI handles, switch role identities/briefs/models, or retire teammates. Auto-turn limits, max team size, per-turn timeout, and project goals are live-tunable in Web UI (`⚙`), CLI (`swarmit set`), and TUI (`/config`).
-- **True Multi-Pane Tiling (Terminal + Web) + Bilingual & 3-Mode Theme**:
-  - **tmux-Style Terminal TUI (`swarmit attach --split` / `Ctrl+B %` / `"`)**: Tile up to 4 live Swarm Hubs side-by-side, top-bottom, or in a 2×2 grid inside one terminal with CJK alignment, `Ctrl+B z` zoom, `Ctrl+B x` close pane, `Ctrl+B w/i` switch/import, and `Ctrl+B d` detach.
-  - **Calm Studio Web Workspace & VS Code-Style Welcome Home (v2.5)**: Minimal 44px monochrome header, borderless AGY/Codex-inspired sidebars with **drag-to-collapse** (drag all the way to edge to hide; drag back out from the screen edge or click the sidebar icon to restore pre-drag width), floating rounded composer card, segmented inspector rail, **drag-to-close split panes** (2-Col / 2-Row / 2×2 Grid), instant **English / 中文** switcher, **System / Light / Dark** theme toggle, and clean VS Code-inspired Welcome Launcher.
+Modern coding agents are remarkably strong in different ways—Gemini (Antigravity) excels at broad architectural synthesis, multimodal context, and rapid exploration, while GPT (Codex) excels at surgical implementation, deep debugging, and rigorous verification. Yet in daily workflows, each agent still lives in its own isolated chat window and spawns subagents only inside its own ecosystem.
+
+**Swarm it** brings both runtimes into a single shared project workspace so they can read each other's messages, claim shared tasks, share project conclusions, review each other's diffs, and organize teammates dynamically—all while running on their official persistent runtimes.
+
+---
+
+## What You Can Do With It
+
+- **Cross-Model Engineering Teams**: Pair Gemini and Codex inside the same repository—e.g. one designs and audits while the other implements and stress-tests—either as **leaderless peers** or with **any member hot-switched as Leader**.
+- **Isolated Parallel Edits via Git Worktrees**: Assign writers to isolated git worktrees so multiple agents edit concurrently without clobbering each other, then inspect diffs and merge clean branches from the Web UI or CLI.
+- **Continue Existing Codex & Antigravity Projects**: Discover local projects from `~/.codex` and `~/.gemini/antigravity` and import them in one click. Imported projects automatically set the original AI as default Leader and attach its native session.
+- **Run Multiple Projects in Parallel**: Spin up independent Swarm Hubs for backend, frontend, and shared libraries simultaneously, tile up to 4 live projects side-by-side in the **Web Split Workspace** or **tmux-style Terminal TUI**, and grant explicit **read-only (`--ro`)** or **read-write (`--rw`)** cross-project access only when needed.
+- **Steer, Fork, and Approve Live**: Guide a running turn mid-flight without aborting, fork an agent's live session natively to explore an alternative approach, hot-swap models while preserving context, and route tool/command approvals (`auto-safe`, `ask-human`, `auto-all`).
+- **Dynamic Team Self-Organization**: Both humans and AIs (via MCP) can spawn teammates, rename handles, switch role identities (including an optional read-only collaboration advisor), adjust auto-turn limits/timeouts, or retire completed roles.
+
+---
+
+## Design Philosophy
+
+### 1. Shared Team Layer Only — Native Assets Stay Native
+Swarm it intentionally avoids reinventing or shadowing each agent's ecosystem.
+- **Codex** continues using its official `~/.codex/memories/`, skills, plugins, configured MCP servers, and sandbox.
+- **Antigravity (AGY)** continues using its official skills, plugins, rules, MCP servers, browser, and subagents.
+- **Swarm it** maintains *only* the shared collaboration layer: **Shared Message Board**, **Shared Task Board**, **Shared Project Memory (`shared.md`)**, **Roster**, **Git Worktrees**, and the **Approval Queue**.
+
+### 2. Peer-Equal by Default, Flexible Hierarchy on Demand
+Fresh projects start blank—no forced leader, no unsolicited roles, and no `.swarm-it/` files dropped into your directory until you explicitly open or create a project. Start with a Peer Swarm, designate Codex or Gemini as Leader, or switch mid-project without resetting any agent's warm session.
+
+### 3. Official Persistent Protocols, Zero Dependency Overhead
+Instead of wrapping one-shot CLI calls or re-implementing model runners, Swarm it speaks directly to both official persistent JSON-RPC servers (`agy acp` and `codex app-server`) and exposes a standard **Streamable HTTP MCP** endpoint (`/mcp/:token`). The entire orchestrator runs on built-in Node.js modules with zero runtime npm dependencies.
+
+### 4. Calm, Quiet Interface
+The workspace stays out of your way—borderless sidebars that drag all the way to the edge to hide, split panes that drag to resize or close, instant English/中文 switching, System/Light/Dark themes, and a minimal Welcome launcher for jumping across projects.
 
 ---
 
 ## Requirements
 
 - **Node.js >= 22.5** (built-in `node:sqlite`)
-- **Google Antigravity CLI (`agy`)** authenticated (`agy login`)
-- **OpenAI Codex CLI (`codex`)** authenticated (`codex login`)
-- **Git** (optional; required for isolated `worktree` mode)
+- **Google Antigravity CLI (`agy`)** signed in (`agy login`)
+- **OpenAI Codex CLI (`codex`)** signed in (`codex login`)
+- **Git** (optional; required for `worktree` isolation)
 
 ---
 
@@ -32,90 +67,74 @@ Zero runtime npm dependencies. Built on Node.js `node:sqlite`, `node:http` (REST
 git clone https://github.com/BestMahoshojo/swarm-it.git
 cd swarm-it
 npm link    # installs `swarmit` and `swarm-it` globally
-
-# Open the VS Code-style Welcome Home (pick/create/import/split projects — never pollutes cwd!)
-swarmit up
-
-# Or open a specific project directory directly in background + Web UI (blank by default, no leader)
-swarmit up .                     # or: swarmit up ~/code/my-app -p peers
-
-# Or launch & attach right into the tmux-style terminal console (Ctrl+B d detaches cleanly!)
-swarmit up . -A
-
-# Run a second project in parallel (auto-picks next free port)
-swarmit new ../frontend
-
-# Re-attach to any running Swarm from anywhere (or --split to tile all running Swarms!)
-swarmit attach frontend    # short alias: swarmit a frontend
-swarmit attach --split
-
-# Explicitly authorize backend Swarm to read/write frontend (or read-only with --ro)
-swarmit -P backend link ../frontend --rw
-
-# See all parallel running Swarms & quick help
-swarmit ls
-swarmit -help
 ```
-
----
-
-## Everyday CLI Cheat Sheet
 
 ```bash
-# tmux-style interactive console & multi-project lifecycle (add `-P <name|dir>` on any command)
-swarmit up [dir] [-p codex|agy|peers|empty] [-l <name|none>] [-a safe|ask|all] [--allow <dir>[:ro|:rw]] [-d|-A|-o]
-swarmit new [dir] ...                              # alias for `swarmit up`
-swarmit attach [project]                           # attach tmux-style TUI (aliases: a, tui, ui, sw)
-swarmit ls                                         # list all parallel running Swarm projects
-swarmit down [project|all]                         # stop current, named, or all Hubs (alias: kill)
-swarmit open [project]                             # open Web Dashboard
-swarmit -help | swarmit attach -help               # overview or per-command help
-swarmit doctor                                     # check node, agy, codex, git & disk usage
+# Launch the Welcome Home (open, create, import, or split projects without touching cwd)
+swarmit up
 
-# Fast daily collaboration
-swarmit say "Build the auth endpoint and verify"   # posts to board (auto-routes to active Leader)
-swarmit say "@gemini-dev @codex-dev sync schema"   # wake specific peers
-swarmit lead codex-lead | agy-lead | none          # hot-switch Leader (keeps sessions)
-swarmit mem                                        # read Shared Project Memory
-swarmit mem "API uses JWT RS256"                   # append to Shared Project Memory
+# Open a specific project directory in background + Web UI
+swarmit up .                        # blank start (pick roles inside)
+swarmit up ~/code/my-app -p peers   # start with Gemini + Codex peer swarm
 
-# Shared Task Board
-swarmit tasks                                      # list tasks
-swarmit task add "Implement OAuth callback"        # create task
-swarmit task claim 1                               # atomic claim
-swarmit task done 1 "All 12 tests pass"            # mark done
+# Launch and attach directly to the tmux-style terminal console (Ctrl+B d detaches)
+swarmit up . -A
 
-# Roster, Native Fork, Mid-Turn Steer, Hot Model Switch
-swarmit spawn tester codex "Write fuzz tests" -w   # spawn new member in isolated worktree
-swarmit fork codex-lead codex-perf "Profile CPU" -w
-swarmit steer gemini-dev "Keep existing API signature"
-swarmit model gemini-dev gemini-4-neon-xhigh xhigh
+# Import an existing Codex or Antigravity project (original AI becomes default Leader)
+swarmit import
 
-# Opt-in Cross-Project Access
-swarmit link ../shared-lib --ro                    # grant read-only access
-swarmit link ../frontend --rw                      # grant read-write access (files + live Swarm MCP)
-swarmit links                                      # list authorized links
-swarmit unlink frontend                            # revoke access immediately
-
-# Worktrees
-swarmit diff gemini-dev                            # inspect isolated worktree diff
-swarmit merge gemini-dev                           # merge worktree branch into main
-swarmit prune                                      # remove clean inactive worktrees
+# Run multiple projects in parallel and tile them in terminal or Web split view
+swarmit new ../frontend
+swarmit attach --split
 ```
 
 ---
 
-## MCP Tools Exposed to Both AGY & Codex (`/mcp/:token`)
+## Everyday CLI Reference
+
+Add `-P <name|dir>` to target any running project from anywhere. Run `swarmit -help` or `swarmit <cmd> -help` for details.
+
+```bash
+# Lifecycle & Navigation
+swarmit up [dir] [-p empty|peers|codex|agy] [-l <name|none>] [-a safe|ask|all] [-d|-A|-o]
+swarmit attach [project] [--split]                 # tmux-style TUI (aliases: a, tui, ui, sw)
+swarmit ls                                         # list all running Swarm projects
+swarmit open [project]                             # open Web workspace in browser
+swarmit down [project|all]                         # stop one or all running Hubs
+swarmit doctor                                     # verify Node, agy, codex, git & storage
+
+# Collaboration & Control
+swarmit say "Audit auth middleware and add tests"  # post to board (routes to Leader if set)
+swarmit say "@gemini-dev @codex-dev sync schema"   # wake specific members
+swarmit lead <member|none>                         # hot-switch Leader or Peer Mode
+swarmit mem [note]                                 # read or append Shared Project Memory
+swarmit tasks | task add|claim|done                # manage Shared Task Board
+swarmit set --max-turns 20 --timeout 900           # tune Swarm limits live
+
+# Members, Worktrees & Cross-Project Access
+swarmit spawn <name> <agy|codex> "<brief>" [-w]    # add teammate (-w = isolated git worktree)
+swarmit fork <src> <dst> "<brief>" [-w]            # native session/thread fork
+swarmit steer <name> "<guidance>"                  # mid-turn steering without abort
+swarmit model <name> <model-id> [effort]           # hot-switch model keeping session
+swarmit link <other-dir> --ro | --rw               # authorize cross-project access
+swarmit diff|merge|prune [member]                  # inspect, merge, or clean up worktrees
+```
+
+---
+
+## MCP Tools Exposed to Agents (`/mcp/:token`)
 
 | Category | Tools |
 | --- | --- |
 | **Shared Board** | `board_read`, `board_post` |
-| **Shared Project Memory** | `memory_read`, `memory_write` |
-| **Shared Task Board** | `task_list`, `task_create`, `task_claim`, `task_update` |
-| **Roster & Self-Management** | `member_list`, `member_add`, `member_fork`, `member_update`, `member_remove`, `leader_set` |
-| **Authorized Cross-Project** | `project_list`, `project_read`, `project_write` |
+| **Shared Memory** | `memory_read`, `memory_write` |
+| **Task Board** | `task_list`, `task_create`, `task_claim`, `task_update` |
+| **Team & Roles** | `member_list`, `member_add`, `member_fork`, `member_update`, `member_remove`, `leader_set` |
+| **Cross-Project** | `project_list`, `project_read`, `project_write` |
 
-## Tests
+---
+
+## Development
 
 ```bash
 npm test

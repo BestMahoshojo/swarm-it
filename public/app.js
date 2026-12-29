@@ -744,7 +744,6 @@ function renderBoard({ scrollToBottom = false } = {}) {
       <div class="empty-board">
         <h3>${escapeHtml(t('emptyTitle'))}</h3>
         <p>${leaderHint}</p>
-        <p class="small">${escapeHtml(t('emptySub'))}</p>
       </div>
     `;
     return;

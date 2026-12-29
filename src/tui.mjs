@@ -561,7 +561,7 @@ export function renderTuiFrame(rawSt, { cols = 100, rows = 30 } = {}) {
     : `${C.fgBrightYellow}○Sync${C.reset}${C.bgBar}${C.fgWhite}`;
   const pauseTag = focusedPane.swarm?.paused ? ` ${C.fgBrightYellow}[PAUSED]${C.reset}${C.bgBar}${C.fgWhite}` : '';
   const topBar = `${C.bgBar}${C.fgWhite}${padVisible(
-    ` 🐝 Swarm it │ ${winTabs}${splitTag} │ ${leaderStr} │ ${focusedPane.swarm?.approvalMode || 'safe'} │ ${budgetStr} │ ${connStr}${pauseTag}`,
+    ` ◈ Swarm it │ ${winTabs}${splitTag} │ ${leaderStr} │ ${focusedPane.swarm?.approvalMode || 'safe'} │ ${budgetStr} │ ${connStr}${pauseTag}`,
     W
   )}${C.reset}`;
 

@@ -3,7 +3,8 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Swarm it — Peer-Equal Gemini × Codex Swarm</title>
+    <title>Swarm it</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <script>
       (function () {
         try {
@@ -301,7 +302,7 @@
               <input
                 id="steer-input"
                 data-i18n-placeholder="steerPlaceholder"
-                placeholder="Send mid-turn guidance without aborting the session..."
+                placeholder="Steer current turn..."
               />
               <button id="btn-steer-send" class="btn btn-primary btn-xs" data-i18n="sendSteer">Send Steer</button>
               <button id="btn-steer-close" class="btn btn-ghost btn-xs">✕</button>
@@ -314,7 +315,7 @@
                   id="composer-input"
                   rows="2"
                   data-i18n-placeholder="composerPlaceholder"
-                  placeholder="Post to the board... @mention any member, @all, or omit @mention to route to the active Leader (Cmd/Ctrl + Enter to send)"
+                  placeholder="Message the swarm..."
                 ></textarea>
                 <div class="composer-footer">
                   <div class="composer-footer-left">
@@ -375,18 +376,12 @@
                   <button id="btn-shared-cancel" class="btn btn-ghost btn-xs hidden" data-i18n="cancel">Cancel</button>
                 </div>
               </div>
-              <p class="muted tiny" style="margin-bottom:8px" data-i18n="sharedMemHint">
-                Team shared memory only — private memories, skills &amp; MCPs run natively via AGY / Codex.
-              </p>
               <div id="shared-view" class="memory-view markdown-body"></div>
               <textarea id="shared-editor" class="memory-editor hidden"></textarea>
             </div>
 
             <!-- Tab: Cross-Project Links -->
             <div id="tab-links" class="tab-pane">
-              <p class="muted tiny" style="margin-bottom:8px" data-i18n="linksHint">
-                Explicitly authorize this Swarm to read (RO) or read/write (RW) another project’s files, shared memory, board &amp; tasks.
-              </p>
               <form id="link-create-form" class="link-form">
                 <input
                   id="link-path-input"
@@ -536,9 +531,6 @@
 
           <!-- Sub-tab: Import from Codex / AGY -->
           <div id="proj-pane-import" class="hidden" style="display:flex;flex-direction:column;gap:8px">
-            <p class="muted tiny" data-i18n="importHint">
-              Discover local projects from Codex (~/.codex) and Antigravity (~/.gemini/antigravity). Imported projects automatically set the original AI as default Leader.
-            </p>
             <div style="display:flex;gap:6px;align-items:center">
               <button type="button" class="btn btn-secondary btn-xs" data-import-filter="all" data-i18n="importFilterAll">All</button>
               <button type="button" class="btn btn-secondary btn-xs" data-import-filter="codex">Codex</button>

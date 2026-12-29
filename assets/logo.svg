@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="12" y1="8" x2="84" y2="88" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#232329" />
+      <stop offset="100%" stop-color="#0f0f12" />
+    </linearGradient>
+    <linearGradient id="link-a" x1="28" y1="30" x2="68" y2="66" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#60a5fa" />
+      <stop offset="100%" stop-color="#34d399" />
+    </linearGradient>
+  </defs>
+  <!-- Obsidian squircle container -->
+  <rect x="4" y="4" width="88" height="88" rx="22" fill="url(#bg)" stroke="#ffffff" stroke-opacity="0.12" stroke-width="1.5" />
+  <!-- Subtle outer hex ring symbolizing peer-equal swarm lattice -->
+  <path
+    d="M48 20L72 34V62L48 76L24 62V34L48 20Z"
+    stroke="#ffffff"
+    stroke-opacity="0.16"
+    stroke-width="2"
+    stroke-linejoin="round"
+  />
+  <!-- Interconnecting collaborative struts -->
+  <path
+    d="M32 38L64 38M32 38L48 66M64 38L48 66M48 26V48M48 48L32 38M48 48L64 38M48 48V66"
+    stroke="url(#link-a)"
+    stroke-opacity="0.72"
+    stroke-width="2.6"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <!-- Top convergence node (shared board / human) -->
+  <circle cx="48" cy="26" r="5" fill="#f4f4f5" />
+  <!-- Left node: Gemini / AGY -->
+  <circle cx="32" cy="38" r="6.5" fill="#60a5fa" />
+  <circle cx="32" cy="38" r="2.5" fill="#0f172a" fill-opacity="0.35" />
+  <!-- Right node: GPT / Codex -->
+  <circle cx="64" cy="38" r="6.5" fill="#34d399" />
+  <circle cx="64" cy="38" r="2.5" fill="#064e3b" fill-opacity="0.35" />
+  <!-- Center hub core -->
+  <circle cx="48" cy="48" r="4.2" fill="#ffffff" />
+  <!-- Bottom node: collaborative output -->
+  <circle cx="48" cy="66" r="5.5" fill="#f4f4f5" />
+</svg>

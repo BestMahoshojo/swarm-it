@@ -1,14 +1,12 @@
 const WELCOME_I18N = {
   en: {
-    pageTitle: 'Swarm it — Welcome',
-    subtitle: 'Peer-equal Gemini (AGY) × GPT (Codex) multi-project workspace',
-    spotlightEyebrow: 'Multi-Project Swarm',
-    spotlightTitle: 'All your Gemini & Codex teams, in one workspace',
-    spotlightDesc:
-      'Launch isolated project Swarms on demand with blank roles, or import existing Codex and Antigravity sessions with their original AI as Leader.',
+    pageTitle: 'Swarm it',
+    spotlightEyebrow: 'Workspace',
+    spotlightTitleIdle: 'Open or import a project',
+    spotlightTitleLive: '{n} project(s) running',
     spotlightOpen: 'Open Project...',
     spotlightEnterOne: 'Open {name}',
-    spotlightSplitAll: 'Open Split Workspace ({n} live)',
+    spotlightSplitAll: 'Split Workspace ({n})',
     secStart: 'Start',
     startOpen: 'Open Folder...',
     startNew: 'New Project Folder...',
@@ -48,8 +46,8 @@ const WELCOME_I18N = {
     btnRemove: 'Remove from recent',
     btnImport: 'Import',
     liveBadge: 'Live',
-    statusLeft: 'Swarm it v2.5 · {n} running',
-    statusRight: '<code>swarmit up</code> · <code>swarmit attach --split</code> · <code>swarmit down all</code>',
+    statusLeft: 'Swarm it · {n} running',
+    statusRight: 'v2.5',
     themeSystem: 'Auto',
     themeLight: 'Light',
     themeDark: 'Dark',
@@ -59,15 +57,13 @@ const WELCOME_I18N = {
     importedToast: 'Imported {name} from {source}',
   },
   zh: {
-    pageTitle: 'Swarm it — 欢迎',
-    subtitle: 'Gemini (AGY) × GPT (Codex) 平权多项目协作工作台',
-    spotlightEyebrow: '多项目蜂群工作台',
-    spotlightTitle: '在同一工作台编排所有 Gemini 与 Codex 团队',
-    spotlightDesc:
-      '按需为任意目录启动独立 Swarm，新建项目空白进入不擅自划角色；也可一键导入本机 Codex / AGY 项目并自动续接原 AI 为默认主导。',
+    pageTitle: 'Swarm it',
+    spotlightEyebrow: '工作台',
+    spotlightTitleIdle: '打开或导入项目',
+    spotlightTitleLive: '{n} 个项目正在运行',
     spotlightOpen: '打开或新建项目...',
     spotlightEnterOne: '进入 {name}',
-    spotlightSplitAll: '进入多项目分屏（{n} 运行中）',
+    spotlightSplitAll: '多项目分屏（{n}）',
     secStart: '开始',
     startOpen: '打开已有项目...',
     startNew: '新建项目文件夹...',
@@ -107,8 +103,8 @@ const WELCOME_I18N = {
     btnRemove: '从最近记录移除',
     btnImport: '导入',
     liveBadge: '运行中',
-    statusLeft: 'Swarm it v2.5 · {n} 个项目运行中',
-    statusRight: '<code>swarmit up</code> · <code>swarmit attach --split</code> · <code>swarmit down all</code>',
+    statusLeft: 'Swarm it · {n} 运行中',
+    statusRight: 'v2.5',
     themeSystem: '系统',
     themeLight: '白天',
     themeDark: '黑夜',
@@ -270,11 +266,8 @@ function closeProjectModal() {
 function renderStaticText() {
   document.documentElement.lang = state.lang === 'zh' ? 'zh-CN' : 'en';
   document.title = t('pageTitle');
-  $('welcome-subtitle').textContent = t('subtitle');
   $('lbl-refresh').textContent = t('refresh');
   $('spotlight-eyebrow').textContent = t('spotlightEyebrow');
-  $('spotlight-title').textContent = t('spotlightTitle');
-  $('spotlight-desc').textContent = t('spotlightDesc');
   $('sec-start').textContent = t('secStart');
   $('lbl-start-open').textContent = t('startOpen');
   $('lbl-start-new').textContent = t('startNew');
@@ -327,6 +320,7 @@ function renderAll() {
   $('act-open-split').classList.toggle('hidden', nRun < 2);
 
   // Spotlight CTA adapts smoothly to live state
+  $('spotlight-title').textContent = nRun > 0 ? t('spotlightTitleLive', { n: nRun }) : t('spotlightTitleIdle');
   const pri = $('btn-spotlight-primary');
   const sec = $('btn-spotlight-secondary');
   if (nRun >= 2) {
