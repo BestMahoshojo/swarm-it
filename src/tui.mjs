@@ -189,6 +189,7 @@ export const TUI_COMMANDS = [
   '/remove',
   '/steer',
   '/model',
+  '/compact',
   '/config',
   '/mem',
   '/task',
@@ -276,10 +277,12 @@ function buildLeftPaneLines(pane, width, height) {
         const ec = engineColor(m.engine);
         content.push(` ${dot}${crown}${ec}@${m.name}${C.reset} ${C.dim}[${m.engine}]${C.reset}`);
         const act = pane.activities?.[m.name] || m.currentActivity;
+        const ctx = pane.contextUsages?.[m.name];
+        const ctxSuffix = ctx?.pct != null ? ` · ctx ${ctx.pct}%` : '';
         if (m.status === 'active' && act) {
           content.push(`   ${C.fgGreen}⚡ ${act}${C.reset}`);
         } else {
-          content.push(`   ${C.dim}${m.model} · ${m.totalTurns}t${m.readonly ? ' · ro' : ''}${C.reset}`);
+          content.push(`   ${C.dim}${m.model} · ${m.totalTurns}t${m.readonly ? ' · ro' : ''}${ctxSuffix}${C.reset}`);
         }
       }
     }
@@ -399,8 +402,27 @@ function buildBoardPaneLines(pane, width, height, { compactHeader = false, paneL
       for (const wrapped of wrapPlainText(p.body || '', Math.max(10, width - 4))) {
         feedLines.push(`   ${wrapped}`);
       }
+      if (Array.isArray(p.attachments) && p.attachments.length) {
+        const names = p.attachments.map((a) => `[${a.name}]`).join(' ');
+        feedLines.push(`   ${C.dim}${names}${C.reset}`);
+      }
       feedLines.push('');
     }
+  }
+
+  // Live streaming response preview(s)
+  const liveStreams = Object.values(pane.liveStreams || {}).filter((s) => s && !s.done && (s.text || s.tool));
+  for (const s of liveStreams) {
+    const ec = engineColor(s.engine);
+    const toolSuffix = s.tool ? ` ${C.dim}(${s.tool})${C.reset}` : '';
+    feedLines.push(` ${C.fgBrightGreen}●${C.reset} ${C.bold}${ec}@${s.memberName}${C.reset}${toolSuffix}`);
+    if (s.text) {
+      const tail = s.text.length > 600 ? `…${s.text.slice(-600)}` : s.text;
+      for (const wrapped of wrapPlainText(tail, Math.max(10, width - 4))) {
+        feedLines.push(`   ${wrapped}`);
+      }
+    }
+    feedLines.push('');
   }
 
   const maxScroll = Math.max(0, feedLines.length - feedH);
@@ -561,7 +583,7 @@ export function renderTuiFrame(rawSt, { cols = 100, rows = 30 } = {}) {
     : `${C.fgBrightYellow}○Sync${C.reset}${C.bgBar}${C.fgWhite}`;
   const pauseTag = focusedPane.swarm?.paused ? ` ${C.fgBrightYellow}[PAUSED]${C.reset}${C.bgBar}${C.fgWhite}` : '';
   const topBar = `${C.bgBar}${C.fgWhite}${padVisible(
-    ` ◈ Swarm it │ ${winTabs}${splitTag} │ ${leaderStr} │ ${focusedPane.swarm?.approvalMode || 'safe'} │ ${budgetStr} │ ${connStr}${pauseTag}`,
+    ` ◈ Swarm it │ ${winTabs}${splitTag} │ ${leaderStr} │ ${budgetStr} │ ${connStr}${pauseTag}`,
     W
   )}${C.reset}`;
 
@@ -815,6 +837,8 @@ export async function runTui({ project = null, projects = [], url = null, split 
     pane.pendingApprovals = data.pendingApprovals || [];
     pane.linkedProjects = data.linkedProjects || [];
     pane.sharedMemory = data.sharedMemory || { content: '', rev: 1 };
+    pane.liveStreams = data.liveStreams || {};
+    pane.contextUsages = data.contextUsages || {};
     pane.git = data.git || pane.git;
     if (Array.isArray(data.runningProjects)) st.runningProjects = data.runningProjects;
   };
@@ -856,8 +880,16 @@ export async function runTui({ project = null, projects = [], url = null, split 
               if (payload.status !== 'active') delete pane.activities[payload.name];
             } else if (eventName === 'member.activity') {
               pane.activities[payload.memberName] = payload.activity;
+            } else if (eventName === 'member.stream') {
+              if (!pane.liveStreams) pane.liveStreams = {};
+              if (payload.done) delete pane.liveStreams[payload.memberName];
+              else pane.liveStreams[payload.memberName] = payload;
+            } else if (eventName === 'member.context') {
+              if (!pane.contextUsages) pane.contextUsages = {};
+              if (payload?.memberName) pane.contextUsages[payload.memberName] = payload;
             } else if (eventName === 'post.created') {
               if (!pane.posts.some((p) => p.id === payload.id)) pane.posts.push(payload);
+              if (pane.liveStreams && payload.author) delete pane.liveStreams[payload.author];
             } else if (eventName === 'task.updated') {
               const idx = pane.tasks.findIndex((t) => t.id === payload.id);
               if (idx === -1) pane.tasks.push(payload);
@@ -1200,6 +1232,16 @@ export async function runTui({ project = null, projects = [], url = null, split 
       if (!target || !model) throw new Error('Usage: /model <member> <model-id> [effort]');
       const res = await client.updateMember(target, { model, effort });
       setFlash(`Switched @${res.member.name} -> ${res.member.model}`);
+      return;
+    }
+    if (cmd === 'compact') {
+      const targets = rest.map((s) => s.replace(/^@+/, '').toLowerCase()).filter(Boolean);
+      setFlash('Running native /compact...');
+      const res = await client.compact({ targets: targets.length ? targets : null });
+      const summary = (res.results || [])
+        .map((r) => (r.ok ? `@${r.member} ✓` : `@${r.member} (${r.error})`))
+        .join(' · ');
+      setFlash(`/compact: ${summary || 'done'}`, 5000);
       return;
     }
     if (cmd === 'config' || cmd === 'set') {

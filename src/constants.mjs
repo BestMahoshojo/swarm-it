@@ -8,6 +8,7 @@ export const PRIVATE_MEMORY_DIR_NAME = 'private';
 export const SHARED_MEMORY_FILE_NAME = 'shared.md';
 export const LOGS_DIR_NAME = 'logs';
 export const WORKTREES_DIR_NAME = 'worktrees';
+export const ATTACHMENTS_DIR_NAME = 'attachments';
 
 export const DEFAULT_MAX_AUTO_DISPATCHES = 12;
 export const DEFAULT_MAX_MEMBERS = 8;
@@ -17,7 +18,7 @@ export const AGY_STARTUP_GATE_TIMEOUT_MS = 20 * 1000; // 20 seconds
 
 export const VALID_ENGINES = new Set(['agy', 'codex', 'mock']);
 export const VALID_WORKSPACES = new Set(['inherit', 'worktree']);
-export const VALID_APPROVAL_MODES = new Set(['auto-safe', 'ask-human', 'auto-all']);
+export const VALID_APPROVAL_MODES = new Set(['native', 'auto-safe', 'ask-human', 'auto-all']);
 export const VALID_RUNTIME_MODES = new Set(['persistent', 'batch']);
 export const VALID_TASK_STATUSES = new Set(['pending', 'in_progress', 'done', 'blocked']);
 export const VALID_LINK_MODES = new Set(['ro', 'rw']);
@@ -32,6 +33,9 @@ export const PRESET_ALIASES = {
 };
 
 export const APPROVAL_MODE_ALIASES = {
+  native: 'native',
+  default: 'native',
+  agent: 'native',
   safe: 'auto-safe',
   ask: 'ask-human',
   human: 'ask-human',
@@ -95,7 +99,7 @@ export const ROLE_PRESETS = [
 ];
 
 export function resolveApprovalMode(raw) {
-  const key = String(raw || 'auto-safe').trim().toLowerCase();
+  const key = String(raw || 'native').trim().toLowerCase();
   return APPROVAL_MODE_ALIASES[key] || key;
 }
 
@@ -274,6 +278,7 @@ export function getStatePaths(projectRoot) {
     privateMemoryDir,
     logsDir: path.join(stateDir, LOGS_DIR_NAME),
     worktreesDir: path.join(stateDir, WORKTREES_DIR_NAME),
+    attachmentsDir: path.join(stateDir, ATTACHMENTS_DIR_NAME),
   };
 }
 

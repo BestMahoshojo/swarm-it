@@ -4,7 +4,12 @@ function formatPosts(posts) {
     .map((p) => {
       const mentions = p.mentions?.length ? ` -> ${p.mentions.map((m) => `@${m}`).join(' ')}` : '';
       const header = `[#${p.id}] @${p.author} (${p.authorEngine})${mentions} · ${p.createdAt}`;
-      return `${header}\n${p.body}`;
+      const attLines = Array.isArray(p.attachments) && p.attachments.length
+        ? `\nAttachments:\n${p.attachments
+            .map((a) => `- ${a.name} (${a.mimeType || a.kind || 'file'}) -> \`${a.path}\``)
+            .join('\n')}`
+        : '';
+      return `${header}\n${p.body}${attLines}`;
     })
     .join('\n\n---\n\n');
 }
@@ -93,12 +98,13 @@ export function buildSystemInstructions({ member, swarmState, linkedProjects = [
     ...toolGuide,
     ``,
     `## Collaboration Discipline`,
-    `1. Leverage your full official native capabilities (native private memory, skills, plugins, other MCPs, browser, tests) naturally.`,
-    `2. Only \`@mention\` a teammate when they must wake up and act; never post empty acknowledgements.`,
-    `3. If a technical disagreement does not converge after 2 back-and-forth rounds, escalate concisely to the Leader or human instead of looping.`,
-    `4. Promote only verified facts, interfaces, and settled decisions into Shared Project Memory.`,
-    `5. Never touch external projects unless explicitly listed under Authorized Linked Projects (and respect \`ro\` vs \`rw\`).`,
-    `6. End your turn by posting your concise result via \`board_post\` (if omitted, your final response will be auto-posted).`,
+    `1. Use your official native capabilities (private memory, skills, plugins, MCPs, browser, tests, context compaction) directly — never duplicate them inside shared memory.`,
+    `2. **No ping-pong**: Only \`@mention\` a teammate when they must execute a concrete next action. Never \`@mention\` just to acknowledge, thank, or say "LGTM". Stop cleanly when your work is done.`,
+    `3. **Non-overlapping edits**: Check \`task_list\` and call \`task_claim\` before editing. If sharing an \`inherit\` workspace with another writer, state target files upfront on the board (or work in an isolated \`worktree\`).`,
+    `4. **Bounded disagreement**: If a technical disagreement does not converge after 2 back-and-forth rounds, summarize options concisely and escalate to the Leader or human instead of looping.`,
+    `5. **Clean shared memory**: Promote only verified facts, settled contracts, and architecture decisions into Shared Project Memory (\`shared.md\`).`,
+    `6. **Project boundaries**: Never read or edit external projects unless listed under Authorized Linked Projects (strictly respect \`ro\` vs \`rw\`).`,
+    `7. End your turn by posting your concise, evidence-backed result via \`board_post\` (if omitted, your final response will be auto-posted).`,
   ].join('\n');
 }
 

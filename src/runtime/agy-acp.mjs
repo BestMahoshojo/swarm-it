@@ -1,6 +1,10 @@
 import fs from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import { AGY_STARTUP_GATE_TIMEOUT_MS, DEFAULT_TURN_TIMEOUT_MS } from '../constants.mjs';
 import { JsonRpcProcess } from './jsonrpc.mjs';
+
+const MAX_INLINE_MEDIA_BYTES = 15 * 1024 * 1024;
+const MAX_INLINE_TEXT_BYTES = 256 * 1024;
 
 // Serialize macOS `agy acp` initialize calls so concurrent token refreshes never collide in Keychain.
 let acpStartupTail = Promise.resolve();
@@ -69,17 +73,70 @@ function normalizeModeKey(s) {
     .replace(/[-_\s]/g, '');
 }
 
+function isLikelyTextMime(mimeType, name = '') {
+  const m = String(mimeType || '').toLowerCase();
+  if (m.startsWith('text/')) return true;
+  if (/(json|xml|yaml|yml|javascript|typescript|markdown|csv|sh|sql)/.test(m)) return true;
+  return /\.(txt|md|json|yaml|yml|toml|js|mjs|cjs|ts|tsx|jsx|py|go|rs|java|c|cpp|h|hpp|css|html|xml|csv|sql|sh|log|env)$/i.test(
+    name
+  );
+}
+
+function buildAgyPromptBlocks(prompt, attachments = [], promptCaps = null) {
+  const blocks = [{ type: 'text', text: String(prompt || '') }];
+  if (!Array.isArray(attachments) || attachments.length === 0) return blocks;
+  const allowImage = promptCaps ? Boolean(promptCaps.image) : true;
+  const allowAudio = promptCaps ? Boolean(promptCaps.audio) : true;
+  const allowEmbedded = promptCaps ? Boolean(promptCaps.embeddedContext) : true;
+
+  for (const att of attachments) {
+    if (!att?.path || !fs.existsSync(att.path)) continue;
+    try {
+      const stat = fs.statSync(att.path);
+      if (!stat.isFile()) continue;
+      if (att.kind === 'image' && allowImage && stat.size <= MAX_INLINE_MEDIA_BYTES) {
+        const buf = fs.readFileSync(att.path);
+        blocks.push({
+          type: 'image',
+          data: buf.toString('base64'),
+          mimeType: att.mimeType || 'image/png',
+        });
+      } else if (att.kind === 'audio' && allowAudio && stat.size <= MAX_INLINE_MEDIA_BYTES) {
+        const buf = fs.readFileSync(att.path);
+        blocks.push({
+          type: 'audio',
+          data: buf.toString('base64'),
+          mimeType: att.mimeType || 'audio/wav',
+        });
+      } else if (allowEmbedded && isLikelyTextMime(att.mimeType, att.name) && stat.size <= MAX_INLINE_TEXT_BYTES) {
+        const text = fs.readFileSync(att.path, 'utf8');
+        blocks.push({
+          type: 'resource',
+          resource: {
+            uri: pathToFileURL(att.path).href,
+            mimeType: att.mimeType || 'text/plain',
+            text,
+          },
+        });
+      }
+    } catch {
+      // Skip unreadable attachment; file path remains listed in prompt text
+    }
+  }
+  return blocks;
+}
+
 /**
  * Persistent Antigravity ACP v1 runtime for a single Swarm member.
- * Preserves all native AGY capabilities (skills, plugins, MCPs, browser, subagents,
- * fork, live permissions, hot model switching).
+ * Defers permissions, context management (/compact), skills, plugins, MCPs, browser,
+ * subagents, and session fork directly to AGY's official native settings & runtime.
  */
 export class AgyAcpRuntime {
-  constructor({ cwd, env = {}, approvalMode = 'auto-safe', readonly = false, additionalDirs = [] } = {}) {
+  constructor({ cwd, env = {}, approvalMode = 'native', readonly = false, additionalDirs = [] } = {}) {
     this.engine = 'agy';
     this.cwd = cwd;
     this.env = env;
-    this.approvalMode = approvalMode;
+    this.approvalMode = approvalMode || 'native';
     this.readonly = readonly;
     this.additionalDirs = [...new Set(additionalDirs)].sort();
 
@@ -88,6 +145,9 @@ export class AgyAcpRuntime {
     this.currentModel = null;
     this.currentMode = null;
     this.availableModes = [];
+    this.promptCapabilities = null;
+    this._appliedApprovalMode = this.approvalMode;
+    this._appliedReadonly = this.readonly;
     this.turnActive = false;
     this._turnCallbacks = null;
   }
@@ -98,8 +158,6 @@ export class AgyAcpRuntime {
 
   async _ensureProcess() {
     if (this.isAlive) return;
-    // Never pass process-wide --dangerously-skip-permissions so live switches between
-    // auto-all / auto-safe / ask-human always work on warm AGY sessions.
     const args = ['acp', '--stdio'];
     for (const dir of this.additionalDirs) {
       args.push('--add-dir', dir);
@@ -117,15 +175,16 @@ export class AgyAcpRuntime {
           this.turnActive = false;
         },
       });
-      await this.rpc.request(
+      const initRes = await this.rpc.request(
         'initialize',
         {
           protocolVersion: 1,
           clientCapabilities: {},
-          clientInfo: { name: 'swarm-it', version: '2.0.0' },
+          clientInfo: { name: 'swarm-it', version: '1.0.0' },
         },
         30000
       );
+      this.promptCapabilities = initRes?.agentCapabilities?.promptCapabilities || null;
     } finally {
       gate.release();
     }
@@ -137,14 +196,19 @@ export class AgyAcpRuntime {
     const toolCall = params.toolCall || {};
     const options = Array.isArray(params.options) ? params.options : [];
 
+    const allowAlways = findAcpOption(options, (o) => /allow_always/i.test(o.kind || o.optionId || ''));
     const allowOnce =
-      findAcpOption(options, (o) => /allow_once|allow/i.test(o.kind || o.optionId || o.name || '')) ||
+      findAcpOption(options, (o) => /allow_once/i.test(o.kind || o.optionId || '')) ||
+      findAcpOption(
+        options,
+        (o) => !/allow_always/i.test(o.kind || o.optionId || '') && /allow/i.test(o.kind || o.optionId || o.name || '')
+      ) ||
+      options.find((o) => o !== allowAlways && !/reject|deny/i.test(o.kind || o.optionId || o.name || '')) ||
       options[0] ||
       null;
-    const allowAlways = findAcpOption(options, (o) => /allow_always/i.test(o.kind || o.optionId || ''));
     const rejectOnce = findAcpOption(options, (o) => /reject_once|reject|deny/i.test(o.kind || o.optionId || o.name || ''));
 
-    // Swarm's own MCP tools always execute seamlessly
+    // Swarm's own coordination MCP tools always execute seamlessly
     if (isSwarmMcpToolCall(toolCall) && (allowAlways || allowOnce)) {
       return {
         outcome: {
@@ -154,7 +218,8 @@ export class AgyAcpRuntime {
       };
     }
 
-    const mode = this._turnCallbacks?.approvalMode || this.approvalMode;
+    // Legacy explicit overrides if configured; default 'native' defers directly to AGY's own prompt/options
+    const mode = this._turnCallbacks?.approvalMode || this.approvalMode || 'native';
     if (
       (mode === 'auto-all' || (mode === 'auto-safe' && (!this.readonly || isSafeAgyTool(toolCall)))) &&
       allowOnce
@@ -202,8 +267,8 @@ export class AgyAcpRuntime {
       return { outcome: { outcome: 'cancelled' } };
     }
 
-    return allowOnce
-      ? { outcome: { outcome: 'selected', optionId: allowOnce.optionId } }
+    return rejectOnce
+      ? { outcome: { outcome: 'selected', optionId: rejectOnce.optionId } }
       : { outcome: { outcome: 'cancelled' } };
   }
 
@@ -224,7 +289,21 @@ export class AgyAcpRuntime {
             : '';
       if (text) {
         cb.textChunks.push(text);
+        cb.onStream?.({ kind: 'text', delta: text });
         cb.onActivity?.('Writing response...');
+      }
+      return;
+    }
+
+    if (kind === 'agent_thought_chunk') {
+      const text =
+        typeof u.content?.text === 'string'
+          ? u.content.text
+          : typeof u.text === 'string'
+            ? u.text
+            : '';
+      if (text) {
+        cb.onStream?.({ kind: 'thought', delta: text });
       }
       return;
     }
@@ -232,7 +311,9 @@ export class AgyAcpRuntime {
     if (kind === 'tool_call' || kind === 'tool_call_update') {
       const label = u.title || u.name || 'tool';
       const st = u.status ? `(${u.status})` : '';
-      cb.onActivity?.(`tool${st}: ${String(label).slice(0, 72)}`);
+      const line = `tool${st}: ${String(label).slice(0, 72)}`;
+      cb.onStream?.({ kind: 'tool', label: line });
+      cb.onActivity?.(line);
       return;
     }
 
@@ -240,6 +321,9 @@ export class AgyAcpRuntime {
       const usage = u.usage || u;
       if (usage.inputTokens != null) cb.usage.inputTokens = Number(usage.inputTokens);
       if (usage.outputTokens != null) cb.usage.outputTokens = Number(usage.outputTokens);
+      if (u.used != null && u.size != null && Number(u.size) > 0) {
+        cb.onContextUsage?.({ used: Number(u.used), size: Number(u.size) });
+      }
     }
   }
 
@@ -256,9 +340,15 @@ export class AgyAcpRuntime {
       }
     }
 
-    const desiredMode = readonly ? 'plan' : approvalMode === 'ask-human' ? 'default' : 'accept-edits';
-    const desiredNorm = normalizeModeKey(desiredMode);
-    if (desiredNorm !== normalizeModeKey(this.currentMode)) {
+    // In 'native' mode, keep AGY's own configured mode untouched unless the role is explicitly readonly ('plan')
+    let desiredMode = null;
+    if (readonly) desiredMode = 'plan';
+    else if (approvalMode === 'ask-human') desiredMode = 'default';
+    else if (approvalMode === 'auto-safe') desiredMode = 'auto';
+    else if (approvalMode === 'auto-all') desiredMode = 'accept-edits';
+
+    if (desiredMode && normalizeModeKey(desiredMode) !== normalizeModeKey(this.currentMode)) {
+      const desiredNorm = normalizeModeKey(desiredMode);
       const match = this.availableModes.find((m) => {
         const norm = normalizeModeKey(m.id);
         return norm === desiredNorm || norm.includes(desiredNorm);
@@ -277,12 +367,31 @@ export class AgyAcpRuntime {
     }
   }
 
-  async ensureSession({ member, hubUrl, systemPromptAppend, approvalMode, additionalDirs = [], onSessionOpen }) {
-    this.approvalMode = approvalMode || this.approvalMode;
-    this.readonly = Boolean(member.readonly);
+  async ensureSession({
+    member,
+    hubUrl,
+    systemPromptAppend,
+    approvalMode,
+    additionalDirs = [],
+    allowCreate = true,
+    onSessionOpen,
+  }) {
+    const nextApprovalMode = approvalMode || this.approvalMode || 'native';
+    const nextReadonly = Boolean(member.readonly);
+    const policyResetNeeded =
+      this.isAlive &&
+      !this.turnActive &&
+      ((this._appliedApprovalMode !== nextApprovalMode && nextApprovalMode === 'native') ||
+        (this._appliedReadonly && !nextReadonly && nextApprovalMode === 'native'));
+    this.approvalMode = nextApprovalMode;
+    this.readonly = nextReadonly;
     const nextDirs = [...new Set(additionalDirs)].sort();
-    // If linked project directories changed while idle, recycle process cleanly and resume sessionId
-    if (this.isAlive && !this.turnActive && JSON.stringify(nextDirs) !== JSON.stringify(this.additionalDirs)) {
+    // Recycle process cleanly when linked dirs change or when returning to native mode so AGY's own default mode is restored
+    if (
+      this.isAlive &&
+      !this.turnActive &&
+      (policyResetNeeded || JSON.stringify(nextDirs) !== JSON.stringify(this.additionalDirs))
+    ) {
       const savedSession = this.sessionId || member.sessionId;
       await this.close();
       this.additionalDirs = nextDirs;
@@ -290,6 +399,8 @@ export class AgyAcpRuntime {
     } else {
       this.additionalDirs = nextDirs;
     }
+    this._appliedApprovalMode = this.approvalMode;
+    this._appliedReadonly = this.readonly;
     await this._ensureProcess();
 
     if (this.sessionId) {
@@ -335,6 +446,13 @@ export class AgyAcpRuntime {
     }
 
     if (!this.sessionId) {
+      if (!allowCreate) {
+        throw new Error(
+          member.sessionId
+            ? `Failed to resume AGY session "${member.sessionId}" for compaction.`
+            : `Member "@${member.name}" has no active AGY session to compact yet.`
+        );
+      }
       res = await this.rpc.request(
         'session/new',
         {
@@ -377,18 +495,84 @@ export class AgyAcpRuntime {
     return res?.sessionId || null;
   }
 
+  /**
+   * Trigger AGY's official native `/compact` command directly on the warm session.
+   */
+  async compact({
+    member,
+    hubUrl,
+    systemPromptAppend,
+    approvalMode = 'native',
+    additionalDirs = [],
+    onSessionOpen = null,
+    onActivity = () => {},
+    onContextUsage = () => {},
+    onApprovalRequest = null,
+  }) {
+    if (this.turnActive) {
+      throw new Error(`Member "@${member.name}" is currently running a turn.`);
+    }
+    await this.ensureSession({
+      member,
+      hubUrl,
+      systemPromptAppend,
+      approvalMode,
+      additionalDirs,
+      allowCreate: false,
+      onSessionOpen,
+    });
+    const cb = {
+      textChunks: [],
+      usage: { inputTokens: 0, outputTokens: 0 },
+      approvalMode,
+      onActivity,
+      onStream: () => {},
+      onContextUsage,
+      onApprovalRequest,
+    };
+    this._turnCallbacks = cb;
+    this.turnActive = true;
+    try {
+      onActivity('Compacting context (native AGY /compact)...');
+      const res = await this.rpc.request(
+        'session/prompt',
+        {
+          sessionId: this.sessionId,
+          prompt: [{ type: 'text', text: '/compact' }],
+        },
+        120000
+      );
+      if (res?.stopReason === 'cancelled') {
+        throw new Error('Compaction cancelled.');
+      }
+      return {
+        ok: true,
+        engine: 'agy',
+        native: true,
+        sessionId: this.sessionId,
+        summary: cb.textChunks.join('').trim() || 'Compacted via native AGY /compact.',
+      };
+    } finally {
+      this.turnActive = false;
+      this._turnCallbacks = null;
+    }
+  }
+
   async runTurn({
     member,
     hubUrl,
     systemPromptAppend,
     prompt,
-    approvalMode = 'auto-safe',
+    attachments = [],
+    approvalMode = 'native',
     additionalDirs = [],
     timeoutMs = DEFAULT_TURN_TIMEOUT_MS,
     logPath = null,
     signal = null,
     onSessionOpen = null,
     onActivity = () => {},
+    onStream = () => {},
+    onContextUsage = () => {},
     onApprovalRequest = null,
   }) {
     if (signal?.aborted) {
@@ -416,6 +600,8 @@ export class AgyAcpRuntime {
         usage: { inputTokens: 0, outputTokens: 0 },
         approvalMode,
         onActivity,
+        onStream,
+        onContextUsage,
         onApprovalRequest,
       };
       this._turnCallbacks = cb;
@@ -430,11 +616,12 @@ export class AgyAcpRuntime {
 
       try {
         onActivity('Connected (Gemini / AGY ACP)');
+        const promptBlocks = buildAgyPromptBlocks(prompt, attachments, this.promptCapabilities);
         const res = await this.rpc.request(
           'session/prompt',
           {
             sessionId: this.sessionId,
-            prompt: [{ type: 'text', text: prompt }],
+            prompt: promptBlocks,
           },
           timeoutMs
         );
@@ -483,7 +670,6 @@ export class AgyAcpRuntime {
     if (!this.isAlive || !this.sessionId || !this.turnActive) {
       throw new Error('AGY member has no active ACP turn to steer.');
     }
-    // ACP requires a JSON-RPC request (with id) for session/prompt; fire and confirm acceptance or error.
     const reqPromise = this.rpc.request(
       'session/prompt',
       {
@@ -492,7 +678,6 @@ export class AgyAcpRuntime {
       },
       DEFAULT_TURN_TIMEOUT_MS
     );
-    // Do not block the steer HTTP response for the entire turn, but catch immediate RPC rejections (e.g. -32601/-32602).
     const earlyCheck = await Promise.race([
       reqPromise.then(() => ({ settled: true })).catch((err) => ({ error: err })),
       new Promise((r) => setTimeout(() => r({ accepted: true }), 250)),

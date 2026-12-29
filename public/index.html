@@ -265,18 +265,6 @@
                 <span data-i18n="leaderLabel">Leader</span>
                 <select id="leader-select"></select>
               </label>
-              <label
-                class="rail-control-row"
-                data-i18n-title="approvalsTitle"
-                title="Interactive approval routing for native agent actions"
-              >
-                <span data-i18n="approvalsLabel">Approvals</span>
-                <select id="approval-mode-select">
-                  <option value="auto-safe" data-i18n="approvalAutoSafe">Auto-Safe</option>
-                  <option value="ask-human" data-i18n="approvalAskHuman">Ask Human</option>
-                  <option value="auto-all" data-i18n="approvalAutoAll">Auto-All</option>
-                </select>
-              </label>
               <div class="rail-control-row" style="padding-top:2px">
                 <span id="git-badge" class="tiny muted" style="font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
                 <span id="post-count" class="tiny muted" style="white-space:nowrap">0 posts</span>
@@ -293,7 +281,10 @@
 
           <!-- Center Panel: Spacious Editorial Canvas + Floating Composer -->
           <section class="panel panel-board">
-            <div id="board-feed" class="board-feed"></div>
+            <div id="board-feed" class="board-feed">
+              <div id="board-posts" class="board-posts"></div>
+              <div id="board-streams" class="board-streams"></div>
+            </div>
 
             <div id="live-activity-bar" class="live-activity-bar hidden"></div>
 
@@ -310,7 +301,9 @@
 
             <div class="composer-wrap">
               <form id="composer" class="composer">
+                <input id="composer-file-input" type="file" multiple class="hidden" />
                 <div id="mention-chips" class="mention-chips"></div>
+                <div id="composer-attachments" class="composer-attachments hidden"></div>
                 <textarea
                   id="composer-input"
                   rows="2"
@@ -319,6 +312,19 @@
                 ></textarea>
                 <div class="composer-footer">
                   <div class="composer-footer-left">
+                    <button
+                      id="btn-attach"
+                      type="button"
+                      class="icon-btn"
+                      data-i18n-title="attachTitle"
+                      title="Attach file or image"
+                      aria-label="Attach file or image"
+                    >
+                      <svg class="icon" viewBox="0 0 24 24">
+                        <line x1="12" y1="5" x2="12" y2="19"></line>
+                        <line x1="5" y1="12" x2="19" y2="12"></line>
+                      </svg>
+                    </button>
                     <span id="composer-route-hint" class="tiny muted"></span>
                   </div>
                   <button
@@ -498,23 +504,14 @@
                 </select>
               </label>
               <label>
-                <span data-i18n="approvalsLabel">Approvals</span>
-                <select id="p-approval-mode">
-                  <option value="auto-safe" data-i18n="approvalAutoSafe">Auto-Safe</option>
-                  <option value="ask-human" data-i18n="approvalAskHuman">Ask Human</option>
-                  <option value="auto-all" data-i18n="approvalAutoAll">Auto-All</option>
+                <span data-i18n="fieldAutoLink">Cross-Project Link</span>
+                <select id="p-link-mode">
+                  <option value="none" data-i18n="optLinkNone">Do not link</option>
+                  <option value="ro" data-i18n="optLinkRo">Link Read-Only (RO)</option>
+                  <option value="rw" data-i18n="optLinkRw">Link Read-Write (RW)</option>
                 </select>
               </label>
             </div>
-
-            <label>
-              <span data-i18n="fieldAutoLink">Cross-Project Link</span>
-              <select id="p-link-mode">
-                <option value="none" data-i18n="optLinkNone">Do not link</option>
-                <option value="ro" data-i18n="optLinkRo">Link Read-Only (RO)</option>
-                <option value="rw" data-i18n="optLinkRw">Link Read-Write (RW)</option>
-              </select>
-            </label>
 
             <div id="project-modal-error" class="error-text hidden"></div>
 
@@ -551,20 +548,10 @@
           <button id="btn-settings-close" class="btn btn-ghost btn-xs">✕</button>
         </div>
         <form id="settings-form" class="modal-body">
-          <div class="form-grid">
-            <label>
-              <span data-i18n="fieldSwarmName">Swarm Display Name</span>
-              <input id="cfg-name" required />
-            </label>
-            <label>
-              <span data-i18n="approvalsLabel">Approvals</span>
-              <select id="cfg-approvals">
-                <option value="auto-safe" data-i18n="approvalAutoSafe">Auto-Safe</option>
-                <option value="ask-human" data-i18n="approvalAskHuman">Ask Human</option>
-                <option value="auto-all" data-i18n="approvalAutoAll">Auto-All</option>
-              </select>
-            </label>
-          </div>
+          <label>
+            <span data-i18n="fieldSwarmName">Swarm Display Name</span>
+            <input id="cfg-name" required />
+          </label>
 
           <div class="form-grid">
             <label>

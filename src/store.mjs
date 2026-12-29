@@ -43,6 +43,7 @@ export class SwarmStore {
     fs.mkdirSync(this.paths.privateMemoryDir, { recursive: true });
     fs.mkdirSync(this.paths.logsDir, { recursive: true });
     fs.mkdirSync(this.paths.worktreesDir, { recursive: true });
+    fs.mkdirSync(this.paths.attachmentsDir, { recursive: true });
 
     this.db = new DatabaseSync(this.paths.dbPath);
     this.db.exec('PRAGMA journal_mode = WAL;');
@@ -134,10 +135,21 @@ export class SwarmStore {
         author TEXT NOT NULL,
         author_engine TEXT NOT NULL,
         mentions_json TEXT NOT NULL DEFAULT '[]',
+        attachments_json TEXT NOT NULL DEFAULT '[]',
         topic TEXT,
         body TEXT NOT NULL,
         turn_id INTEGER,
         kind TEXT NOT NULL DEFAULT 'chat',
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS attachments (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        path TEXT NOT NULL,
         created_at TEXT NOT NULL
       );
 
@@ -218,15 +230,24 @@ export class SwarmStore {
   }
 
   _migrateSchema() {
-    // Seamless upgrade for v0.1 databases missing new columns
-    const cols = new Set(
+    // Seamless upgrade for older databases missing new columns
+    const memberCols = new Set(
       this.db
         .prepare('PRAGMA table_info(members)')
         .all()
         .map((r) => r.name)
     );
-    if (!cols.has('forked_from')) {
+    if (!memberCols.has('forked_from')) {
       this.db.exec('ALTER TABLE members ADD COLUMN forked_from TEXT');
+    }
+    const postCols = new Set(
+      this.db
+        .prepare('PRAGMA table_info(posts)')
+        .all()
+        .map((r) => r.name)
+    );
+    if (!postCols.has('attachments_json')) {
+      this.db.exec("ALTER TABLE posts ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'");
     }
   }
 
@@ -234,7 +255,7 @@ export class SwarmStore {
     const projectName = options.swarmName || path.basename(this.paths.projectRoot);
     const approvalMode = VALID_APPROVAL_MODES.has(options.approvalMode)
       ? options.approvalMode
-      : 'auto-safe';
+      : 'native';
     const defaults = [
       ['project_root', this.paths.projectRoot],
       ['swarm_name', projectName],
@@ -375,7 +396,7 @@ export class SwarmStore {
       swarmGoal: this.getMeta('swarm_goal', ''),
       projectRoot: this.paths.projectRoot,
       leaderMemberId: leaderId,
-      approvalMode: this.getMeta('approval_mode', 'auto-safe'),
+      approvalMode: this.getMeta('approval_mode', 'native'),
       runtimeMode: this.getMeta('runtime_mode', 'persistent'),
       isolateCodexMemories: this.getMeta('isolate_codex_memories', '0') === '1',
       paused: this.getMeta('paused') === '1',
@@ -441,7 +462,7 @@ export class SwarmStore {
     isolateCodexMemories,
   } = {}) {
     if (approvalMode !== undefined && !VALID_APPROVAL_MODES.has(approvalMode)) {
-      throw new Error(`Invalid approvalMode "${approvalMode}". Use: auto-safe, ask-human, auto-all.`);
+      throw new Error(`Invalid approvalMode "${approvalMode}". Use: native, auto-safe, ask-human, auto-all.`);
     }
     const ev = this._transaction(() => {
       if (typeof paused === 'boolean') {
@@ -1096,6 +1117,121 @@ export class SwarmStore {
     return { unlinked: found };
   }
 
+  // ---- Attachments (Images, Audio, Files) ----
+
+  _inferMimeAndKind(filename, explicitMime = '') {
+    const ext = path.extname(String(filename || '')).toLowerCase();
+    const extMap = {
+      '.png': 'image/png',
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.webp': 'image/webp',
+      '.gif': 'image/gif',
+      '.bmp': 'image/bmp',
+      '.svg': 'image/svg+xml',
+      '.wav': 'audio/wav',
+      '.mp3': 'audio/mpeg',
+      '.m4a': 'audio/mp4',
+      '.ogg': 'audio/ogg',
+      '.pdf': 'application/pdf',
+      '.json': 'application/json',
+      '.md': 'text/markdown',
+      '.txt': 'text/plain',
+      '.csv': 'text/csv',
+      '.html': 'text/html',
+      '.css': 'text/css',
+      '.js': 'text/javascript',
+      '.mjs': 'text/javascript',
+      '.ts': 'text/typescript',
+      '.py': 'text/x-python',
+    };
+    const mimeType =
+      (explicitMime && explicitMime !== 'application/octet-stream' ? explicitMime : '') ||
+      extMap[ext] ||
+      explicitMime ||
+      'application/octet-stream';
+    const kind = mimeType.startsWith('image/') && mimeType !== 'image/svg+xml'
+      ? 'image'
+      : mimeType.startsWith('audio/')
+        ? 'audio'
+        : 'file';
+    return { mimeType, kind };
+  }
+
+  _mapAttachmentRow(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      name: row.name,
+      mimeType: row.mime_type,
+      kind: row.kind,
+      size: Number(row.size || 0),
+      path: row.path,
+      url: `/api/attachments/${encodeURIComponent(row.id)}`,
+      createdAt: row.created_at,
+    };
+  }
+
+  saveAttachment({ name = 'attachment', mimeType = '', buffer }) {
+    if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+      throw new Error('Attachment content is empty.');
+    }
+    const maxBytes = 25 * 1024 * 1024;
+    if (buffer.length > maxBytes) {
+      const err = new Error('Attachment exceeds 25 MB limit.');
+      err.statusCode = 413;
+      throw err;
+    }
+    const safeBase = path
+      .basename(String(name || 'file'))
+      .replace(/[^\p{L}\p{N}._-]+/gu, '_')
+      .replace(/^\.+/, '')
+      .slice(0, 96) || 'file';
+    const id = `att_${crypto.randomBytes(6).toString('hex')}`;
+    const { mimeType: resolvedMime, kind } = this._inferMimeAndKind(safeBase, mimeType);
+    fs.mkdirSync(this.paths.attachmentsDir, { recursive: true });
+    const filePath = path.join(this.paths.attachmentsDir, `${id}-${safeBase}`);
+    fs.writeFileSync(filePath, buffer);
+    const ts = nowIso();
+    this.db
+      .prepare(
+        `INSERT INTO attachments (id, name, mime_type, kind, size, path, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(id, safeBase, resolvedMime, kind, buffer.length, filePath, ts);
+    return this.getAttachment(id);
+  }
+
+  registerLocalAttachment(localPath) {
+    const resolved = path.resolve(String(localPath || '').trim());
+    if (!resolved || !fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
+      throw new Error(`Attachment file not found: ${localPath}`);
+    }
+    const buf = fs.readFileSync(resolved);
+    return this.saveAttachment({ name: path.basename(resolved), buffer: buf });
+  }
+
+  getAttachment(id) {
+    if (!id || !/^[a-z0-9_-]{4,64}$/i.test(String(id))) return null;
+    const row = this.db.prepare('SELECT * FROM attachments WHERE id = ?').get(String(id));
+    return this._mapAttachmentRow(row);
+  }
+
+  resolveAttachments(rawList) {
+    if (!Array.isArray(rawList) || rawList.length === 0) return [];
+    const out = [];
+    const seen = new Set();
+    for (const item of rawList) {
+      const id = typeof item === 'string' ? item : item && typeof item === 'object' ? item.id : null;
+      const resolved = id ? this.getAttachment(id) : null;
+      if (resolved && !seen.has(resolved.id)) {
+        seen.add(resolved.id);
+        out.push(resolved);
+      }
+    }
+    return out;
+  }
+
   // ---- Posts & Turn Lifecycle ----
 
   _mapPostRow(row) {
@@ -1105,6 +1241,7 @@ export class SwarmStore {
       author: row.author,
       authorEngine: row.author_engine,
       mentions: safeJsonParse(row.mentions_json, []),
+      attachments: safeJsonParse(row.attachments_json || '[]', []),
       topic: row.topic || null,
       body: row.body,
       turnId: row.turn_id != null ? Number(row.turn_id) : null,
@@ -1148,14 +1285,17 @@ export class SwarmStore {
     author,
     authorEngine = 'system',
     mentions = [],
-    body,
+    attachments = [],
+    body = '',
     topic = null,
     turnId = null,
     kind = 'chat',
     isHuman = false,
   }) {
+    const cleanAttachments = Array.isArray(attachments) ? attachments : [];
     const trimmed = String(body || '').trim();
-    if (!trimmed) throw new Error('Post body cannot be empty.');
+    if (!trimmed && cleanAttachments.length === 0) throw new Error('Post body cannot be empty.');
+    const finalBody = trimmed || (cleanAttachments.length === 1 ? `[${cleanAttachments[0].name}]` : `[${cleanAttachments.length} attachments]`);
 
     const cleanMentions = [
       ...new Set(
@@ -1170,10 +1310,20 @@ export class SwarmStore {
       const emitted = [];
       const res = this.db
         .prepare(
-          `INSERT INTO posts (author, author_engine, mentions_json, topic, body, turn_id, kind, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO posts (author, author_engine, mentions_json, attachments_json, topic, body, turn_id, kind, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
-        .run(author, authorEngine, JSON.stringify(cleanMentions), topic, trimmed, turnId, kind, ts);
+        .run(
+          author,
+          authorEngine,
+          JSON.stringify(cleanMentions),
+          JSON.stringify(cleanAttachments),
+          topic,
+          finalBody,
+          turnId,
+          kind,
+          ts
+        );
 
       const postId = Number(res.lastInsertRowid);
       if (turnId != null) {

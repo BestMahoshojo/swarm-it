@@ -1,6 +1,6 @@
 {
   "name": "swarm-it",
-  "version": "2.5.0",
+  "version": "1.0.0",
   "description": "Local-first, peer-equal, multi-project Swarm bridging Google Antigravity (agy acp / Gemini) and OpenAI Codex (codex app-server / GPT) — native agent memories/skills preserved, shared board/tasks/memory, opt-in cross-project read/write, live approvals, steer & native fork.",
   "type": "module",
   "license": "MIT",

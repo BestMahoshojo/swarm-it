@@ -28,18 +28,20 @@ Modern coding agents are remarkably strong in different ways—Gemini (Antigravi
 - **Isolated Parallel Edits via Git Worktrees**: Assign writers to isolated git worktrees so multiple agents edit concurrently without clobbering each other, then inspect diffs and merge clean branches from the Web UI or CLI.
 - **Continue Existing Codex & Antigravity Projects**: Discover local projects from `~/.codex` and `~/.gemini/antigravity` and import them in one click. Imported projects automatically set the original AI as default Leader and attach its native session.
 - **Run Multiple Projects in Parallel**: Spin up independent Swarm Hubs for backend, frontend, and shared libraries simultaneously, tile up to 4 live projects side-by-side in the **Web Split Workspace** or **tmux-style Terminal TUI**, and grant explicit **read-only (`--ro`)** or **read-write (`--rw`)** cross-project access only when needed.
-- **Steer, Fork, and Approve Live**: Guide a running turn mid-flight without aborting, fork an agent's live session natively to explore an alternative approach, hot-swap models while preserving context, and route tool/command approvals (`auto-safe`, `ask-human`, `auto-all`).
+- **Real-Time Streaming & Multimodal File Input**: Watch both agents stream responses and tool activity live on the shared board, and attach screenshots, images, audio, or project files via file picker, paste (`Cmd+V`), drag-and-drop, or CLI (`--file`) — delivered natively to AGY ACP and Codex App Server.
+- **Native Approvals & Context Compaction (`/compact`)**: Defer approvals, sandboxing, and long-context management directly to each agent's official configuration, and trigger native compaction anytime via `/compact` in Web, TUI, or CLI (`swarmit compact`).
+- **Steer and Fork Live**: Guide a running turn mid-flight without aborting, fork an agent's live session natively to explore an alternative approach, and hot-swap models while preserving context.
 - **Dynamic Team Self-Organization**: Both humans and AIs (via MCP) can spawn teammates, rename handles, switch role identities (including an optional read-only collaboration advisor), adjust auto-turn limits/timeouts, or retire completed roles.
 
 ---
 
 ## Design Philosophy
 
-### 1. Shared Team Layer Only — Native Assets Stay Native
-Swarm it intentionally avoids reinventing or shadowing each agent's ecosystem.
-- **Codex** continues using its official `~/.codex/memories/`, skills, plugins, configured MCP servers, and sandbox.
-- **Antigravity (AGY)** continues using its official skills, plugins, rules, MCP servers, browser, and subagents.
-- **Swarm it** maintains *only* the shared collaboration layer: **Shared Message Board**, **Shared Task Board**, **Shared Project Memory (`shared.md`)**, **Roster**, **Git Worktrees**, and the **Approval Queue**.
+### 1. Shared Team Layer Only — Native Assets & Policies Stay Native
+Swarm it intentionally avoids reinventing or overriding each agent's ecosystem.
+- **Codex** continues using its official `~/.codex/config.toml` approval/sandbox settings, `~/.codex/memories/`, skills, plugins, configured MCP servers, and native context compaction (`thread/compact/start`).
+- **Antigravity (AGY)** continues using its official permission settings, skills, plugins, rules, MCP servers, browser, subagents, and native `/compact`.
+- **Swarm it** maintains *only* the shared collaboration layer: **Shared Message Board (with live streaming & attachments)**, **Shared Task Board**, **Shared Project Memory (`shared.md`)**, **Roster**, **Git Worktrees**, and a transparent pass-through inbox whenever a native agent asks for input or approval.
 
 ### 2. Peer-Equal by Default, Flexible Hierarchy on Demand
 Fresh projects start blank—no forced leader, no unsolicited roles, and no `.swarm-it/` files dropped into your directory until you explicitly open or create a project. Start with a Peer Swarm, designate Codex or Gemini as Leader, or switch mid-project without resetting any agent's warm session.
@@ -105,7 +107,9 @@ swarmit doctor                                     # verify Node, agy, codex, gi
 
 # Collaboration & Control
 swarmit say "Audit auth middleware and add tests"  # post to board (routes to Leader if set)
+swarmit say "Fix layout bug" --file ./bug.png      # attach image or file natively
 swarmit say "@gemini-dev @codex-dev sync schema"   # wake specific members
+swarmit compact [member]                           # run native /compact on AGY & Codex
 swarmit lead <member|none>                         # hot-switch Leader or Peer Mode
 swarmit mem [note]                                 # read or append Shared Project Memory
 swarmit tasks | task add|claim|done                # manage Shared Task Board

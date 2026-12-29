@@ -41,6 +41,21 @@ const MIME_TYPES = {
 
 const ACTIVE_HUB_ROOTS = new Set();
 
+async function readRawBody(req, maxBytes = 25 * 1024 * 1024) {
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of req) {
+    total += chunk.length;
+    if (total > maxBytes) {
+      const err = new Error('Request body too large');
+      err.statusCode = 413;
+      throw err;
+    }
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
 async function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
   const chunks = [];
   let total = 0;
@@ -117,10 +132,19 @@ export class SwarmHub {
     this._sseClients = new Set();
 
     this._unsubStore = this.store.onEvent((ev) => {
+      if (ev.type === 'post.created' && ev.payload?.author && ev.payload.authorEngine !== 'human' && ev.payload.authorEngine !== 'system') {
+        this.dispatcher.clearMemberStream(ev.payload.author);
+      }
       this._broadcastSse(ev.id, ev.type, ev.payload);
     });
     this._unsubActivity = this.dispatcher.onActivity((payload) => {
       this._broadcastSse(null, 'member.activity', payload);
+    });
+    this._unsubStream = this.dispatcher.onStream((payload) => {
+      this._broadcastSse(null, 'member.stream', payload);
+    });
+    this._unsubContext = this.dispatcher.onContextUsage((payload) => {
+      this._broadcastSse(null, 'member.context', payload);
     });
   }
 
@@ -332,6 +356,8 @@ export class SwarmHub {
         sharedMemory,
         linkedProjects,
         runningProjects,
+        liveStreams: this.dispatcher.getLiveStreams(),
+        contextUsages: this.dispatcher.getContextUsages(),
         presets,
         rolePresets: ROLE_PRESETS,
         suggestedModels: SUGGESTED_MODELS,
@@ -367,7 +393,7 @@ export class SwarmHub {
         createDir: isImport ? false : Boolean(body.createDir),
         initGit: isImport ? false : Boolean(body.initGit),
         preset: isImport ? 'empty' : body.preset || 'empty',
-        approvalMode: body.approvalMode || 'auto-safe',
+        approvalMode: body.approvalMode || null,
         port: body.port || null,
         leader: body.leader || null,
         importFrom: body.importFrom || body.source || null,
@@ -557,6 +583,80 @@ export class SwarmHub {
       return;
     }
 
+    // Upload attachment: raw bytes when `?name=` is provided (so `.json` files upload intact),
+    // or structured `{ name, mimeType, dataBase64 }` JSON otherwise. Never accepts server-local paths.
+    if (method === 'POST' && pathname === '/api/attachments') {
+      const ct = String(req.headers['content-type'] || '').toLowerCase();
+      const hasRawName = reqUrl.searchParams.has('name');
+      let attachment;
+      if (!hasRawName && ct.includes('application/json')) {
+        const body = await readJsonBody(req, 34 * 1024 * 1024);
+        const b64 = String(body.dataBase64 || body.data || '').replace(/^data:[^;]+;base64,/, '');
+        const buf = Buffer.from(b64, 'base64');
+        attachment = this.store.saveAttachment({
+          name: body.name || 'attachment',
+          mimeType: body.mimeType || '',
+          buffer: buf,
+        });
+      } else {
+        const buf = await readRawBody(req, 25 * 1024 * 1024);
+        const name = reqUrl.searchParams.get('name') || 'attachment';
+        attachment = this.store.saveAttachment({
+          name,
+          mimeType: ct.split(';')[0].trim(),
+          buffer: buf,
+        });
+      }
+      sendJson(res, 201, { attachment });
+      return;
+    }
+
+    // Serve uploaded attachment by ID (ASCII fallback + RFC 5987 UTF-8 filename* for CJK names)
+    const attGetMatch = /^\/api\/attachments\/([^/]+)$/.exec(pathname);
+    if (attGetMatch && method === 'GET') {
+      const att = this.store.getAttachment(decodeURIComponent(attGetMatch[1]));
+      if (!att || !att.path || !fs.existsSync(att.path)) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Attachment not found');
+        return;
+      }
+      const resolved = path.resolve(att.path);
+      if (!resolved.startsWith(this.store.paths.attachmentsDir)) {
+        res.writeHead(403).end();
+        return;
+      }
+      const data = fs.readFileSync(resolved);
+      const disp = att.kind === 'image' || att.kind === 'audio' ? 'inline' : 'attachment';
+      const ext = path.extname(att.name || '').replace(/[^a-zA-Z0-9.]/g, '');
+      const asciiFallback =
+        att.name.replace(/[^\x20-\x7e]/g, '_').replace(/["\\;\r\n]/g, '_').replace(/^_+$/, '') ||
+        `attachment${ext}`;
+      const utf8Encoded = encodeURIComponent(att.name).replace(/'/g, '%27');
+      res.writeHead(200, {
+        'Content-Type': att.mimeType || 'application/octet-stream',
+        'Content-Length': data.length,
+        'Content-Disposition': `${disp}; filename="${asciiFallback}"; filename*=UTF-8''${utf8Encoded}`,
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'private, max-age=3600',
+      });
+      res.end(data);
+      return;
+    }
+
+    // Native context compaction across one, several, or all members
+    if (method === 'POST' && pathname === '/api/compact') {
+      this._requireHuman(identity);
+      const body = await readJsonBody(req);
+      const targets = Array.isArray(body.targets)
+        ? body.targets
+        : body.member
+          ? [body.member]
+          : null;
+      const results = await this.dispatcher.compactMembers({ targets });
+      sendJson(res, 200, { compacted: true, results });
+      return;
+    }
+
     // Board read
     if (method === 'GET' && pathname === '/api/board') {
       const since = Number(reqUrl.searchParams.get('since') || 0);
@@ -570,14 +670,40 @@ export class SwarmHub {
     if (method === 'POST' && pathname === '/api/board') {
       const body = await readJsonBody(req);
       const text = String(body.body || '').trim();
-      if (!text) {
-        sendJson(res, 400, { error: 'Post body is required.' });
-        return;
-      }
+      const attachments = this.store.resolveAttachments(body.attachments);
 
       const knownNames = new Set(
         this.store.listMembers({ includeKilled: false }).map((m) => m.name)
       );
+
+      // Native `/compact` slash command straight from board composer (human only)
+      const crossProjectCheck = identity.kind === 'human' && body.crossProject && typeof body.crossProject === 'object';
+      if (identity.kind === 'human' && !crossProjectCheck && /^\/compact(?:\s|$)/i.test(text)) {
+        const argTokens = text
+          .replace(/^\/compact\b/i, '')
+          .trim()
+          .split(/[\s,]+/)
+          .map((s) => s.replace(/^@+/, '').toLowerCase())
+          .filter(Boolean);
+        let targets = null;
+        if (argTokens.length > 0 && !argTokens.includes('all')) {
+          const unknown = argTokens.filter((n) => !knownNames.has(n));
+          if (unknown.length > 0) {
+            sendJson(res, 400, { error: `Unknown member(s) for /compact: ${unknown.map((n) => `@${n}`).join(', ')}` });
+            return;
+          }
+          targets = [...new Set(argTokens)];
+        }
+        const results = await this.dispatcher.compactMembers({ targets });
+        sendJson(res, 200, { compacted: true, results });
+        return;
+      }
+
+      if (!text && attachments.length === 0) {
+        sendJson(res, 400, { error: 'Post body or attachment is required.' });
+        return;
+      }
+
       const explicitTo = Array.isArray(body.to)
         ? body.to
         : typeof body.to === 'string' && body.to.trim()
@@ -619,6 +745,7 @@ export class SwarmHub {
         author,
         authorEngine,
         mentions,
+        attachments,
         body: text,
         topic: body.topic || null,
         turnId,
@@ -740,6 +867,11 @@ export class SwarmHub {
         }
         if (action === 'abort') {
           sendJson(res, 200, { aborted: this.dispatcher.abortMemberTurn(targetName) });
+          return;
+        }
+        if (action === 'compact') {
+          const results = await this.dispatcher.compactMembers({ targets: [targetName] });
+          sendJson(res, 200, { compacted: true, result: results[0] || null, results });
           return;
         }
         if (action === 'merge') {
@@ -958,6 +1090,8 @@ export class SwarmHub {
     await this.dispatcher.shutdownAndWait(4000);
     this._unsubStore?.();
     this._unsubActivity?.();
+    this._unsubStream?.();
+    this._unsubContext?.();
     for (const res of this._sseClients) {
       try {
         res.end();

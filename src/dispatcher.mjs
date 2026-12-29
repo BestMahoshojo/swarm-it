@@ -37,7 +37,11 @@ export class SwarmDispatcher {
     this.activeTurns = new Map(); // memberName -> { turnId, controller, promise, member }
     this.transitioningMembers = new Set(); // members mid-engine-switch (blocked from dispatch)
     this.pendingApprovals = new Map(); // approvalId -> { memberName, resolve }
+    this.liveStreams = new Map(); // memberName -> { memberName, engine, text, thought, tool, updatedAt }
+    this.contextUsages = new Map(); // memberName -> { used, size, pct }
     this._activityListeners = new Set();
+    this._streamListeners = new Set();
+    this._contextListeners = new Set();
     this._scheduling = false;
     this._shuttingDown = false;
 
@@ -47,6 +51,57 @@ export class SwarmDispatcher {
   onActivity(fn) {
     this._activityListeners.add(fn);
     return () => this._activityListeners.delete(fn);
+  }
+
+  onStream(fn) {
+    this._streamListeners.add(fn);
+    return () => this._streamListeners.delete(fn);
+  }
+
+  onContextUsage(fn) {
+    this._contextListeners.add(fn);
+    return () => this._contextListeners.delete(fn);
+  }
+
+  getLiveStreams() {
+    return Object.fromEntries(this.liveStreams.entries());
+  }
+
+  getContextUsages() {
+    return Object.fromEntries(this.contextUsages.entries());
+  }
+
+  _emitStream(payload) {
+    for (const fn of this._streamListeners) {
+      try {
+        fn(payload);
+      } catch {
+        // Ignore subscriber error
+      }
+    }
+  }
+
+  _emitContextUsage(memberName, usage) {
+    const used = Number(usage?.used || 0);
+    const size = Number(usage?.size || 0);
+    if (size <= 0) return;
+    const pct = Math.min(100, Math.round((used / size) * 100));
+    const entry = { memberName, used, size, pct };
+    this.contextUsages.set(memberName, entry);
+    for (const fn of this._contextListeners) {
+      try {
+        fn(entry);
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
+  clearMemberStream(memberName) {
+    const clean = String(memberName || '').replace(/^@+/, '').toLowerCase();
+    if (!this.liveStreams.has(clean)) return;
+    this.liveStreams.delete(clean);
+    this._emitStream({ memberName: clean, done: true, text: '', thought: '', tool: '' });
   }
 
   _emitActivity(memberName, activity) {
@@ -279,8 +334,8 @@ export class SwarmDispatcher {
 
     const switchingEngine = engine !== undefined && engine !== current.engine;
     // Validate engine-switch eligibility BEFORE mutating member identity so combined rename+engine never partially commits
-    if (switchingEngine && this.activeTurns.has(clean)) {
-      const err = new Error(`Cannot switch engine for @${clean} while a turn is active.`);
+    if (switchingEngine && (this.activeTurns.has(clean) || this.transitioningMembers.has(clean))) {
+      const err = new Error(`Cannot switch engine for @${clean} while a turn or transition is active.`);
       err.statusCode = 409;
       throw err;
     }
@@ -365,6 +420,106 @@ export class SwarmDispatcher {
     });
     this.schedule();
     return { steered: false, queuedAsPost: posted.post.id };
+  }
+
+  /**
+   * Invoke each target member's official native compaction (`/compact` in AGY ACP,
+   * `thread/compact/start` in Codex App Server).
+   */
+  async compactMembers({ targets = null, announce = true } = {}) {
+    const allAlive = this.store.listMembers({ includeKilled: false, includeToken: true });
+    const wanted =
+      Array.isArray(targets) && targets.length > 0 && !targets.includes('all')
+        ? targets
+            .map((t) => String(t).replace(/^@+/, '').toLowerCase())
+            .map((n) => allAlive.find((m) => m.name === n))
+            .filter(Boolean)
+        : allAlive;
+
+    if (wanted.length === 0) {
+      throw new Error('No matching active members to compact.');
+    }
+
+    const swarmState = this.store.getSwarmState();
+    const linkedProjects = this.store.listLinkedProjects();
+    const rwLinkedPaths = linkedProjects.filter((l) => l.mode === 'rw').map((l) => l.path);
+    const hubUrl = this.hubUrlProvider();
+    const childPath = `${BIN_DIR}${path.delimiter}${process.env.PATH || ''}`;
+
+    const results = [];
+    for (const member of wanted) {
+      if (this.activeTurns.has(member.name) || this.transitioningMembers.has(member.name)) {
+        results.push({ member: member.name, ok: false, error: 'busy (turn or compaction active)' });
+        continue;
+      }
+      this.transitioningMembers.add(member.name);
+      try {
+        const systemInstructions = buildSystemInstructions({
+          member,
+          swarmState,
+          linkedProjects,
+          useMcpTools: true,
+        });
+        const additionalDirs = member.readonly ? [] : rwLinkedPaths;
+        const env = {
+          PATH: childPath,
+          SWARM_IT_URL: hubUrl,
+          SWARM_IT_TOKEN: member.token,
+          SWARM_IT_MEMBER: member.name,
+          SWARM_IT_BIN: BIN_PATH,
+        };
+        const res = await this.runtimeManager.compactMember({
+          member,
+          hubUrl,
+          systemPromptAppend: systemInstructions,
+          developerInstructions: systemInstructions,
+          approvalMode: swarmState.approvalMode,
+          isolateMemories: swarmState.isolateCodexMemories,
+          additionalDirs,
+          rwLinkedPaths,
+          env,
+          onSessionOpen: (sid) => {
+            if (sid && sid !== member.sessionId) {
+              try {
+                this.store.updateMember(member.name, { sessionId: sid });
+              } catch {
+                // Ignore
+              }
+            }
+          },
+          onActivity: (text) => this._emitActivity(member.name, text),
+          onContextUsage: (usage) => this._emitContextUsage(member.name, usage),
+          onApprovalRequest: (req) =>
+            this.requestApproval({
+              memberName: member.name,
+              engine: member.engine,
+              ...req,
+            }),
+        });
+        results.push({ member: member.name, ok: true, ...res });
+      } catch (err) {
+        results.push({ member: member.name, ok: false, error: err.message });
+      } finally {
+        this._cancelPendingApprovalsForMember(member.name);
+        this.transitioningMembers.delete(member.name);
+      }
+    }
+
+    if (announce) {
+      const summary = results
+        .map((r) => (r.ok ? `@${r.member} ✓` : `@${r.member} (${r.error})`))
+        .join(' · ');
+      this.store.addPost({
+        author: 'system',
+        authorEngine: 'system',
+        topic: 'compact',
+        body: `/compact -> ${summary}`,
+        kind: 'system',
+      });
+    }
+
+    this.schedule();
+    return results;
   }
 
   setLeader(memberNameOrNull) {
@@ -652,6 +807,17 @@ export class SwarmDispatcher {
       SWARM_IT_BIN: BIN_PATH,
     };
 
+    const deltaAttachments = [];
+    const seenAtt = new Set();
+    for (const p of deltaPosts) {
+      for (const a of p.attachments || []) {
+        if (a?.id && !seenAtt.has(a.id)) {
+          seenAtt.add(a.id);
+          deltaAttachments.push(a);
+        }
+      }
+    }
+
     let lastActivityPush = 0;
     const onActivity = (text) => {
       const now = Date.now();
@@ -659,6 +825,47 @@ export class SwarmDispatcher {
       lastActivityPush = now;
       this._emitActivity(member.name, text);
     };
+
+    const streamBuf = {
+      memberName: member.name,
+      engine: member.engine,
+      text: '',
+      thought: '',
+      tool: '',
+      done: false,
+      updatedAt: new Date().toISOString(),
+    };
+    let lastStreamPush = 0;
+    let streamTimer = null;
+    const flushStream = () => {
+      if (streamTimer) {
+        clearTimeout(streamTimer);
+        streamTimer = null;
+      }
+      lastStreamPush = Date.now();
+      streamBuf.updatedAt = new Date().toISOString();
+      this.liveStreams.set(member.name, { ...streamBuf });
+      this._emitStream({ ...streamBuf });
+    };
+    const onStream = (ev) => {
+      if (!ev) return;
+      if (ev.kind === 'text' && ev.delta) {
+        streamBuf.text += ev.delta;
+        if (streamBuf.text.length > 32000) streamBuf.text = streamBuf.text.slice(-32000);
+      } else if (ev.kind === 'thought' && ev.delta) {
+        streamBuf.thought = (streamBuf.thought + ev.delta).slice(-600);
+      } else if (ev.kind === 'tool' && ev.label) {
+        streamBuf.tool = ev.label;
+      }
+      const elapsed = Date.now() - lastStreamPush;
+      if (elapsed >= 80) {
+        flushStream();
+      } else if (!streamTimer) {
+        streamTimer = setTimeout(flushStream, 80 - elapsed);
+        streamTimer.unref?.();
+      }
+    };
+    const onContextUsage = (usage) => this._emitContextUsage(member.name, usage);
 
     const onApprovalRequest = (req) =>
       this.requestApproval({
@@ -687,6 +894,7 @@ export class SwarmDispatcher {
         systemPromptAppend: systemInstructions,
         developerInstructions: systemInstructions,
         prompt,
+        attachments: deltaAttachments,
         cwd: member.workspacePath,
         model: member.model,
         effort: member.effort,
@@ -707,12 +915,16 @@ export class SwarmDispatcher {
         turnId,
         onSessionOpen,
         onActivity,
+        onStream,
+        onContextUsage,
         onApprovalRequest,
         onServerRequestResolved,
       });
     } catch (err) {
       result = { ok: false, aborted: controller.signal.aborted, error: err.message };
     } finally {
+      if (streamTimer) clearTimeout(streamTimer);
+      this.clearMemberStream(member.name);
       this._cancelPendingApprovalsForMember(member.name);
     }
 

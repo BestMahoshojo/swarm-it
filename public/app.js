@@ -19,6 +19,10 @@ const state = {
   suggestedModels: { agy: [], codex: [] },
   git: { isGitRepo: false, hasCommits: false, currentBranch: null },
   activities: {},
+  liveStreams: {},
+  contextUsages: {},
+  pendingAttachments: [],
+  uploadPromises: [],
   selectedDiffMember: null,
   steerTarget: null,
   editingShared: false,
@@ -514,7 +518,6 @@ function renderTopbar() {
     }
   }
 
-  $('approval-mode-select').value = state.swarm.approvalMode || 'auto-safe';
   const pauseLabel = $('pause-label');
   const pauseIcon = $('pause-icon');
   if (pauseLabel) pauseLabel.textContent = state.swarm.paused ? t('resume') : t('pause');
@@ -620,9 +623,22 @@ function renderApprovals() {
         ${
           isInput
             ? `<button class="btn btn-primary btn-xs" data-resolve="${a.id}" data-decision="accept">${escapeHtml(t('sendReply'))}</button>`
-            : `<button class="btn btn-primary btn-xs" data-resolve="${a.id}" data-decision="accept">${escapeHtml(t('approve'))}</button>
-               <button class="btn btn-secondary btn-xs" data-resolve="${a.id}" data-decision="acceptForSession">${escapeHtml(t('approveSession'))}</button>
-               <button class="btn btn-danger btn-xs" data-resolve="${a.id}" data-decision="decline">${escapeHtml(t('decline'))}</button>`
+            : Array.isArray(a.options) && a.options.length > 0 && a.engine === 'agy'
+              ? a.options
+                  .map((o, idx) => {
+                    const isReject = /reject|deny|cancel/i.test(o.kind || o.id || o.label || '');
+                    const cls = isReject ? 'btn-danger' : idx === 0 ? 'btn-primary' : 'btn-secondary';
+                    const dec = isReject
+                      ? 'decline'
+                      : /always/i.test(o.kind || o.id || '')
+                        ? 'acceptForSession'
+                        : 'accept';
+                    return `<button class="btn ${cls} btn-xs" data-resolve="${a.id}" data-decision="${dec}" data-option-id="${escapeHtml(o.id)}">${escapeHtml(o.label || o.id)}</button>`;
+                  })
+                  .join('')
+              : `<button class="btn btn-primary btn-xs" data-resolve="${a.id}" data-decision="accept">${escapeHtml(t('approve'))}</button>
+                 <button class="btn btn-secondary btn-xs" data-resolve="${a.id}" data-decision="acceptForSession">${escapeHtml(t('approveSession'))}</button>
+                 <button class="btn btn-danger btn-xs" data-resolve="${a.id}" data-decision="decline">${escapeHtml(t('decline'))}</button>`
         }
       </div>
     `;
@@ -641,6 +657,7 @@ function renderRoster() {
 
   for (const m of state.members) {
     const liveActivity = state.activities[m.name] || m.currentActivity;
+    const ctxUsage = state.contextUsages[m.name];
     const isLeader = leaderId === m.name;
     const card = document.createElement('div');
     card.className = `member-card status-${m.status}`;
@@ -659,6 +676,7 @@ function renderRoster() {
         <span>${escapeHtml(m.workspaceMode)}${m.readonly ? ' · ro' : ''}</span>
         <span>·</span>
         <span>${m.totalTurns}t (${fmtTokens(m.totalInputTokens)}/${fmtTokens(m.totalOutputTokens)})</span>
+        ${ctxUsage?.pct != null ? `<span>· ctx ${ctxUsage.pct}%</span>` : ''}
       </div>
       <div class="member-role-line">${escapeHtml(m.role)}${m.forkedFrom ? ` · ${escapeHtml(t('forkedFrom', { src: m.forkedFrom }))}` : ''}</div>
       ${m.status === 'active' && liveActivity ? `<div class="member-activity">${escapeHtml(liveActivity)}</div>` : ''}
@@ -670,6 +688,7 @@ function renderRoster() {
         ${m.workspaceMode === 'worktree' ? `<button class="btn btn-secondary btn-xs" data-act="diff" data-name="${escapeHtml(m.name)}">${escapeHtml(t('actDiff'))}</button>` : ''}
         ${m.status !== 'killed' ? `<button class="btn btn-ghost btn-xs" data-act="edit" data-name="${escapeHtml(m.name)}">${escapeHtml(t('actEdit'))}</button>` : ''}
         ${m.status !== 'killed' ? `<button class="btn btn-ghost btn-xs" data-act="fork" data-name="${escapeHtml(m.name)}">${escapeHtml(t('actFork'))}</button>` : ''}
+        ${m.status === 'waiting' ? `<button class="btn btn-ghost btn-xs" data-act="compact" data-name="${escapeHtml(m.name)}">${escapeHtml(t('actCompact'))}</button>` : ''}
         ${m.status === 'waiting' ? `<button class="btn btn-ghost btn-xs" data-act="wake" data-name="${escapeHtml(m.name)}">${escapeHtml(t('actWake'))}</button>` : ''}
         ${m.status === 'waiting' ? `<button class="btn btn-ghost btn-xs" data-act="pause" data-name="${escapeHtml(m.name)}">${escapeHtml(t('actPause'))}</button>` : ''}
         ${m.status === 'paused' ? `<button class="btn btn-secondary btn-xs" data-act="resume" data-name="${escapeHtml(m.name)}">${escapeHtml(t('actResume'))}</button>` : ''}
@@ -731,25 +750,152 @@ function renderLiveActivityBar() {
     .join('   |   ');
 }
 
+function fmtBytes(n) {
+  const num = Number(n || 0);
+  if (num < 1024) return `${num}B`;
+  if (num < 1024 * 1024) return `${(num / 1024).toFixed(1)}KB`;
+  return `${(num / (1024 * 1024)).toFixed(1)}MB`;
+}
+
+function renderAttachmentsHtml(attachments) {
+  if (!Array.isArray(attachments) || attachments.length === 0) return '';
+  const items = attachments
+    .map((a) => {
+      const url = escapeHtml(a.url || `/api/attachments/${encodeURIComponent(a.id || '')}`);
+      const name = escapeHtml(a.name || 'file');
+      if (a.kind === 'image') {
+        return `<a class="post-att-img-link" href="${url}" target="_blank" title="${name}"><img class="post-att-img" src="${url}" alt="${name}" loading="lazy" /></a>`;
+      }
+      return `<a class="post-att-file" href="${url}" target="_blank" title="${name}"><span>${name}</span><span class="muted tiny">${escapeHtml(fmtBytes(a.size))}</span></a>`;
+    })
+    .join('');
+  return `<div class="post-attachments">${items}</div>`;
+}
+
+function renderLiveStreams() {
+  const container = $('board-streams');
+  const feed = $('board-feed');
+  if (!container || !feed) return;
+  const nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 110;
+  const active = Object.values(state.liveStreams || {}).filter(
+    (s) => s && !s.done && (s.text || s.thought || s.tool)
+  );
+  if (active.length === 0) {
+    container.innerHTML = '';
+    return;
+  }
+  container.innerHTML = '';
+  for (const s of active) {
+    const card = document.createElement('article');
+    card.className = `post-card streaming engine-${s.engine || 'agy'}`;
+    const avatarClass = s.engine === 'agy' || s.engine === 'codex' ? s.engine : 'system';
+    const avatarChar = s.engine === 'agy' ? 'G' : s.engine === 'codex' ? 'C' : 'S';
+    const badgeClass = s.engine === 'agy' || s.engine === 'codex' ? `pill-${s.engine}` : 'pill-muted';
+    const toolHtml = s.tool ? `<div class="stream-tool-chip">${escapeHtml(s.tool)}</div>` : '';
+    const thoughtHtml =
+      !s.text && s.thought
+        ? `<div class="stream-thought">${escapeHtml(s.thought.slice(-260))}</div>`
+        : '';
+    const bodyHtml = s.text
+      ? `<div class="markdown-body">${renderMarkdown(s.text)}<span class="stream-cursor"></span></div>`
+      : !s.thought
+        ? `<div class="muted small">${escapeHtml(t('streamThinking'))}<span class="stream-cursor"></span></div>`
+        : '';
+    card.innerHTML = `
+      <div class="post-header">
+        <div class="post-author-group">
+          <span class="avatar-dot ${avatarClass}">${avatarChar}</span>
+          <span class="post-author">@${escapeHtml(s.memberName)}</span>
+          <span class="pill pill-xs ${badgeClass}">${escapeHtml(engineLabel(s.engine))}</span>
+          <span class="status-dot active"></span>
+        </div>
+      </div>
+      ${toolHtml}
+      ${thoughtHtml}
+      ${bodyHtml}
+    `;
+    container.appendChild(card);
+  }
+  if (nearBottom) {
+    feed.scrollTop = feed.scrollHeight;
+  }
+}
+
+function renderPendingAttachments() {
+  const box = $('composer-attachments');
+  if (!box) return;
+  if (!state.pendingAttachments.length) {
+    box.classList.add('hidden');
+    box.innerHTML = '';
+    return;
+  }
+  box.classList.remove('hidden');
+  box.innerHTML = state.pendingAttachments
+    .map(
+      (a, idx) => `
+      <div class="att-chip">
+        ${a.kind === 'image' ? `<img class="att-thumb" src="${escapeHtml(a.url)}" alt="" />` : ''}
+        <span class="att-name" title="${escapeHtml(a.name)}">${escapeHtml(a.name)}</span>
+        <span class="muted tiny">${escapeHtml(fmtBytes(a.size))}</span>
+        <button type="button" class="att-remove" data-rm-att="${idx}" aria-label="Remove">✕</button>
+      </div>`
+    )
+    .join('');
+}
+
+async function uploadFiles(fileList) {
+  const files = [...(fileList || [])].filter(Boolean);
+  if (!files.length) return;
+  showToast(t('toastUploading'));
+  const task = (async () => {
+    for (const file of files) {
+      try {
+        const res = await fetch(`/api/attachments?name=${encodeURIComponent(file.name || 'attachment')}`, {
+          method: 'POST',
+          headers: { 'Content-Type': file.type || 'application/octet-stream' },
+          body: file,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        if (data.attachment) {
+          state.pendingAttachments.push(data.attachment);
+          renderPendingAttachments();
+        }
+      } catch (err) {
+        showToast(err.message);
+      }
+    }
+  })();
+  state.uploadPromises.push(task);
+  try {
+    await task;
+  } finally {
+    const idx = state.uploadPromises.indexOf(task);
+    if (idx !== -1) state.uploadPromises.splice(idx, 1);
+  }
+}
+
 function renderBoard({ scrollToBottom = false } = {}) {
   $('post-count').textContent = t('postsCount', { n: state.posts.length });
   const feed = $('board-feed');
+  const postsEl = $('board-posts') || feed;
   const nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 90;
 
   if (state.posts.length === 0) {
     const leaderHint = state.swarm?.leaderMemberId
       ? t('emptyLeaderHint', { leader: escapeHtml(state.swarm.leaderMemberId) })
       : t('emptyPeerHint');
-    feed.innerHTML = `
+    postsEl.innerHTML = `
       <div class="empty-board">
         <h3>${escapeHtml(t('emptyTitle'))}</h3>
         <p>${leaderHint}</p>
       </div>
     `;
+    renderLiveStreams();
     return;
   }
 
-  feed.innerHTML = '';
+  postsEl.innerHTML = '';
   for (const p of state.posts) {
     const card = document.createElement('article');
     card.className = `post-card engine-${p.authorEngine} kind-${p.kind}`;
@@ -784,10 +930,12 @@ function renderBoard({ scrollToBottom = false } = {}) {
         <span class="post-time">#${p.id} · ${escapeHtml(fmtTime(p.createdAt))}</span>
       </div>
       <div class="markdown-body">${renderMarkdown(p.body)}</div>
+      ${renderAttachmentsHtml(p.attachments)}
     `;
-    feed.appendChild(card);
+    postsEl.appendChild(card);
   }
 
+  renderLiveStreams();
   if (scrollToBottom || nearBottom) {
     feed.scrollTop = feed.scrollHeight;
   }
@@ -1083,6 +1231,8 @@ async function bootstrap() {
   state.sharedMemory = data.sharedMemory;
   state.linkedProjects = data.linkedProjects || [];
   state.runningProjects = data.runningProjects || [];
+  state.liveStreams = data.liveStreams || {};
+  state.contextUsages = data.contextUsages || {};
   state.rolePresets = data.rolePresets || [];
   state.suggestedModels = data.suggestedModels || { agy: [], codex: [] };
   state.git = data.git || state.git;
@@ -1166,9 +1316,25 @@ function connectSse() {
     state.activities[payload.memberName] = payload.activity;
     renderRoster();
   });
+  es.addEventListener('member.stream', (e) => {
+    const payload = JSON.parse(e.data);
+    if (payload.done) delete state.liveStreams[payload.memberName];
+    else state.liveStreams[payload.memberName] = payload;
+    renderLiveStreams();
+  });
+  es.addEventListener('member.context', (e) => {
+    const payload = JSON.parse(e.data);
+    if (payload?.memberName) {
+      state.contextUsages[payload.memberName] = payload;
+      renderRoster();
+    }
+  });
   es.addEventListener('post.created', (e) => {
     trackId(e);
     const post = JSON.parse(e.data);
+    if (post?.author && state.liveStreams[post.author]) {
+      delete state.liveStreams[post.author];
+    }
     if (!state.posts.some((p) => p.id === post.id)) {
       state.posts.push(post);
       renderBoard();
@@ -1310,7 +1476,6 @@ function openSettingsModal() {
   if (!state.swarm) return;
   $('settings-error').classList.add('hidden');
   $('cfg-name').value = state.swarm.swarmName || '';
-  $('cfg-approvals').value = state.swarm.approvalMode || 'auto-safe';
   $('cfg-max-turns').value = String(state.swarm.maxAutoDispatches ?? 12);
   $('cfg-max-members').value = String(state.swarm.maxMembers ?? 8);
   $('cfg-timeout').value = String(state.swarm.turnTimeoutSec ?? 600);
@@ -1336,7 +1501,6 @@ $('settings-form').addEventListener('submit', async (e) => {
   try {
     const res = await api('PATCH', '/api/swarm', {
       swarmName: $('cfg-name').value.trim(),
-      approvalMode: $('cfg-approvals').value,
       maxAutoDispatches: Number($('cfg-max-turns').value),
       maxMembers: Number($('cfg-max-members').value),
       turnTimeoutSec: Number($('cfg-timeout').value),
@@ -1435,7 +1599,6 @@ async function handleLaunchProject({ openInNewTab = false } = {}) {
       createDir: $('p-create-dir').checked,
       initGit: $('p-init-git').checked,
       preset: $('p-preset').value,
-      approvalMode: $('p-approval-mode').value,
       linkMode: $('p-link-mode').value,
     });
     state.runningProjects = res.projects || state.runningProjects;
@@ -1533,20 +1696,12 @@ $('leader-select').addEventListener('change', async (e) => {
   }
 });
 
-$('approval-mode-select').addEventListener('change', async (e) => {
-  try {
-    await api('PATCH', '/api/swarm', { approvalMode: e.target.value });
-    showToast(t('toastApprovalMode', { mode: e.target.value }));
-  } catch (err) {
-    showToast(err.message);
-  }
-});
-
 $('approval-inbox').addEventListener('click', async (e) => {
   const btn = e.target.closest('[data-resolve]');
   if (!btn) return;
   const id = Number(btn.dataset.resolve);
   const decision = btn.dataset.decision;
+  const optionId = btn.dataset.optionId || undefined;
   const qInputs = [...$('approval-inbox').querySelectorAll(`[data-aid="${id}"]`)];
   const answers = qInputs.length
     ? Object.fromEntries(qInputs.map((inp) => [inp.dataset.qid, inp.value]))
@@ -1554,6 +1709,7 @@ $('approval-inbox').addEventListener('click', async (e) => {
   try {
     await api('POST', `/api/approvals/${id}/resolve`, {
       decision,
+      optionId,
       answers,
       text: qInputs[0]?.value,
     });
@@ -1564,16 +1720,90 @@ $('approval-inbox').addEventListener('click', async (e) => {
   }
 });
 
-// ---- Composer, Steer & Roster Actions ----
+// ---- Composer, Attachments, Steer & Roster Actions ----
+
+$('btn-attach')?.addEventListener('click', () => {
+  $('composer-file-input')?.click();
+});
+
+$('composer-file-input')?.addEventListener('change', async (e) => {
+  const input = e.currentTarget;
+  if (input.files?.length) {
+    await uploadFiles(input.files);
+    input.value = '';
+  }
+});
+
+$('composer-attachments')?.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-rm-att]');
+  if (!btn) return;
+  const idx = Number(btn.dataset.rmAtt);
+  if (Number.isInteger(idx) && idx >= 0) {
+    state.pendingAttachments.splice(idx, 1);
+    renderPendingAttachments();
+  }
+});
+
+$('composer-input')?.addEventListener('paste', async (e) => {
+  const items = [...(e.clipboardData?.items || [])];
+  const files = items
+    .filter((it) => it.kind === 'file')
+    .map((it) => it.getAsFile())
+    .filter(Boolean);
+  if (files.length > 0) {
+    e.preventDefault();
+    await uploadFiles(files);
+  }
+});
+
+const composerEl = $('composer');
+if (composerEl) {
+  let dragDepth = 0;
+  composerEl.addEventListener('dragenter', (e) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    dragDepth++;
+    composerEl.classList.add('drag-over');
+  });
+  composerEl.addEventListener('dragover', (e) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+  });
+  composerEl.addEventListener('dragleave', () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) composerEl.classList.remove('drag-over');
+  });
+  composerEl.addEventListener('drop', async (e) => {
+    e.preventDefault();
+    dragDepth = 0;
+    composerEl.classList.remove('drag-over');
+    if (e.dataTransfer?.files?.length) {
+      await uploadFiles(e.dataTransfer.files);
+    }
+  });
+}
 
 $('composer').addEventListener('submit', async (e) => {
   e.preventDefault();
+  if (state.uploadPromises.length > 0) {
+    await Promise.allSettled([...state.uploadPromises]);
+  }
   const input = $('composer-input');
   const body = input.value.trim();
-  if (!body) return;
+  const attIds = state.pendingAttachments.map((a) => a.id);
+  if (!body && attIds.length === 0) return;
   try {
-    await api('POST', '/api/board', { body });
+    const res = await api('POST', '/api/board', { body, attachments: attIds });
     input.value = '';
+    const submitted = new Set(attIds);
+    state.pendingAttachments = state.pendingAttachments.filter((a) => !submitted.has(a.id));
+    renderPendingAttachments();
+    if (res?.compacted) {
+      const summary = (res.results || [])
+        .map((r) => (r.ok ? `@${r.member} ✓` : `@${r.member} (${r.error})`))
+        .join(' · ');
+      showToast(t('toastCompacted', { summary: summary || 'OK' }));
+    }
   } catch (err) {
     showToast(err.message);
   }
@@ -1685,6 +1915,16 @@ $('roster-list').addEventListener('click', async (e) => {
       updateModelSuggestions();
       $('fork-modal-backdrop').classList.remove('hidden');
       $('f-name').focus();
+      return;
+    }
+    if (act === 'compact') {
+      const res = await api('POST', `/api/members/${encodeURIComponent(name)}/compact`, {});
+      const r = res?.result;
+      showToast(
+        t('toastCompacted', {
+          summary: r?.ok ? `@${name} ✓` : `@${name} (${r?.error || 'done'})`,
+        })
+      );
       return;
     }
     if (act === 'kill' && !confirm(t('confirmKillMember', { name }))) {

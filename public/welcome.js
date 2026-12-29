@@ -47,7 +47,7 @@ const WELCOME_I18N = {
     btnImport: 'Import',
     liveBadge: 'Live',
     statusLeft: 'Swarm it · {n} running',
-    statusRight: 'v2.5',
+    statusRight: 'v1.0',
     themeSystem: 'Auto',
     themeLight: 'Light',
     themeDark: 'Dark',
@@ -104,7 +104,7 @@ const WELCOME_I18N = {
     btnImport: '导入',
     liveBadge: '运行中',
     statusLeft: 'Swarm it · {n} 运行中',
-    statusRight: 'v2.5',
+    statusRight: 'v1.0',
     themeSystem: '系统',
     themeLight: '白天',
     themeDark: '黑夜',
@@ -288,10 +288,6 @@ function renderStaticText() {
   $('opt-peers').textContent = t('optPeers');
   $('opt-codex').textContent = t('optCodex');
   $('opt-agy').textContent = t('optAgy');
-  $('lbl-approvals').textContent = t('lblApprovals');
-  $('opt-safe').textContent = t('optSafe');
-  $('opt-ask').textContent = t('optAsk');
-  $('opt-all').textContent = t('optAll');
   $('btn-w-modal-cancel').textContent = t('cancel');
   $('btn-w-open').textContent = t('btnOpen');
   $('btn-w-newtab').textContent = t('btnNewTab');
@@ -553,7 +549,7 @@ $('welcome-open-form').addEventListener('submit', (e) => {
     createDir: $('w-create-dir').checked,
     initGit: $('w-init-git').checked,
     preset: $('w-preset').value,
-    approvalMode: $('w-approvals').value,
+    approvalMode: null,
     newTab: false,
   });
 });
@@ -569,7 +565,7 @@ $('btn-w-newtab').addEventListener('click', () => {
     createDir: $('w-create-dir').checked,
     initGit: $('w-init-git').checked,
     preset: $('w-preset').value,
-    approvalMode: $('w-approvals').value,
+    approvalMode: null,
     newTab: true,
   });
 });

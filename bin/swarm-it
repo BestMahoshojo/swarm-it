@@ -62,7 +62,7 @@ const SHORT_VALUE_ALIASES = {
   t: 'to',
 };
 
-const REPEATABLE_FLAGS = new Set(['allow']);
+const REPEATABLE_FLAGS = new Set(['allow', 'file']);
 
 function parseArgs(argv) {
   const positional = [];
@@ -246,7 +246,7 @@ function printHelp(topic = null) {
       return;
     }
   }
-  console.log(`◈ Swarm it v2.5 — Gemini (agy acp) × GPT (codex app-server) Peer Swarm
+  console.log(`◈ Swarm it v1.0 — Gemini (agy acp) × GPT (codex app-server) Peer Swarm
 
 ┌─ Welcome Home & Multi-Pane Console ────────────────────────────────────────────┐
 │  swarmit up                    Open VS Code-style Welcome Home (no cwd setup)  │
@@ -295,7 +295,7 @@ async function cmdHome(flags) {
     });
     const { url, reused } = await server.start();
     if (reused) return;
-    console.log(`\n◈ Swarm it v2.5 Welcome Launcher running at ${url}`);
+    console.log(`\n◈ Swarm it v1.0 Welcome Launcher running at ${url}`);
     if ((flags.open || flags.o) && !flags['no-open']) openBrowser(url);
     let stopping = false;
     const shutdown = async () => {
@@ -447,7 +447,7 @@ async function cmdUp(positionalRest, flags) {
   const members = hub.store.listMembers({ includeKilled: false });
   const links = hub.store.listLinkedProjects();
 
-  console.log(`\n◈ Swarm it v2.5 running for ${state.swarmName}`);
+  console.log(`\n◈ Swarm it v1.0 running for ${state.swarmName}`);
   console.log(`   Project:   ${state.projectRoot}`);
   console.log(`   Dashboard: ${url}`);
   console.log(`   Runtime:   ${state.runtimeMode} (native agent memories & skills enabled)`);
@@ -550,22 +550,49 @@ async function cmdOpen(target, flags) {
 async function cmdSay(args, flags) {
   const client = makeClient(flags);
   const body = flags.stdin ? readStdinAll() : args.join(' ');
-  if (!body.trim()) throw new Error('Usage: swarmit say [@member] "<message>" (or --stdin)');
+  const filePaths = Array.isArray(flags.file) ? flags.file : flags.file ? [flags.file] : [];
+  if (!body.trim() && filePaths.length === 0) {
+    throw new Error('Usage: swarmit say [@member] "<message>" [--file <path>] (or --stdin)');
+  }
+  const attachments = [];
+  for (const fp of filePaths) {
+    const uploaded = await client.uploadLocalAttachment(expandHomePath(fp));
+    if (uploaded?.attachment?.id) attachments.push(uploaded.attachment.id);
+  }
   const to = typeof flags.to === 'string'
     ? flags.to.split(',').map((s) => s.trim()).filter(Boolean)
     : [];
   const data = await client.postBoard({
     to,
     body,
+    attachments,
     topic: typeof flags.topic === 'string' ? flags.topic : null,
   });
   if (flags.json) {
     console.log(JSON.stringify(data, null, 2));
+  } else if (data.compacted) {
+    const summary = (data.results || [])
+      .map((r) => (r.ok ? `@${r.member} ✓` : `@${r.member} (${r.error})`))
+      .join(' · ');
+    console.log(`Compacted: ${summary}`);
   } else {
     const woke = data.wokeMembers.length
       ? ` -> woke ${data.wokeMembers.map((m) => `@${m}`).join(', ')}`
       : '';
     console.log(`Posted #${data.post.id}${woke}`);
+  }
+}
+
+async function cmdCompact(args, flags) {
+  const client = makeClient(flags);
+  const targets = args.map((s) => String(s).replace(/^@+/, '').toLowerCase()).filter(Boolean);
+  const data = await client.compact({ targets: targets.length ? targets : null });
+  if (flags.json) {
+    console.log(JSON.stringify(data, null, 2));
+  } else {
+    for (const r of data.results || []) {
+      console.log(`  @${r.member}: ${r.ok ? 'compacted (native)' : `failed (${r.error})`}`);
+    }
   }
 }
 
@@ -1063,7 +1090,7 @@ async function cmdDoctor() {
   const codexVer = probeBinary('codex', ['--version']);
   const gitVer = probeBinary('git', ['--version']);
   const running = listRunningProjects();
-  console.log('Swarm it v2.5 Doctor');
+  console.log('Swarm it v1.0 Doctor');
   console.log(`  node:  ${process.version} ${Number(process.versions.node.split('.')[0]) >= 22 ? '✓' : '✗ (need >= 22.5)'}`);
   console.log(`  agy:   ${agyVer || 'not found ✗'}`);
   console.log(`  codex: ${codexVer || 'not found ✗'}`);
@@ -1108,6 +1135,7 @@ async function main() {
   if (cmd === 'down' || cmd === 'stop' || cmd === 'kill') return cmdDown(sub, flags);
   if (cmd === 'open') return cmdOpen(sub, flags);
   if (cmd === 'say') return cmdSay([sub, ...rest].filter(Boolean), flags);
+  if (cmd === 'compact') return cmdCompact([sub, ...rest].filter(Boolean), flags);
   if (cmd === 'lead' || cmd === 'leader') return cmdLeader(sub, flags);
   if (cmd === 'spawn') return cmdSpawn([sub, ...rest].filter(Boolean), flags);
   if (cmd === 'fork') return cmdForkQuick([sub, ...rest].filter(Boolean), flags);

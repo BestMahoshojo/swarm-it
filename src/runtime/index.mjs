@@ -120,6 +120,57 @@ export class RuntimeManager {
     }
   }
 
+  async compactMember({
+    member,
+    hubUrl,
+    systemPromptAppend,
+    developerInstructions,
+    approvalMode,
+    isolateMemories,
+    additionalDirs = [],
+    rwLinkedPaths = [],
+    env = {},
+    onSessionOpen = null,
+    onActivity = () => {},
+    onContextUsage = () => {},
+    onApprovalRequest = null,
+  }) {
+    if (typeof this.customRunners[`${member.engine}:compact`] === 'function') {
+      return this.customRunners[`${member.engine}:compact`]({ member });
+    }
+    if (typeof this.customRunners[member.engine] === 'function') {
+      return {
+        ok: true,
+        engine: member.engine,
+        native: false,
+        summary: `Compacted @${member.name} (mock runner).`,
+      };
+    }
+    if (!this.usesPersistent(member.engine)) {
+      throw new Error(`Native /compact requires persistent runtime mode (got ${this.runtimeMode}).`);
+    }
+    const rt = this._getOrCreatePersistentRuntime(member, {
+      env,
+      approvalMode,
+      isolateMemories,
+      additionalDirs,
+    });
+    return rt.compact({
+      member,
+      hubUrl,
+      systemPromptAppend,
+      developerInstructions,
+      approvalMode,
+      isolateMemories,
+      additionalDirs,
+      rwLinkedPaths,
+      onSessionOpen,
+      onActivity,
+      onContextUsage,
+      onApprovalRequest,
+    });
+  }
+
   async steer(memberName, text) {
     const rt = this.runtimes.get(memberName);
     if (!rt || !rt.isAlive) {

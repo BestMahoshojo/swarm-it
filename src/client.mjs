@@ -92,8 +92,30 @@ export class SwarmClient {
     return this.request('GET', `/api/board?since=${Number(since) || 0}&limit=${limit}`);
   }
 
-  postBoard({ to = [], body, topic = null }) {
-    return this.request('POST', '/api/board', { to, body, topic });
+  postBoard({ to = [], body = '', topic = null, attachments = [] }) {
+    return this.request('POST', '/api/board', { to, body, topic, attachments });
+  }
+
+  async uploadLocalAttachment(filePath) {
+    const resolved = path.resolve(String(filePath));
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
+      throw new Error(`Attachment file not found: ${filePath}`);
+    }
+    const buf = fs.readFileSync(resolved);
+    const headers = { 'Content-Type': 'application/octet-stream' };
+    if (this.token) headers.Authorization = `Bearer ${this.token}`;
+    if (this.turnId) headers['X-Swarm-Turn-Id'] = String(this.turnId);
+    const res = await fetch(
+      `${this.url}/api/attachments?name=${encodeURIComponent(path.basename(resolved))}`,
+      { method: 'POST', headers, body: buf }
+    );
+    const parsed = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(parsed?.error || `HTTP ${res.status}`);
+    return parsed;
+  }
+
+  compact({ targets = null } = {}) {
+    return this.request('POST', '/api/compact', targets ? { targets } : {});
   }
 
   readSharedMemory() {
