@@ -159,6 +159,40 @@ test('RPG Quest lifecycle: Issuer -> Assignees -> auto-verify fail-fast -> Revie
     assert.equal(humanApp.task.status, 'done');
     assert.equal(humanApp.task.approvals.human.decision, 'approve');
 
+    // 7. 2-round rejection circuit breaker: 2nd rejection escalates to blocked + council post with 0 assignee wakeups
+    const q2Res = await fetch(`${hub.url}/api/tasks`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: '缓存穿透策略对齐',
+        assignees: ['格拉多斯'],
+        reviewers: ['哈基米'],
+        wake: false,
+      }),
+    });
+    const q2Id = (await q2Res.json()).task.id;
+    await mcpCall(hub.url, execToken, 'task_submit', { task_id: q2Id, summary: 'Use null-value cache' });
+    const r1 = await mcpCall(hub.url, revToken, 'task_review', {
+      task_id: q2Id,
+      decision: 'reject',
+      note: 'Prefer bloom filter',
+    });
+    assert.equal(r1.outcome, 'rejected');
+    assert.equal(r1.task.status, 'in_progress');
+    assert.equal(r1.task.revisionCount, 1);
+
+    await mcpCall(hub.url, execToken, 'task_submit', { task_id: q2Id, summary: 'Still prefer short null cache' });
+    const r2 = await mcpCall(hub.url, revToken, 'task_review', {
+      task_id: q2Id,
+      decision: 'reject',
+      note: 'Disagree on memory bound',
+    });
+    assert.equal(r2.outcome, 'escalated_blocked');
+    assert.equal(r2.task.status, 'blocked');
+    assert.equal(r2.task.revisionCount, 2);
+    assert.deepEqual(r2.wokeMembers, []);
+    assert.ok(r2.councilPost && r2.councilPost.body.includes('已熔断待裁决'));
+
     assert.ok(mExec && mRev);
   } finally {
     await hub.stop();

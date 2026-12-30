@@ -11,6 +11,7 @@ import {
   DEFAULT_MAX_MEMBERS,
   DEFAULT_MODELS,
   DEFAULT_TURN_TIMEOUT_SEC,
+  MAX_QUEST_REVISIONS,
   VALID_APPROVAL_MODES,
   VALID_AVATAR_COLORS,
   VALID_CONTEXT_OVERFLOW_POLICIES,
@@ -1482,9 +1483,14 @@ export class SwarmStore {
       let nextStatus = cur.status;
       let nextRevCount = cur.revisionCount;
       if (cleanDecision === 'reject') {
-        nextStatus = 'in_progress';
         nextRevCount += 1;
-        outcome = 'rejected';
+        if (nextRevCount >= MAX_QUEST_REVISIONS) {
+          nextStatus = 'blocked';
+          outcome = 'escalated_blocked';
+        } else {
+          nextStatus = 'in_progress';
+          outcome = 'rejected';
+        }
       } else {
         const allApproved = reviewers.every((r) => nextApprovals[r]?.decision === 'approve');
         const aiReviewers = reviewers.filter((r) => r !== 'human');

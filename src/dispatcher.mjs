@@ -1129,7 +1129,32 @@ export class SwarmDispatcher {
     let councilPost = null;
     const revLabel = cleanReviewer === 'human' ? '人类' : `@${cleanReviewer}`;
 
-    if (outcome === 'rejected') {
+    if (outcome === 'escalated_blocked') {
+      this.store.addPost({
+        author: 'system',
+        authorEngine: 'system',
+        body: `任务 #${task.id}「${task.title}」连续被打回 ${task.revisionCount} 轮仍未达成一致，已自动熔断挂起并呈报主会议室裁决`,
+        topic: 'quest',
+        kind: 'system',
+      });
+      const revMember = cleanReviewer !== 'human' ? this.store.getMember(cleanReviewer) : null;
+      const bodyParts = [
+        `**任务 #${task.id} 连续打回 ${task.revisionCount} 轮未达成一致 · 已熔断待裁决**：${task.title}`,
+        task.submission?.summary ? `执行方交付（@${task.submission.by}）：${task.submission.summary}` : '',
+        `验收方异议（${revLabel}）：${note || '仍存在未解决分歧'}`,
+        `已停止后台自动返工，请人类或 Leader 拍板后再继续。`,
+      ].filter(Boolean);
+      const postRes = this.store.addPost({
+        author: revMember ? revMember.name : 'system',
+        authorEngine: revMember?.engine || 'system',
+        mentions: [],
+        body: bodyParts.join('\n\n'),
+        topic: 'quest',
+        kind: revMember ? 'chat' : 'system',
+        isHuman: false,
+      });
+      councilPost = postRes.post;
+    } else if (outcome === 'rejected') {
       this.store.addPost({
         author: 'system',
         authorEngine: 'system',

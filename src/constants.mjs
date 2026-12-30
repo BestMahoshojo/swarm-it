@@ -25,6 +25,7 @@ export const VALID_CONTEXT_OVERFLOW_POLICIES = new Set(['warn', 'allow-self-fork
 export const CONTEXT_WARN_PCT = 75;
 export const CONTEXT_REPEAT_COMPACT_COUNT = 2;
 export const CONTEXT_REPEAT_COMPACT_PCT = 60;
+export const MAX_QUEST_REVISIONS = 2;
 
 export const REALISTIC_MEMBER_NAMES_ZH = [
   // 星辰与宇宙

@@ -1754,7 +1754,12 @@ function renderTasks() {
             ? `<button class="btn btn-primary btn-xs" data-task-approve="${tsk.id}">${escapeHtml(t('questApprove'))}</button>
                <button class="btn btn-secondary btn-xs" data-task-reject="${tsk.id}">${escapeHtml(t('questReject'))}</button>`
             : tsk.status !== 'done'
-              ? `<button class="btn btn-secondary btn-xs" data-task-done="${tsk.id}">${escapeHtml(t('markDone'))}</button>`
+              ? `${
+                  reviewers.length
+                    ? `<button class="btn btn-primary btn-xs" data-task-submit="${tsk.id}">${escapeHtml(t('questSubmitReview'))}</button>`
+                    : ''
+                }
+                 <button class="btn btn-secondary btn-xs" data-task-done="${tsk.id}">${escapeHtml(t('markDone'))}</button>`
               : `<button class="btn btn-ghost btn-xs" data-task-reopen="${tsk.id}">${escapeHtml(t('reopen'))}</button>`
         }
       </div>
@@ -1908,6 +1913,22 @@ function renderTurns() {
   list.innerHTML = '';
 }
 
+function openDiffModal(memberName = null) {
+  const sel = $('diff-member-select');
+  if (memberName) {
+    state.selectedDiffMember = memberName;
+    if (sel) sel.value = memberName;
+  } else if (!state.selectedDiffMember && sel?.value) {
+    state.selectedDiffMember = sel.value;
+  }
+  $('diff-modal-backdrop')?.classList.remove('hidden');
+  if (state.selectedDiffMember) loadDiff(state.selectedDiffMember);
+}
+
+function closeDiffModal() {
+  $('diff-modal-backdrop')?.classList.add('hidden');
+}
+
 function switchTab(tabName) {
   state.activeRightTab = tabName;
   document.querySelectorAll('.tab').forEach((btn) => {
@@ -1916,7 +1937,6 @@ function switchTab(tabName) {
   document.querySelectorAll('.tab-pane').forEach((pane) => {
     pane.classList.toggle('active', pane.id === `tab-${tabName}`);
   });
-  if (tabName === 'diff' && state.selectedDiffMember) loadDiff(state.selectedDiffMember);
   if (tabName === 'notifications') {
     state.unreadNotifCount = 0;
     renderNotifications();
@@ -2954,10 +2974,7 @@ $('scope-popover')?.addEventListener('change', (e) => {
 $('board-posts')?.addEventListener('click', async (e) => {
   const diffBtn = e.target.closest('[data-delivery-diff]');
   if (diffBtn) {
-    const name = diffBtn.dataset.deliveryDiff;
-    state.selectedDiffMember = name;
-    if ($('diff-member-select')) $('diff-member-select').value = name;
-    switchTab('diff');
+    openDiffModal(diffBtn.dataset.deliveryDiff);
     return;
   }
 
@@ -3235,9 +3252,7 @@ $('roster-list').addEventListener('click', async (e) => {
       return;
     }
     if (act === 'diff') {
-      state.selectedDiffMember = name;
-      $('diff-member-select').value = name;
-      switchTab('diff');
+      openDiffModal(name);
       return;
     }
     if (act === 'steer') {
@@ -3429,6 +3444,35 @@ $('task-create-form')?.addEventListener('submit', async (e) => {
 });
 
 $('tasks-list')?.addEventListener('click', async (e) => {
+  const submitBtn = e.target.closest('[data-task-submit]');
+  if (submitBtn) {
+    const id = Number(submitBtn.dataset.taskSubmit);
+    const tsk = state.tasks.find((x) => x.id === id);
+    submitBtn.disabled = true;
+    try {
+      const res = await fetch(`/api/tasks/${id}/submit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          by: tsk?.owner || 'human',
+          summary: tsk?.result || tsk?.title || '',
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 422 && data?.verify) {
+        showToast(t('toastQuestVerifyBlocked', { id, code: data.verify.exitCode ?? 1 }));
+      } else if (!res.ok) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      } else {
+        showToast(t('toastQuestSubmitted', { id }));
+      }
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      submitBtn.disabled = false;
+    }
+    return;
+  }
   const approveBtn = e.target.closest('[data-task-approve]');
   if (approveBtn) {
     const id = Number(approveBtn.dataset.taskApprove);
@@ -3559,12 +3603,16 @@ $('links-list')?.addEventListener('click', async (e) => {
   }
 });
 
-$('diff-member-select').addEventListener('change', (e) => {
+$('btn-diff-modal-close')?.addEventListener('click', closeDiffModal);
+$('diff-modal-backdrop')?.addEventListener('click', (e) => {
+  if (e.target === $('diff-modal-backdrop')) closeDiffModal();
+});
+$('diff-member-select')?.addEventListener('change', (e) => {
   state.selectedDiffMember = e.target.value;
   loadDiff(state.selectedDiffMember);
 });
-$('btn-diff-refresh').addEventListener('click', () => loadDiff(state.selectedDiffMember));
-$('btn-diff-merge').addEventListener('click', async () => {
+$('btn-diff-refresh')?.addEventListener('click', () => loadDiff(state.selectedDiffMember));
+$('btn-diff-merge')?.addEventListener('click', async () => {
   if (!state.selectedDiffMember) return;
   try {
     const res = await api('POST', `/api/members/${encodeURIComponent(state.selectedDiffMember)}/merge`, {});

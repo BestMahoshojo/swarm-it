@@ -382,13 +382,12 @@
             title="Drag to resize · Drag to right edge to hide · Double-click to reset"
           ></div>
 
-          <!-- Right Panel: Calm 4-Tab Executive Inspector -->
+          <!-- Right Panel: Calm 3-Tab Executive Inspector -->
           <aside class="panel panel-inspector">
             <div class="tabs-wrap">
               <div class="tabs">
                 <button class="tab active" data-tab="tasks" data-i18n="tabTasks">Tasks</button>
                 <button class="tab" data-tab="shared" data-i18n="tabShared">Shared</button>
-                <button class="tab" data-tab="diff" data-i18n="tabDiff">Diff</button>
                 <button class="tab" data-tab="notifications">
                   <span data-i18n="tabNotifications">Notices</span>
                   <span id="notif-badge" class="tab-badge hidden">0</span>
@@ -443,28 +442,6 @@
               </div>
               <div id="shared-view" class="memory-view markdown-body"></div>
               <textarea id="shared-editor" class="memory-editor hidden"></textarea>
-            </div>
-
-            <!-- Tab: Worktree Diff -->
-            <div id="tab-diff" class="tab-pane">
-              <div class="pane-toolbar">
-                <select id="diff-member-select" class="select-sm"></select>
-                <div>
-                  <button id="btn-diff-refresh" class="btn btn-secondary btn-xs" data-i18n="refresh">Refresh</button>
-                  <button id="btn-diff-merge" class="btn btn-primary btn-xs" data-i18n="merge">Merge</button>
-                  <button
-                    id="btn-diff-prune"
-                    class="btn btn-ghost btn-xs"
-                    data-i18n="prune"
-                    data-i18n-title="pruneTitle"
-                    title="Remove clean inactive worktrees"
-                  >
-                    Prune
-                  </button>
-                </div>
-              </div>
-              <div id="diff-meta" class="muted small"></div>
-              <pre id="diff-output" class="diff-output" data-i18n="diffSelectHint">Select a member to inspect workspace changes.</pre>
             </div>
 
             <!-- Tab: System Notifications Center -->
@@ -893,6 +870,37 @@
             <button type="submit" class="btn btn-primary" data-i18n="btnForkSession">Fork Session</button>
           </div>
         </form>
+      </div>
+    </div>
+
+    <!-- Modal: On-Demand Workspace Diff Viewer -->
+    <div id="diff-modal-backdrop" class="modal-backdrop hidden">
+      <div class="modal diff-modal">
+        <div class="modal-header">
+          <h3 data-i18n="modalDiffTitle">Workspace Diff</h3>
+          <button id="btn-diff-modal-close" type="button" class="btn btn-ghost btn-xs">✕</button>
+        </div>
+        <div class="modal-body diff-modal-body">
+          <div class="pane-toolbar">
+            <select id="diff-member-select" class="select-sm"></select>
+            <div>
+              <button id="btn-diff-refresh" type="button" class="btn btn-secondary btn-xs" data-i18n="refresh">Refresh</button>
+              <button id="btn-diff-merge" type="button" class="btn btn-primary btn-xs" data-i18n="merge">Merge</button>
+              <button
+                id="btn-diff-prune"
+                type="button"
+                class="btn btn-ghost btn-xs"
+                data-i18n="prune"
+                data-i18n-title="pruneTitle"
+                title="Remove clean inactive worktrees"
+              >
+                Prune
+              </button>
+            </div>
+          </div>
+          <div id="diff-meta" class="muted small"></div>
+          <pre id="diff-output" class="diff-output diff-modal-output" data-i18n="diffSelectHint">Select a member to inspect workspace changes.</pre>
+        </div>
       </div>
     </div>
 

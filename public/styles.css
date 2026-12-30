@@ -3885,3 +3885,26 @@ body.welcome-page {
   cursor: pointer;
   user-select: none;
 }
+
+.diff-modal {
+  width: min(840px, 95vw);
+  height: min(640px, 86vh);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.diff-modal-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow: hidden;
+}
+
+.diff-modal-output {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+}
