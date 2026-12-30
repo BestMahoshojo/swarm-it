@@ -662,6 +662,18 @@
 
           <div class="form-grid">
             <label>
+              <span data-i18n="fieldDisplayName">Display Name (Optional)</span>
+              <input id="m-display-name" data-i18n-placeholder="displayNamePlaceholder" placeholder="e.g. Lead Codex / Frontend Gemini" maxlength="48" />
+            </label>
+            <label>
+              <span data-i18n="fieldAvatarColor">Identity Color</span>
+              <input type="hidden" id="m-avatar-color" value="" />
+              <div id="m-color-swatches" class="color-swatches" data-color-target="m-avatar-color"></div>
+            </label>
+          </div>
+
+          <div class="form-grid">
+            <label>
               <span data-i18n="fieldModel">Model</span>
               <input id="m-model" list="model-suggestions" placeholder="Leave default or pick/type model ID" />
               <datalist id="model-suggestions"></datalist>
@@ -744,6 +756,18 @@
                 <option value="agy">Gemini / Antigravity (agy acp)</option>
                 <option value="codex">GPT / OpenAI Codex (app-server)</option>
               </select>
+            </label>
+          </div>
+
+          <div class="form-grid">
+            <label>
+              <span data-i18n="fieldDisplayName">Display Name (Optional)</span>
+              <input id="e-display-name" data-i18n-placeholder="displayNamePlaceholder" placeholder="e.g. Lead Codex / Frontend Gemini" maxlength="48" />
+            </label>
+            <label>
+              <span data-i18n="fieldAvatarColor">Identity Color</span>
+              <input type="hidden" id="e-avatar-color" value="" />
+              <div id="e-color-swatches" class="color-swatches" data-color-target="e-avatar-color"></div>
             </label>
           </div>
 

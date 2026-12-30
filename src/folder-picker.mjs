@@ -23,7 +23,33 @@ function escapeAppleScriptString(str) {
   return String(str || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
-async function pickFolderMac({ prompt, defaultPath }) {
+async function pickFolderMacJxa({ prompt, defaultPath }) {
+  const resolvedDefault = defaultPath && fs.existsSync(defaultPath) ? path.resolve(defaultPath) : os.homedir();
+  const safePrompt = JSON.stringify(String(prompt || 'Select Project Folder'));
+  const safeDefault = JSON.stringify(resolvedDefault);
+  const jxa = `
+ObjC.import('AppKit');
+const app = $.NSApplication.sharedApplication;
+app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
+app.activateIgnoringOtherApps(true);
+const panel = $.NSOpenPanel.openPanel;
+panel.canChooseDirectories = true;
+panel.canChooseFiles = false;
+panel.canCreateDirectories = true;
+panel.allowsMultipleSelection = false;
+panel.message = $(${safePrompt});
+panel.directoryURL = $.NSURL.fileURLWithPath($(${safeDefault}));
+panel.orderFrontRegardless();
+const resp = Number(panel.runModal);
+resp === 1 && panel.URL ? ObjC.unwrap(panel.URL.path) : '';
+`;
+  const { stdout } = await runExecFile('osascript', ['-l', 'JavaScript', '-e', jxa]);
+  const picked = stdout.trim();
+  if (!picked) return { cancelled: true, path: null };
+  return { cancelled: false, path: path.resolve(picked) };
+}
+
+async function pickFolderMacAppleScript({ prompt, defaultPath }) {
   const safePrompt = escapeAppleScriptString(prompt || 'Select Project Folder');
   const resolvedDefault = defaultPath && fs.existsSync(defaultPath) ? path.resolve(defaultPath) : os.homedir();
   const safeDefault = escapeAppleScriptString(resolvedDefault);
@@ -42,6 +68,14 @@ async function pickFolderMac({ prompt, defaultPath }) {
       return { cancelled: true, path: null };
     }
     throw new Error(`Failed to open macOS folder picker: ${stderr.trim() || err.message}`);
+  }
+}
+
+async function pickFolderMac({ prompt, defaultPath }) {
+  try {
+    return await pickFolderMacJxa({ prompt, defaultPath });
+  } catch {
+    return await pickFolderMacAppleScript({ prompt, defaultPath });
   }
 }
 

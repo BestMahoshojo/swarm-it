@@ -548,20 +548,7 @@ function renderTopbar() {
   leaderSel.value = state.swarm.leaderMemberId || '';
 
   const routeHint = $('composer-route-hint');
-  if (routeHint) {
-    if (state.composerScope.mode === 'only') {
-      routeHint.textContent = t('scopeRoutePrivate');
-    } else if (state.swarm.leaderMemberId) {
-      const leaderHidden =
-        state.composerScope.mode === 'except' &&
-        state.composerScope.targets.includes(state.swarm.leaderMemberId);
-      routeHint.textContent = leaderHidden
-        ? t('scopeRoutePeerNeedAt')
-        : `${t('leaderLabel')}: @${state.swarm.leaderMemberId}`;
-    } else {
-      routeHint.textContent = t('scopeRoutePeerNeedAt');
-    }
-  }
+  if (routeHint) renderComposerRouteHint();
   renderScopePill();
   renderBoardTopStrip();
 
@@ -841,6 +828,127 @@ function shortPolicyLabel(engine, policyId) {
   return raw.split(/[（(—]/)[0].trim();
 }
 
+const MEMBER_COLORS = ['emerald', 'indigo', 'amber', 'rose', 'violet', 'cyan', 'teal', 'orange'];
+
+function getMemberVisual(nameOrMember) {
+  const member =
+    typeof nameOrMember === 'string'
+      ? state.members.find((x) => x.name === nameOrMember)
+      : nameOrMember;
+  const name = typeof nameOrMember === 'string' ? nameOrMember : member?.name || '';
+  const idx = state.members.findIndex((x) => x.name === name);
+  let color = member?.avatarColor && MEMBER_COLORS.includes(member.avatarColor) ? member.avatarColor : null;
+  if (!color) {
+    if (idx >= 0) {
+      color = MEMBER_COLORS[idx % MEMBER_COLORS.length];
+    } else {
+      let h = 0;
+      for (const ch of String(name || 'm')) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+      color = MEMBER_COLORS[h % MEMBER_COLORS.length];
+    }
+  }
+  const displayName = member?.displayName?.trim() || '';
+  const label = displayName || (name ? `@${name}` : '');
+  const src = displayName || name || '?';
+  const cjk = src.match(/[\u4e00-\u9fff]/g);
+  let monogram;
+  if (cjk && cjk.length >= 1) {
+    monogram = cjk.slice(0, 2).join('');
+  } else {
+    const parts = src.replace(/^@+/, '').split(/[-_\s]+/).filter(Boolean);
+    monogram =
+      parts.length >= 2
+        ? `${parts[0][0]}${parts[1][0]}`.toUpperCase()
+        : src.replace(/^@+/, '').slice(0, 2).toUpperCase();
+  }
+  return {
+    color,
+    colorClass: `mc-${color}`,
+    displayName,
+    label,
+    monogram: monogram || 'AI',
+    role: member?.role || '',
+  };
+}
+
+function renderColorSwatches(containerId, selectedColor = '') {
+  const box = $(containerId);
+  if (!box) return;
+  const targetId = box.dataset.colorTarget;
+  const input = targetId ? $(targetId) : null;
+  const current = selectedColor || input?.value || '';
+  if (input) input.value = current;
+  box.innerHTML = MEMBER_COLORS.map(
+    (c) =>
+      `<button type="button" class="color-swatch mc-${c}${current === c ? ' active' : ''}" data-pick-color="${c}" data-color-target="${escapeHtml(targetId || '')}" title="${c}" aria-label="${c}"></button>`
+  ).join('');
+}
+
+function extractDraftMentions(text) {
+  const known = new Set(state.members.filter((m) => m.status !== 'killed').map((m) => m.name));
+  const out = [];
+  const seen = new Set();
+  const re = /(?:^|[^\w.%+-])@([a-zA-Z0-9][a-zA-Z0-9_-]{0,31})\b/g;
+  let m;
+  while ((m = re.exec(String(text || ''))) !== null) {
+    const n = m[1].toLowerCase();
+    if ((n === 'all' || known.has(n)) && !seen.has(n)) {
+      seen.add(n);
+      out.push(n);
+    }
+  }
+  return out;
+}
+
+function renderComposerRouteHint() {
+  const routeHint = $('composer-route-hint');
+  if (!routeHint || !state.swarm) return;
+  const { mode, targets } = state.composerScope;
+  const draft = $('composer-input')?.value || '';
+  const draftMentions = extractDraftMentions(draft);
+  const leaderId = state.swarm.leaderMemberId || null;
+
+  if (mode === 'only') {
+    const list = targets.length ? targets.map((n) => `@${n}`).join(', ') : t('scopeOnly');
+    routeHint.textContent = t('routePrivateWake', { targets: list });
+    return;
+  }
+
+  if (mode === 'except') {
+    const hiddenSet = new Set(targets);
+    const visMentions = draftMentions.filter((n) => n === 'all' || !hiddenSet.has(n));
+    if (visMentions.includes('all')) {
+      routeHint.textContent = t('routeHiddenMentions', {
+        n: targets.length,
+        targets: state.lang === 'zh' ? '其余在岗成员' : 'other ready members',
+      });
+    } else if (visMentions.length) {
+      routeHint.textContent = t('routeHiddenMentions', {
+        n: targets.length,
+        targets: visMentions.map((n) => `@${n}`).join(', '),
+      });
+    } else if (leaderId && !hiddenSet.has(leaderId)) {
+      routeHint.textContent = t('routeHiddenLeader', { n: targets.length, leader: leaderId });
+    } else {
+      routeHint.textContent = t('routeHiddenPeer', { n: targets.length });
+    }
+    return;
+  }
+
+  // Public mode
+  if (draftMentions.includes('all')) {
+    routeHint.textContent = t('routePublicAll');
+  } else if (draftMentions.length) {
+    routeHint.textContent = t('routePublicMentions', {
+      targets: draftMentions.map((n) => `@${n}`).join(', '),
+    });
+  } else if (leaderId) {
+    routeHint.textContent = t('routePublicLeader', { leader: leaderId });
+  } else {
+    routeHint.textContent = t('routePublicPeer');
+  }
+}
+
 function clearPendingDanger() {
   if (state.pendingDangerTimer) clearTimeout(state.pendingDangerTimer);
   state.pendingDangerTimer = null;
@@ -863,23 +971,39 @@ function renderRoster() {
     const liveActivity = state.activities[m.name] || m.currentActivity;
     const ctxUsage = state.contextUsages[m.name];
     const isLeader = leaderId === m.name;
+    const vis = getMemberVisual(m);
     const policyTag = shortPolicyLabel(m.engine, m.nativePolicy);
     const killKey = `kill:${m.name}`;
     const abortKey = `abort:${m.name}`;
     const isKillConfirm = state.pendingDangerKey === killKey;
     const isAbortConfirm = state.pendingDangerKey === abortKey;
+    const statusChip =
+      m.status === 'active'
+        ? `<span class="member-status-chip active">${escapeHtml(t('statusActive'))}</span>`
+        : m.status === 'paused'
+          ? `<span class="member-status-chip paused">${escapeHtml(t('statusPaused'))}</span>`
+          : '';
+    const statusTitle =
+      m.status === 'active'
+        ? t('statusActive')
+        : m.status === 'paused'
+          ? t('statusPaused')
+          : t('statusWaiting');
     const card = document.createElement('div');
-    card.className = `member-card status-${m.status}`;
+    card.className = `member-card status-${m.status} ${vis.colorClass}`;
     card.innerHTML = `
       <div class="member-top">
         <div class="member-name-wrap">
-          <span class="status-dot ${m.status}"></span>
-          <span class="member-name-text" title="@${escapeHtml(m.name)}">@${escapeHtml(m.name)}</span>
+          <span class="avatar-dot roster-avatar member-colored" title="${escapeHtml(statusTitle)}">${escapeHtml(vis.monogram)}</span>
+          <span class="status-dot ${m.status}" title="${escapeHtml(statusTitle)}"></span>
+          <span class="member-name-text" title="${escapeHtml(vis.displayName ? `${vis.displayName} (@${m.name})` : `@${m.name}`)}">${escapeHtml(vis.label)}</span>
           ${isLeader ? `<span class="pill pill-xs pill-leader">${escapeHtml(t('leaderBadge'))}</span>` : ''}
+          ${statusChip}
         </div>
         <span class="pill pill-xs pill-${escapeHtml(m.engine)}">${escapeHtml(engineLabel(m.engine))}</span>
       </div>
       <div class="member-meta">
+        ${vis.displayName ? `<span>@${escapeHtml(m.name)}</span><span>·</span>` : ''}
         <span>${escapeHtml(m.model)}</span>
         <span>·</span>
         <span>${escapeHtml(m.workspaceMode)}${m.readonly ? ' · ro' : ''}</span>
@@ -891,12 +1015,16 @@ function renderRoster() {
       <div class="member-role-line">${escapeHtml(m.role)}${m.forkedFrom ? ` · ${escapeHtml(t('forkedFrom', { src: m.forkedFrom }))}` : ''}</div>
       ${m.status === 'active' && liveActivity ? `<div class="member-activity">${escapeHtml(liveActivity)}</div>` : ''}
       ${m.pendingWake && m.status !== 'active' ? `<div class="muted tiny">${escapeHtml(t('queuedPrefix', { reason: m.wakeReason || 'pending' }))}</div>` : ''}
-      ${m.lastError ? `<div class="member-error">${escapeHtml(m.lastError)}</div>` : ''}
+      ${
+        m.lastError
+          ? `<div class="member-error"><span>${escapeHtml(m.lastError)}</span><button type="button" class="member-error-close" data-act="clear-error" data-name="${escapeHtml(m.name)}" title="${escapeHtml(t('dismissErrorTitle'))}">×</button></div>`
+          : ''
+      }
       <div class="member-actions">
         ${m.status === 'active' ? `<button class="btn btn-primary btn-xs" data-act="steer" data-name="${escapeHtml(m.name)}">${escapeHtml(t('actSteer'))}</button>` : ''}
         ${
           m.status === 'active'
-            ? `<button class="card-icon-btn danger-hover${isAbortConfirm ? ' confirming' : ''}" data-act="abort" data-name="${escapeHtml(m.name)}" title="${escapeHtml(t('actAbort'))}" aria-label="${escapeHtml(t('actAbort'))}">${isAbortConfirm ? escapeHtml(t('actConfirmAbort')) : ICONS.stop}</button>`
+            ? `<button class="card-icon-btn danger-hover${isAbortConfirm ? ' confirming' : ''}" data-act="abort" data-name="${escapeHtml(m.name)}" title="${escapeHtml(t('actAbortTip'))}" aria-label="${escapeHtml(t('actAbortTip'))}">${isAbortConfirm ? escapeHtml(t('actConfirmAbort')) : ICONS.stop}</button>`
             : ''
         }
         ${
@@ -916,12 +1044,12 @@ function renderRoster() {
         }
         ${
           m.status === 'waiting'
-            ? `<button class="card-icon-btn" data-act="pause" data-name="${escapeHtml(m.name)}" title="${escapeHtml(t('actPause'))}" aria-label="${escapeHtml(t('actPause'))}">${ICONS.pause}</button>`
+            ? `<button class="card-icon-btn" data-act="pause" data-name="${escapeHtml(m.name)}" title="${escapeHtml(t('actPauseTip'))}" aria-label="${escapeHtml(t('actPauseTip'))}">${ICONS.pause}</button>`
             : ''
         }
         ${
           m.status === 'paused'
-            ? `<button class="card-icon-btn" data-act="resume" data-name="${escapeHtml(m.name)}" title="${escapeHtml(t('actResume'))}" aria-label="${escapeHtml(t('actResume'))}">${ICONS.play}</button>`
+            ? `<button class="card-icon-btn" data-act="resume" data-name="${escapeHtml(m.name)}" title="${escapeHtml(t('actResumeTip'))}" aria-label="${escapeHtml(t('actResumeTip'))}">${ICONS.play}</button>`
             : ''
         }
         ${
@@ -1007,10 +1135,9 @@ function renderLiveStreams() {
   }
   container.innerHTML = '';
   for (const s of active) {
+    const vis = getMemberVisual(s.memberName);
     const card = document.createElement('article');
-    card.className = `post-card streaming engine-${s.engine || 'agy'}`;
-    const avatarClass = s.engine === 'agy' || s.engine === 'codex' ? s.engine : 'system';
-    const avatarChar = s.engine === 'agy' ? 'G' : s.engine === 'codex' ? 'C' : 'S';
+    card.className = `post-card streaming engine-${s.engine || 'agy'} ${vis.colorClass}`;
     const badgeClass = s.engine === 'agy' || s.engine === 'codex' ? `pill-${s.engine}` : 'pill-muted';
     const toolHtml = s.tool ? `<div class="stream-tool-chip">${escapeHtml(s.tool)}</div>` : '';
     const thoughtHtml =
@@ -1025,8 +1152,10 @@ function renderLiveStreams() {
     card.innerHTML = `
       <div class="post-header">
         <div class="post-author-group">
-          <span class="avatar-dot ${avatarClass}">${avatarChar}</span>
-          <span class="post-author">@${escapeHtml(s.memberName)}</span>
+          <span class="avatar-dot member-colored">${escapeHtml(vis.monogram)}</span>
+          <span class="post-author">${escapeHtml(vis.label)}</span>
+          ${vis.displayName ? `<span class="post-handle-sub">@${escapeHtml(s.memberName)}</span>` : ''}
+          ${vis.role ? `<span class="post-role-sub">· ${escapeHtml(vis.role)}</span>` : ''}
           <span class="pill pill-xs ${badgeClass}">${escapeHtml(engineLabel(s.engine))}</span>
           <span class="status-dot active"></span>
         </div>
@@ -1125,6 +1254,7 @@ function renderBoard({ scrollToBottom = false } = {}) {
   }
 
   postsEl.innerHTML = '';
+  const leaderId = state.swarm?.leaderMemberId || null;
   for (const p of visiblePosts) {
     const vis = p.visibility || 'public';
     const visTargets = Array.isArray(p.visibilityTargets) ? p.visibilityTargets : [];
@@ -1139,8 +1269,11 @@ function renderBoard({ scrollToBottom = false } = {}) {
               t('scopeBadgeExcept', { targets: visTargets.map((x) => `@${x}`).join(', ') })
             )}</span>`
           : '';
+    const isHumanPost = p.authorEngine === 'human';
+    const isSystemPost = p.authorEngine === 'system';
+    const memberVis = !isHumanPost && !isSystemPost ? getMemberVisual(p.author) : null;
     const card = document.createElement('article');
-    card.className = `post-card engine-${p.authorEngine} kind-${p.kind}${visClass}`;
+    card.className = `post-card engine-${p.authorEngine} kind-${p.kind}${visClass}${memberVis ? ` ${memberVis.colorClass}` : ''}`;
     const mentionsHtml = (p.mentions || [])
       .map((m) => `<span class="mention-tag">@${escapeHtml(m)}</span>`)
       .join(' ');
@@ -1148,25 +1281,24 @@ function renderBoard({ scrollToBottom = false } = {}) {
       p.authorEngine === 'agy' || p.authorEngine === 'codex' || p.authorEngine === 'human'
         ? `pill-${p.authorEngine}`
         : 'pill-muted';
-    const avatarClass =
-      p.authorEngine === 'agy' || p.authorEngine === 'codex' || p.authorEngine === 'human'
-        ? p.authorEngine
-        : 'system';
-    const avatarChar =
-      p.authorEngine === 'agy'
-        ? 'G'
-        : p.authorEngine === 'codex'
-          ? 'C'
-          : p.authorEngine === 'human'
-            ? 'H'
-            : 'S';
+    const avatarHtml = memberVis
+      ? `<span class="avatar-dot member-colored">${escapeHtml(memberVis.monogram)}</span>`
+      : `<span class="avatar-dot ${isHumanPost ? 'human' : 'system'}">${isHumanPost ? escapeHtml(t('youLabel')[0] || 'U') : 'S'}</span>`;
+    const authorLabelHtml = isHumanPost
+      ? `<span class="post-author">${escapeHtml(t('youLabel'))}</span>`
+      : memberVis
+        ? `<span class="post-author">${escapeHtml(memberVis.label)}</span>${
+            memberVis.displayName ? `<span class="post-handle-sub">@${escapeHtml(p.author)}</span>` : ''
+          }${leaderId === p.author ? `<span class="pill pill-xs pill-leader">${escapeHtml(t('leaderBadge'))}</span>` : ''}${
+            memberVis.role ? `<span class="post-role-sub">· ${escapeHtml(memberVis.role)}</span>` : ''
+          }`
+        : `<span class="post-author">@${escapeHtml(p.author)}</span>`;
     card.innerHTML = `
       <div class="post-header">
         <div class="post-author-group">
-          <span class="avatar-dot ${avatarClass}">${avatarChar}</span>
-          <span class="post-author">@${escapeHtml(p.author)}</span>
-          <span class="pill pill-xs ${badgeClass}">${escapeHtml(engineLabel(p.authorEngine))}</span>
-          ${p.kind === 'auto_reply' ? '<span class="pill pill-xs pill-muted">auto</span>' : ''}
+          ${avatarHtml}
+          ${authorLabelHtml}
+          ${!isHumanPost && !isSystemPost ? `<span class="pill pill-xs ${badgeClass}">${escapeHtml(engineLabel(p.authorEngine))}</span>` : ''}
           ${visBadge}
           ${mentionsHtml ? `<span class="muted">→</span> ${mentionsHtml}` : ''}
         </div>
@@ -1956,7 +2088,12 @@ $('modal-projects-list').addEventListener('click', async (e) => {
 
 // ---- Native OS Folder Picker & Project Rename ----
 
-async function pickFolderIntoInput(inputEl, promptText) {
+async function pickFolderIntoInput(inputEl, promptText, triggerBtn = null) {
+  const origText = triggerBtn?.textContent;
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = t('openingFolder');
+  }
   try {
     const res = await api('POST', '/api/pick-folder', {
       prompt: promptText || (state.lang === 'zh' ? '选择项目文件夹' : 'Select Project Folder'),
@@ -1975,15 +2112,20 @@ async function pickFolderIntoInput(inputEl, promptText) {
       return;
     }
     showToast(err.message);
+  } finally {
+    if (triggerBtn) {
+      triggerBtn.disabled = false;
+      if (origText) triggerBtn.textContent = origText;
+    }
   }
 }
 
-$('btn-p-browse')?.addEventListener('click', () => {
-  pickFolderIntoInput($('p-path'));
+$('btn-p-browse')?.addEventListener('click', (e) => {
+  pickFolderIntoInput($('p-path'), null, e.currentTarget);
 });
 
-$('btn-link-browse')?.addEventListener('click', () => {
-  pickFolderIntoInput($('link-path-input'));
+$('btn-link-browse')?.addEventListener('click', (e) => {
+  pickFolderIntoInput($('link-path-input'), null, e.currentTarget);
 });
 
 // ---- Topbar Controls ----
@@ -2210,6 +2352,7 @@ function applyAutocompleteItem(item) {
     input.setSelectionRange(nextCaret, nextCaret);
   }
   hideSlashMenu();
+  renderComposerRouteHint();
 }
 
 $('slash-menu')?.addEventListener('mousedown', (e) => {
@@ -2226,6 +2369,7 @@ $('slash-menu')?.addEventListener('click', (e) => {
 
 $('composer-input')?.addEventListener('input', () => {
   renderSlashMenu();
+  renderComposerRouteHint();
 });
 
 $('composer-input')?.addEventListener('click', () => {
@@ -2275,6 +2419,8 @@ $('composer').addEventListener('submit', async (e) => {
     if (mode !== 'public' && !sticky) {
       state.composerScope = { mode: 'public', targets: [], sticky: false };
       renderTopbar();
+    } else {
+      renderComposerRouteHint();
     }
     if (res?.compacted) {
       const summary = (res.results || [])
@@ -2341,21 +2487,7 @@ $('scope-popover')?.addEventListener('change', (e) => {
     else set.delete(name);
     state.composerScope.targets = [...set];
     renderScopePill({ rerenderPopover: false });
-    const routeHint = $('composer-route-hint');
-    if (routeHint && state.swarm) {
-      if (state.composerScope.mode === 'only') {
-        routeHint.textContent = t('scopeRoutePrivate');
-      } else if (state.swarm.leaderMemberId) {
-        const leaderHidden =
-          state.composerScope.mode === 'except' &&
-          state.composerScope.targets.includes(state.swarm.leaderMemberId);
-        routeHint.textContent = leaderHidden
-          ? t('scopeRoutePeerNeedAt')
-          : `${t('leaderLabel')}: @${state.swarm.leaderMemberId}`;
-      } else {
-        routeHint.textContent = t('scopeRoutePeerNeedAt');
-      }
-    }
+    renderComposerRouteHint();
     return;
   }
   if (e.target?.id === 'chk-scope-sticky') {
@@ -2473,6 +2605,10 @@ $('roster-list').addEventListener('click', async (e) => {
   if (!btn) return;
   const { act, name } = btn.dataset;
   try {
+    if (act === 'clear-error') {
+      await api('PATCH', `/api/members/${encodeURIComponent(name)}`, { lastError: null });
+      return;
+    }
     if (act === 'dm') {
       state.composerScope = { mode: 'only', targets: [name], sticky: true };
       state.scopePopoverOpen = false;
@@ -2499,6 +2635,8 @@ $('roster-list').addEventListener('click', async (e) => {
       if (!m) return;
       $('e-orig-name').value = m.name;
       $('e-name').value = m.name;
+      $('e-display-name').value = m.displayName || '';
+      renderColorSwatches('e-color-swatches', getMemberVisual(m).color);
       $('e-engine').value = m.engine;
       $('e-model').value = m.model;
       $('e-effort').value = m.effort || 'high';
@@ -2708,6 +2846,9 @@ $('btn-turns-refresh').addEventListener('click', refreshTurns);
 
 function openModal() {
   $('modal-error').classList.add('hidden');
+  const used = new Set(state.members.filter((m) => m.status !== 'killed').map((m) => getMemberVisual(m).color));
+  const nextColor = MEMBER_COLORS.find((c) => !used.has(c)) || MEMBER_COLORS[0];
+  renderColorSwatches('m-color-swatches', nextColor);
   updateModelSuggestions();
   $('modal-backdrop').classList.remove('hidden');
   $('m-name').focus();
@@ -2715,6 +2856,17 @@ function openModal() {
 function closeModal() {
   $('modal-backdrop').classList.add('hidden');
 }
+
+document.addEventListener('click', (e) => {
+  const sw = e.target.closest('[data-pick-color]');
+  if (!sw) return;
+  const color = sw.dataset.pickColor;
+  const targetId = sw.dataset.colorTarget;
+  const container = sw.closest('.color-swatches');
+  if (targetId && $(targetId)) $(targetId).value = color;
+  if (container?.id) renderColorSwatches(container.id, color);
+});
+
 $('btn-add-member').addEventListener('click', openModal);
 $('btn-modal-close').addEventListener('click', closeModal);
 $('btn-modal-cancel').addEventListener('click', closeModal);
@@ -2727,6 +2879,8 @@ $('add-member-form').addEventListener('submit', async (e) => {
   try {
     await api('POST', '/api/members', {
       name: $('m-name').value.trim(),
+      displayName: $('m-display-name')?.value.trim() || null,
+      avatarColor: $('m-avatar-color')?.value || null,
       engine: $('m-engine').value,
       model: $('m-model').value.trim() || undefined,
       effort: $('m-effort').value,
@@ -2759,6 +2913,8 @@ $('edit-member-form').addEventListener('submit', async (e) => {
   try {
     const res = await api('PATCH', `/api/members/${encodeURIComponent(origName)}`, {
       newName: newName !== origName ? newName : undefined,
+      displayName: $('e-display-name')?.value.trim() || null,
+      avatarColor: $('e-avatar-color')?.value || null,
       engine: $('e-engine').value,
       model: $('e-model').value.trim(),
       effort: $('e-effort').value,

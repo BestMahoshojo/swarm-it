@@ -186,6 +186,8 @@ export class SwarmDispatcher {
 
   provisionAndAddMember({
     name,
+    displayName = null,
+    avatarColor = null,
     engine = 'agy',
     model,
     effort,
@@ -220,6 +222,8 @@ export class SwarmDispatcher {
 
     const result = this.store.addMember({
       name: cleanName,
+      displayName,
+      avatarColor,
       engine,
       model,
       effort,
@@ -370,7 +374,7 @@ export class SwarmDispatcher {
 
   async updateMemberConfig(
     name,
-    { newName, name: altNewName, engine, model, effort, role, brief, readonly, nativePolicy } = {}
+    { newName, name: altNewName, displayName, avatarColor, engine, model, effort, role, brief, readonly, nativePolicy, lastError } = {}
   ) {
     let clean = String(name || '').replace(/^@+/, '').toLowerCase();
     const current = this.store.getMember(clean);
@@ -408,7 +412,7 @@ export class SwarmDispatcher {
         clean = normalizedNew;
       }
 
-      const patch = { model, effort, role, brief, readonly, nativePolicy };
+      const patch = { displayName, avatarColor, model, effort, role, brief, readonly, nativePolicy, lastError };
       if (switchingEngine) {
         await this.runtimeManager.closeMember(clean);
         patch.engine = engine;

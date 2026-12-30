@@ -9,6 +9,7 @@ import {
   DEFAULT_MODELS,
   DEFAULT_TURN_TIMEOUT_SEC,
   VALID_APPROVAL_MODES,
+  VALID_AVATAR_COLORS,
   VALID_ENGINES,
   VALID_LINK_MODES,
   VALID_TASK_STATUSES,
@@ -18,6 +19,7 @@ import {
   normalizeMemberName,
   normalizeNativePolicy,
   normalizeVisibility,
+  pickAutoAvatarColor,
 } from './constants.mjs';
 
 const INITIAL_SHARED_MEMORY = `# Shared Project Memory\n\nRecord agreed architecture decisions, interfaces, constraints, and verified facts here.\n`;
@@ -104,6 +106,8 @@ export class SwarmStore {
 
       CREATE TABLE IF NOT EXISTS members (
         name TEXT PRIMARY KEY,
+        display_name TEXT,
+        avatar_color TEXT,
         engine TEXT NOT NULL,
         model TEXT NOT NULL,
         effort TEXT NOT NULL,
@@ -251,6 +255,12 @@ export class SwarmStore {
     if (!memberCols.has('native_policy')) {
       this.db.exec("ALTER TABLE members ADD COLUMN native_policy TEXT NOT NULL DEFAULT 'native'");
     }
+    if (!memberCols.has('display_name')) {
+      this.db.exec('ALTER TABLE members ADD COLUMN display_name TEXT');
+    }
+    if (!memberCols.has('avatar_color')) {
+      this.db.exec('ALTER TABLE members ADD COLUMN avatar_color TEXT');
+    }
     const postCols = new Set(
       this.db
         .prepare('PRAGMA table_info(posts)')
@@ -355,7 +365,7 @@ export class SwarmStore {
         .run(ts);
       this.db
         .prepare(
-          "UPDATE members SET status = 'waiting', current_activity = NULL, last_error = 'Previous turn interrupted by Hub restart', updated_at = ? WHERE status = 'active'"
+          "UPDATE members SET status = 'waiting', current_activity = NULL, last_error = NULL, updated_at = ? WHERE status = 'active'"
         )
         .run(ts);
       this.db
@@ -552,6 +562,8 @@ export class SwarmStore {
     if (!row) return null;
     const out = {
       name: row.name,
+      displayName: row.display_name || null,
+      avatarColor: row.avatar_color || null,
       engine: row.engine,
       model: row.model,
       effort: row.effort,
@@ -629,6 +641,8 @@ export class SwarmStore {
 
   addMember({
     name,
+    displayName = null,
+    avatarColor = null,
     engine = 'agy',
     model,
     effort,
@@ -653,6 +667,16 @@ export class SwarmStore {
     const resolvedEffort = effort || DEFAULT_EFFORTS[engine] || 'medium';
     const resolvedPolicy = normalizeNativePolicy(nativePolicy, engine);
     const resolvedWorkspace = workspacePath || this.paths.projectRoot;
+    const cleanDisplayName =
+      typeof displayName === 'string' && displayName.trim() ? displayName.trim().slice(0, 48) : null;
+    const existingColors = this.db
+      .prepare("SELECT avatar_color FROM members WHERE status != 'killed' AND avatar_color IS NOT NULL")
+      .all()
+      .map((r) => r.avatar_color);
+    const resolvedColor =
+      avatarColor && VALID_AVATAR_COLORS.has(String(avatarColor).trim().toLowerCase())
+        ? String(avatarColor).trim().toLowerCase()
+        : pickAutoAvatarColor(existingColors, cleanName);
     const ts = nowIso();
     const resolvedToken = token || randomToken();
 
@@ -661,13 +685,15 @@ export class SwarmStore {
       this.db
         .prepare(
           `INSERT INTO members (
-            name, engine, model, effort, role, brief, workspace_mode, workspace_path,
+            name, display_name, avatar_color, engine, model, effort, role, brief, workspace_mode, workspace_path,
             branch_name, base_commit, readonly, native_policy, status, session_id, forked_from, token,
             pending_wake, wake_reason, wake_from_human, created_by, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           cleanName,
+          cleanDisplayName,
+          resolvedColor,
           engine,
           resolvedModel,
           resolvedEffort,
@@ -736,6 +762,8 @@ export class SwarmStore {
     const fields = [];
     const values = [];
     const map = {
+      displayName: 'display_name',
+      avatarColor: 'avatar_color',
       engine: 'engine',
       model: 'model',
       effort: 'effort',
@@ -754,6 +782,22 @@ export class SwarmStore {
       lastError: 'last_error',
     };
 
+    if (patch.displayName !== undefined) {
+      patch = {
+        ...patch,
+        displayName:
+          typeof patch.displayName === 'string' && patch.displayName.trim()
+            ? patch.displayName.trim().slice(0, 48)
+            : null,
+      };
+    }
+    if (patch.avatarColor !== undefined) {
+      const rawColor = String(patch.avatarColor || '').trim().toLowerCase();
+      patch = {
+        ...patch,
+        avatarColor: VALID_AVATAR_COLORS.has(rawColor) ? rawColor : null,
+      };
+    }
     if (patch.engine !== undefined && !VALID_ENGINES.has(patch.engine)) {
       throw new Error(`Invalid engine "${patch.engine}". Use: agy or codex.`);
     }
@@ -1754,7 +1798,7 @@ export class SwarmStore {
           ok ? Number(sharedRevSeen || 0) : 0,
           Number(inputTokens) || 0,
           Number(outputTokens) || 0,
-          ok ? null : String(error || 'Turn failed'),
+          ok || aborted ? null : String(error || 'Turn failed'),
           ts,
           memberName
         );

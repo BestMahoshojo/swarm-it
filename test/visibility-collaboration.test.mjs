@@ -267,6 +267,34 @@ test('end-to-end visibility isolation across prompt, auto_reply, MCP board_read/
       body: JSON.stringify({ visibility: 'only', visibleTo: [], body: 'should fail' }),
     });
     assert.equal(badVisRes.status, 400);
+
+    // 5. Distinct auto-assigned avatarColor + displayName update + clean aborted turns never stick lastError
+    const colors = [lead.avatarColor, dev.avatarColor, rev.avatarColor];
+    assert.equal(new Set(colors).size, 3);
+
+    const patchRes = await fetch(`${hub.url}/api/members/gemini-dev`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ displayName: '前端 Gemini', avatarColor: 'violet' }),
+    });
+    assert.equal(patchRes.status, 200);
+    const patched = (await patchRes.json()).member;
+    assert.equal(patched.displayName, '前端 Gemini');
+    assert.equal(patched.avatarColor, 'violet');
+
+    hub.store.updateMember('gemini-dev', { pendingWake: true, wakeReason: 'abort test', wakeFromHuman: true });
+    const claimed = hub.store.claimNextTurn();
+    hub.store.completeTurn({
+      turnId: claimed.turnId,
+      memberName: 'gemini-dev',
+      claimedUpToPostId: claimed.claimedUpToPostId,
+      sharedRevSeen: 1,
+      ok: false,
+      aborted: true,
+      error: 'Turn aborted during setup',
+    });
+    assert.equal(hub.store.getMember('gemini-dev').lastError, null);
+    assert.equal(hub.store.getMember('gemini-dev').status, 'waiting');
   } finally {
     await hub.stop();
     if (prevHome === undefined) delete process.env.SWARM_IT_HOME;

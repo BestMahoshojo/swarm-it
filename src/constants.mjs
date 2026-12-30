@@ -175,6 +175,29 @@ export const SUGGESTED_MODELS = {
   ],
 };
 
+export const MEMBER_AVATAR_COLORS = [
+  'emerald',
+  'indigo',
+  'amber',
+  'rose',
+  'violet',
+  'cyan',
+  'teal',
+  'orange',
+];
+
+export const VALID_AVATAR_COLORS = new Set(MEMBER_AVATAR_COLORS);
+
+export function pickAutoAvatarColor(usedColors = [], name = '') {
+  const used = new Set((usedColors || []).filter((c) => VALID_AVATAR_COLORS.has(c)));
+  for (const color of MEMBER_AVATAR_COLORS) {
+    if (!used.has(color)) return color;
+  }
+  let h = 0;
+  for (const ch of String(name || 'm')) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return MEMBER_AVATAR_COLORS[h % MEMBER_AVATAR_COLORS.length];
+}
+
 export const TEAM_PRESETS = {
   'codex-lead': {
     label: 'Codex Lead (GPT leads Gemini + Codex)',
@@ -183,6 +206,8 @@ export const TEAM_PRESETS = {
     members: [
       {
         name: 'codex-lead',
+        displayName: '主控 Codex',
+        avatarColor: 'emerald',
         engine: 'codex',
         model: DEFAULT_MODELS.codex,
         effort: 'high',
@@ -194,6 +219,8 @@ export const TEAM_PRESETS = {
       },
       {
         name: 'gemini-dev',
+        displayName: 'Gemini 工程',
+        avatarColor: 'indigo',
         engine: 'agy',
         model: DEFAULT_MODELS.agy,
         effort: 'high',
@@ -205,6 +232,8 @@ export const TEAM_PRESETS = {
       },
       {
         name: 'codex-dev',
+        displayName: 'Codex 工程',
+        avatarColor: 'amber',
         engine: 'codex',
         model: DEFAULT_MODELS.codex,
         effort: 'high',
@@ -223,6 +252,8 @@ export const TEAM_PRESETS = {
     members: [
       {
         name: 'agy-lead',
+        displayName: '主控 Gemini',
+        avatarColor: 'violet',
         engine: 'agy',
         model: DEFAULT_MODELS.agy,
         effort: 'medium',
@@ -234,6 +265,8 @@ export const TEAM_PRESETS = {
       },
       {
         name: 'gemini-dev',
+        displayName: 'Gemini 工程',
+        avatarColor: 'indigo',
         engine: 'agy',
         model: DEFAULT_MODELS.agy,
         effort: 'high',
@@ -245,6 +278,8 @@ export const TEAM_PRESETS = {
       },
       {
         name: 'codex-rev',
+        displayName: 'Codex 审查',
+        avatarColor: 'rose',
         engine: 'codex',
         model: DEFAULT_MODELS.codex,
         effort: 'high',
@@ -263,6 +298,8 @@ export const TEAM_PRESETS = {
     members: [
       {
         name: 'gemini-dev',
+        displayName: 'Gemini 核心',
+        avatarColor: 'indigo',
         engine: 'agy',
         model: DEFAULT_MODELS.agy,
         effort: 'high',
@@ -274,6 +311,8 @@ export const TEAM_PRESETS = {
       },
       {
         name: 'codex-dev',
+        displayName: 'Codex 核心',
+        avatarColor: 'emerald',
         engine: 'codex',
         model: DEFAULT_MODELS.codex,
         effort: 'high',

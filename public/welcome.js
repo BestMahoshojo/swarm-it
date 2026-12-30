@@ -528,7 +528,14 @@ $('btn-lang').addEventListener('click', () => {
 
 $('btn-welcome-refresh').addEventListener('click', () => refresh().catch((e) => showToast(e.message)));
 
-async function pickFolderAndOpen({ promptText, launchImmediately = true, initGit = false } = {}) {
+async function pickFolderAndOpen({ promptText, launchImmediately = true, initGit = false, triggerBtn = null } = {}) {
+  const origText = triggerBtn?.textContent;
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    if (triggerBtn.tagName === 'BUTTON' && !triggerBtn.querySelector('svg')) {
+      triggerBtn.textContent = state.lang === 'zh' ? '打开中...' : 'Opening...';
+    }
+  }
   try {
     const res = await api('POST', '/api/pick-folder', {
       prompt: promptText || (state.lang === 'zh' ? '选择项目文件夹' : 'Select Project Folder'),
@@ -558,6 +565,13 @@ async function pickFolderAndOpen({ promptText, launchImmediately = true, initGit
       return;
     }
     showToast(err.message);
+  } finally {
+    if (triggerBtn) {
+      triggerBtn.disabled = false;
+      if (origText && !triggerBtn.querySelector('svg')) {
+        triggerBtn.textContent = origText;
+      }
+    }
   }
 }
 
@@ -567,21 +581,28 @@ $('btn-spotlight-primary').addEventListener('click', (e) => {
   else if (act === 'enter-one' && state.runningProjects[0]?.url) {
     window.location.href = state.runningProjects[0].url;
   } else {
-    pickFolderAndOpen({ launchImmediately: true });
+    pickFolderAndOpen({ launchImmediately: true, triggerBtn: e.currentTarget });
   }
 });
 
-$('btn-spotlight-secondary').addEventListener('click', () => pickFolderAndOpen({ launchImmediately: true }));
-$('act-open-folder').addEventListener('click', () => pickFolderAndOpen({ launchImmediately: true }));
-$('act-new-folder').addEventListener('click', () =>
+$('btn-spotlight-secondary').addEventListener('click', (e) =>
+  pickFolderAndOpen({ launchImmediately: true, triggerBtn: e.currentTarget })
+);
+$('act-open-folder').addEventListener('click', (e) =>
+  pickFolderAndOpen({ launchImmediately: true, triggerBtn: e.currentTarget })
+);
+$('act-new-folder').addEventListener('click', (e) =>
   pickFolderAndOpen({
     promptText: state.lang === 'zh' ? '选择或新建项目文件夹' : 'Select or Create Project Folder',
     launchImmediately: true,
     initGit: true,
+    triggerBtn: e.currentTarget,
   })
 );
 $('act-open-manual').addEventListener('click', () => openProjectModal('open'));
-$('btn-w-browse').addEventListener('click', () => pickFolderAndOpen({ launchImmediately: false }));
+$('btn-w-browse').addEventListener('click', (e) =>
+  pickFolderAndOpen({ launchImmediately: false, triggerBtn: e.currentTarget })
+);
 $('act-open-split').addEventListener('click', openSplitAll);
 $('act-import-jump').addEventListener('click', () => {
   $('sec-import-wrap')?.scrollIntoView({ behavior: 'smooth', block: 'start' });

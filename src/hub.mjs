@@ -3,6 +3,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  MEMBER_AVATAR_COLORS,
   NATIVE_POLICIES,
   ROLE_PRESETS,
   SUGGESTED_MODELS,
@@ -364,6 +365,7 @@ export class SwarmHub {
         liveStreams: this.dispatcher.getLiveStreams(),
         contextUsages: this.dispatcher.getContextUsages(),
         nativePolicies: NATIVE_POLICIES,
+        avatarColors: MEMBER_AVATAR_COLORS,
         slashCommands: this.dispatcher.getNativeCommands(),
         presets,
         rolePresets: ROLE_PRESETS,
@@ -863,6 +865,8 @@ export class SwarmHub {
       const body = await readJsonBody(req);
       const { member, post } = this.dispatcher.provisionAndAddMember({
         name: body.name,
+        displayName: body.displayName ?? null,
+        avatarColor: body.avatarColor ?? null,
         engine: body.engine || 'agy',
         model: body.model,
         effort: body.effort,
