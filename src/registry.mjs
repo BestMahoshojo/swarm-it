@@ -184,11 +184,12 @@ export function removeRecentProject(projectRoot) {
   }
 }
 
-export function registerLauncher({ port, url, pid, startedAt }) {
+export function registerLauncher({ port, url, pid, startedAt, buildId = null }) {
   const entry = {
     port: Number(port),
     url,
     pid: Number(pid),
+    buildId: buildId || null,
     startedAt: startedAt || new Date().toISOString(),
   };
   atomicWriteJson(getLauncherFilePath(), entry);

@@ -245,28 +245,6 @@
       </div>
     </div>
 
-    <!-- Clean Modal: Rename Project on Welcome Home -->
-    <div id="welcome-rename-modal" class="modal-backdrop hidden">
-      <div class="modal" style="width:min(420px, 92vw)">
-        <div class="modal-header">
-          <h3 id="modal-rename-title"></h3>
-          <button id="btn-wr-close" type="button" class="btn btn-ghost btn-xs">✕</button>
-        </div>
-        <form id="welcome-rename-form" class="modal-body">
-          <input type="hidden" id="wr-root" />
-          <label>
-            <span id="lbl-wr-name"></span>
-            <input id="wr-name" required maxlength="80" />
-          </label>
-          <div id="wr-error" class="error-text hidden"></div>
-          <div class="modal-footer">
-            <button type="button" id="btn-wr-cancel" class="btn btn-ghost"></button>
-            <button type="submit" id="btn-wr-save" class="btn btn-primary"></button>
-          </div>
-        </form>
-      </div>
-    </div>
-
     <div id="toast" class="toast hidden"></div>
     <script src="/welcome.js"></script>
   </body>

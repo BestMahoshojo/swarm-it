@@ -291,10 +291,6 @@ function renderStaticText() {
   $('lbl-start-import').textContent = t('startImport');
   $('lbl-start-split').textContent = t('startSplit');
   $('btn-w-browse').textContent = t('btnBrowse');
-  $('modal-rename-title').textContent = t('modalRenameTitle');
-  $('lbl-wr-name').textContent = t('lblRenameName');
-  $('btn-wr-cancel').textContent = t('cancel');
-  $('btn-wr-save').textContent = t('btnSave');
   $('sec-recent').textContent = t('secRecent');
   $('sec-running').textContent = t('secRunning');
   $('sec-import').textContent = t('secImport');
@@ -384,7 +380,6 @@ function renderAll() {
              </button>`;
       row.innerHTML = `
         ${mainTag}
-        <button type="button" class="welcome-recent-del" data-rename-root="${escapeHtml(r.projectRoot)}" data-rename-name="${escapeHtml(r.name)}" title="${escapeHtml(t('btnRename'))}">✎</button>
         <button type="button" class="welcome-recent-del" data-del-recent="${escapeHtml(r.projectRoot)}" title="${escapeHtml(t('btnRemove'))}">✕</button>
       `;
       recEl.appendChild(row);
@@ -411,7 +406,6 @@ function renderAll() {
       </div>
       <div class="walkthrough-actions">
         <a class="btn btn-primary btn-xs" href="${escapeHtml(p.url)}">${escapeHtml(t('btnEnter'))}</a>
-        <button type="button" class="btn btn-ghost btn-xs" data-rename-root="${escapeHtml(p.projectRoot)}" data-rename-name="${escapeHtml(p.name)}" title="${escapeHtml(t('btnRename'))}">✎</button>
         <button type="button" class="btn btn-ghost btn-xs" data-stop-url="${escapeHtml(p.url)}" data-stop-root="${escapeHtml(p.projectRoot)}" data-stop-pid="${escapeHtml(p.pid)}" data-stop-name="${escapeHtml(p.name)}">${escapeHtml(t('btnStop'))}</button>
       </div>
     `;
@@ -554,27 +548,17 @@ async function pickFolderAndOpen({ promptText, launchImmediately = true, initGit
       $('w-path').focus();
     }
   } catch (err) {
+    if (/Unknown Launcher API route/i.test(err.message || '')) {
+      showToast(
+        state.lang === 'zh'
+          ? '后台启动器为旧版本，请运行 swarmit up 重启后即可调起系统窗口'
+          : 'Launcher daemon is outdated; run `swarmit up` to restart it.'
+      );
+      if (launchImmediately) openProjectModal(initGit ? 'new' : 'open');
+      return;
+    }
     showToast(err.message);
   }
-}
-
-let renameOpenerEl = null;
-function openRenameModal(projectRoot, currentName) {
-  renameOpenerEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  $('wr-error').classList.add('hidden');
-  $('wr-root').value = projectRoot;
-  $('wr-name').value = currentName || '';
-  document.querySelector('.welcome-shell')?.setAttribute('inert', '');
-  $('welcome-rename-modal').classList.remove('hidden');
-  $('wr-name').focus();
-  $('wr-name').select();
-}
-
-function closeRenameModal() {
-  $('welcome-rename-modal').classList.add('hidden');
-  document.querySelector('.welcome-shell')?.removeAttribute('inert');
-  renameOpenerEl?.focus?.();
-  renameOpenerEl = null;
 }
 
 $('btn-spotlight-primary').addEventListener('click', (e) => {
@@ -608,33 +592,8 @@ $('btn-w-modal-cancel').addEventListener('click', closeProjectModal);
 $('welcome-open-modal').addEventListener('click', (e) => {
   if (e.target === $('welcome-open-modal')) closeProjectModal();
 });
-$('btn-wr-close').addEventListener('click', closeRenameModal);
-$('btn-wr-cancel').addEventListener('click', closeRenameModal);
-$('welcome-rename-modal').addEventListener('click', (e) => {
-  if (e.target === $('welcome-rename-modal')) closeRenameModal();
-});
-$('welcome-rename-form').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const errEl = $('wr-error');
-  errEl.classList.add('hidden');
-  const projectRoot = $('wr-root').value;
-  const name = $('wr-name').value.trim();
-  if (!name) return;
-  try {
-    await api('POST', '/api/launcher/rename', { projectRoot, name });
-    closeRenameModal();
-    showToast(t('renamedToast', { name }));
-    await refresh();
-  } catch (err) {
-    errEl.textContent = err.message;
-    errEl.classList.remove('hidden');
-  }
-});
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') {
-    closeProjectModal();
-    closeRenameModal();
-  }
+  if (e.key === 'Escape') closeProjectModal();
 });
 
 $('btn-fill-cwd').addEventListener('click', () => {
@@ -674,11 +633,6 @@ let pendingStopKey = null;
 let pendingStopTimer = null;
 
 $('running-list').addEventListener('click', async (e) => {
-  const ren = e.target.closest('[data-rename-root]');
-  if (ren) {
-    openRenameModal(ren.dataset.renameRoot, ren.dataset.renameName);
-    return;
-  }
   const btn = e.target.closest('[data-stop-url]');
   if (!btn) return;
   const name = btn.dataset.stopName;
@@ -710,11 +664,6 @@ $('running-list').addEventListener('click', async (e) => {
 });
 
 $('recent-list').addEventListener('click', async (e) => {
-  const ren = e.target.closest('[data-rename-root]');
-  if (ren) {
-    openRenameModal(ren.dataset.renameRoot, ren.dataset.renameName);
-    return;
-  }
   const del = e.target.closest('[data-del-recent]');
   if (del) {
     await api('DELETE', '/api/launcher/recent', { projectRoot: del.dataset.delRecent }).catch(() => {});

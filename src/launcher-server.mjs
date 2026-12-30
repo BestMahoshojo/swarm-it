@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -21,6 +22,40 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(__dirname, '..', 'public');
 const BIN_PATH = path.resolve(__dirname, '..', 'bin', 'swarm-it');
+
+function computeLauncherBuildId() {
+  const h = crypto.createHash('sha1');
+  for (const rel of ['launcher-server.mjs', 'folder-picker.mjs', 'importer.mjs']) {
+    try {
+      h.update(fs.readFileSync(path.join(__dirname, rel)));
+    } catch {
+      // Ignore missing optional file
+    }
+  }
+  return h.digest('hex').slice(0, 12);
+}
+
+const LAUNCHER_BUILD_ID = computeLauncherBuildId();
+
+async function stopStaleLauncher(existing) {
+  if (!existing?.url) return;
+  try {
+    await fetch(`${existing.url}/api/shutdown`, { method: 'POST' });
+  } catch {
+    // Fallback to SIGTERM if HTTP shutdown unavailable
+    try {
+      if (existing.pid) process.kill(existing.pid, 'SIGTERM');
+    } catch {
+      // Ignore
+    }
+  }
+  const deadline = Date.now() + 2500;
+  while (Date.now() < deadline) {
+    const cur = getRunningLauncher();
+    if (!cur || cur.pid !== existing.pid) return;
+    await new Promise((r) => setTimeout(r, 60));
+  }
+}
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -253,9 +288,12 @@ export class SwarmLauncherServer {
   async start() {
     const existing = getRunningLauncher();
     if (existing && existing.pid !== process.pid) {
-      this.port = existing.port;
-      this.url = existing.url;
-      return { url: this.url, port: this.port, reused: true };
+      if (existing.buildId === LAUNCHER_BUILD_ID) {
+        this.port = existing.port;
+        this.url = existing.url;
+        return { url: this.url, port: this.port, reused: true };
+      }
+      await stopStaleLauncher(existing);
     }
 
     this.server = http.createServer((req, res) => {
@@ -306,6 +344,7 @@ export class SwarmLauncherServer {
       port: this.port,
       url: this.url,
       pid: process.pid,
+      buildId: LAUNCHER_BUILD_ID,
       startedAt: new Date().toISOString(),
     });
     return { url: this.url, port: this.port };
@@ -326,7 +365,10 @@ export class SwarmLauncherServer {
 export async function spawnDetachedLauncher({ cwd = process.cwd(), port = null, timeoutMs = 8000 } = {}) {
   const existing = getRunningLauncher();
   if (existing) {
-    return { alreadyRunning: true, launcher: existing };
+    if (existing.buildId === LAUNCHER_BUILD_ID) {
+      return { alreadyRunning: true, launcher: existing };
+    }
+    await stopStaleLauncher(existing);
   }
 
   const args = [BIN_PATH, 'home', '--foreground', '--no-open'];

@@ -24,6 +24,10 @@ test('parseMentionsFromText ignores code blocks, inline code, blockquotes, and s
 
   const mentions = parseMentionsFromText(text, { knownNames: known, exclude: 'gemini-dev' });
   assert.deepEqual(mentions, ['codex-rev']);
+
+  // CJK characters immediately before/after @mention should match while dotted emails do not
+  const cjk = parseMentionsFromText('请@codex-rev帮我看下，不要误判 a.b@coordinator', { knownNames: known });
+  assert.deepEqual(cjk, ['codex-rev']);
 });
 
 test('SwarmStore handles durable posts, wake cursors, budget pause, and crash recovery', () => {

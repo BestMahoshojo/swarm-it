@@ -351,7 +351,7 @@ export function parseMentionsFromText(text, { knownNames = null, exclude = null 
     .join('\n');
 
   const found = new Set();
-  const re = /(?:^|[\s([{"'，。！？：；、])@([a-zA-Z0-9][a-zA-Z0-9_-]{0,31})\b/g;
+  const re = /(?:^|[^\w.%+-])@([a-zA-Z0-9][a-zA-Z0-9_-]{0,31})\b/g;
   let match;
   while ((match = re.exec(stripped)) !== null) {
     const name = match[1].toLowerCase();

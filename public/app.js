@@ -758,23 +758,8 @@ function renderRoster() {
   }
 
   renderTopbar();
-  renderMentionChips();
   renderMemberSelects();
   renderLiveActivityBar();
-}
-
-function renderMentionChips() {
-  const bar = $('mention-chips');
-  const alive = state.members.filter((m) => m.status !== 'killed');
-  bar.innerHTML = `<button type="button" class="chip" data-mention="@all">@all</button>`;
-  for (const m of alive) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'chip';
-    btn.dataset.mention = `@${m.name}`;
-    btn.textContent = `@${m.name}`;
-    bar.appendChild(btn);
-  }
 }
 
 function renderMemberSelects() {
@@ -1782,6 +1767,14 @@ async function pickFolderIntoInput(inputEl, promptText) {
       inputEl.focus();
     }
   } catch (err) {
+    if (/Unknown API route/i.test(err.message || '')) {
+      showToast(
+        state.lang === 'zh'
+          ? '当前项目后台进程为旧版本，重启该项目后即可调起系统窗口'
+          : 'This project Hub is outdated; restart it to use the native folder picker.'
+      );
+      return;
+    }
     showToast(err.message);
   }
 }
@@ -1792,41 +1785,6 @@ $('btn-p-browse')?.addEventListener('click', () => {
 
 $('btn-link-browse')?.addEventListener('click', () => {
   pickFolderIntoInput($('link-path-input'));
-});
-
-function openRenameProjectModal() {
-  if (!state.swarm) return;
-  $('rename-project-error').classList.add('hidden');
-  $('rp-name').value = state.swarm.swarmName || '';
-  $('rename-project-backdrop').classList.remove('hidden');
-  $('rp-name').focus();
-  $('rp-name').select();
-}
-
-function closeRenameProjectModal() {
-  $('rename-project-backdrop').classList.add('hidden');
-}
-
-$('btn-rename-project')?.addEventListener('click', openRenameProjectModal);
-$('btn-rename-project-close')?.addEventListener('click', closeRenameProjectModal);
-$('btn-rename-project-cancel')?.addEventListener('click', closeRenameProjectModal);
-$('rename-project-form')?.addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const errEl = $('rename-project-error');
-  errEl.classList.add('hidden');
-  const nextName = $('rp-name').value.trim();
-  if (!nextName) return;
-  try {
-    const res = await api('PATCH', '/api/swarm', { swarmName: nextName });
-    state.swarm = res.swarm;
-    if (Array.isArray(res.runningProjects)) state.runningProjects = res.runningProjects;
-    renderTopbar();
-    closeRenameProjectModal();
-    showToast(t('toastProjectRenamed', { name: res.swarm.swarmName }));
-  } catch (err) {
-    errEl.textContent = err.message;
-    errEl.classList.remove('hidden');
-  }
 });
 
 // ---- Topbar Controls ----
@@ -1936,13 +1894,79 @@ if (composerEl) {
   });
 }
 
-// ---- Slash Command Autocomplete Palette (Native AGY / Codex + Swarm commands) ----
+// ---- Unified Composer Autocomplete Palette (`/` Native Commands + `@` Member Mentions) ----
 
-function getMatchingSlashCommands(rawValue) {
-  const m = /^\/([a-z0-9_-]*)$/i.exec(rawValue);
-  if (!m) return [];
-  const q = m[1].toLowerCase();
-  return (state.slashCommands || []).filter((c) => !q || c.name.toLowerCase().startsWith(q));
+function getComposerAutocomplete(inputEl) {
+  if (!inputEl) return null;
+  const val = inputEl.value || '';
+  const caret = typeof inputEl.selectionStart === 'number' ? inputEl.selectionStart : val.length;
+  const before = val.slice(0, caret);
+
+  // 1. Leading `/` slash commands
+  const slashMatch = /^\/([a-z0-9_-]*)$/i.exec(before);
+  if (slashMatch) {
+    const q = slashMatch[1].toLowerCase();
+    const items = (state.slashCommands || [])
+      .filter((c) => !q || c.name.toLowerCase().startsWith(q))
+      .slice(0, 10)
+      .map((c) => ({
+        kind: 'slash',
+        key: c.name,
+        label: `/${c.name}`,
+        desc: state.lang === 'zh' ? c.descriptionZh || c.description : c.description,
+        badge: c.source === 'agy' ? 'AGY' : c.source === 'codex' ? 'Codex' : 'Native',
+        badgeClass: c.source === 'agy' ? 'pill-agy' : c.source === 'codex' ? 'pill-codex' : 'pill-muted',
+        replaceStart: 0,
+        replaceEnd: caret,
+        insertText: `/${c.name} `,
+      }));
+    return items.length ? { kind: 'slash', items } : null;
+  }
+
+  // 2. Cursor-aware `@` mentions anywhere in the composer (supports CJK prefix like `让@co` without triggering on emails)
+  const mentionMatch = /(?:^|[^\w.%+-])@([a-zA-Z0-9_-]*)$/.exec(before);
+  if (mentionMatch) {
+    const q = mentionMatch[1].toLowerCase();
+    const atPos = before.lastIndexOf('@');
+    const leaderId = state.swarm?.leaderMemberId || null;
+    const alive = state.members.filter((m) => m.status !== 'killed');
+    const candidates = [
+      {
+        name: 'all',
+        desc: state.lang === 'zh' ? '唤醒全部在线成员' : 'Wake all active members',
+        badge: 'All',
+        badgeClass: 'pill-muted',
+      },
+      ...alive.map((m) => ({
+        name: m.name,
+        desc: `${m.role || m.model}${leaderId === m.name ? (state.lang === 'zh' ? ' · 主导' : ' · Leader') : ''}`,
+        badge: engineLabel(m.engine),
+        badgeClass: m.engine === 'agy' ? 'pill-agy' : m.engine === 'codex' ? 'pill-codex' : 'pill-muted',
+      })),
+    ];
+    const filtered = candidates
+      .filter((c) => !q || c.name.toLowerCase().includes(q))
+      .sort((a, b) => {
+        const aPre = a.name.toLowerCase().startsWith(q) ? 0 : 1;
+        const bPre = b.name.toLowerCase().startsWith(q) ? 0 : 1;
+        return aPre - bPre;
+      })
+      .slice(0, 10)
+      .map((c) => ({
+        kind: 'mention',
+        key: c.name,
+        label: `@${c.name}`,
+        desc: c.desc,
+        badge: c.badge,
+        badgeClass: c.badgeClass,
+        replaceStart: atPos,
+        replaceEnd: caret,
+        insertText: `@${c.name} `,
+      }));
+    return filtered.length ? { kind: 'mention', items: filtered } : null;
+  }
+
+  return null;
 }
 
 function hideSlashMenu() {
@@ -1954,51 +1978,63 @@ function renderSlashMenu() {
   const menu = $('slash-menu');
   const input = $('composer-input');
   if (!menu || !input) return;
-  const matches = getMatchingSlashCommands(input.value);
-  if (matches.length === 0) {
+  const ac = getComposerAutocomplete(input);
+  if (!ac || !ac.items.length) {
     hideSlashMenu();
     return;
   }
-  if (state.slashSelectedIdx >= matches.length) state.slashSelectedIdx = 0;
+  if (state.slashSelectedIdx >= ac.items.length) state.slashSelectedIdx = 0;
   menu.classList.remove('hidden');
-  menu.innerHTML = matches
-    .slice(0, 10)
-    .map((c, idx) => {
-      const desc = state.lang === 'zh' ? c.descriptionZh || c.description : c.description;
-      const srcPill =
-        c.source === 'agy'
-          ? '<span class="pill pill-xs pill-agy">AGY</span>'
-          : c.source === 'codex'
-            ? '<span class="pill pill-xs pill-codex">Codex</span>'
-            : '<span class="pill pill-xs pill-muted">Native</span>';
-      return `
-        <button type="button" class="slash-item${idx === state.slashSelectedIdx ? ' active' : ''}" data-slash-cmd="${escapeHtml(c.name)}">
+  menu.innerHTML = ac.items
+    .map(
+      (item, idx) => `
+        <button type="button" class="slash-item${idx === state.slashSelectedIdx ? ' active' : ''}" data-ac-idx="${idx}">
           <span class="slash-item-left">
-            <span class="slash-cmd-name">/${escapeHtml(c.name)}</span>
-            <span class="slash-cmd-desc">${escapeHtml(desc)}</span>
+            <span class="slash-cmd-name">${escapeHtml(item.label)}</span>
+            <span class="slash-cmd-desc">${escapeHtml(item.desc)}</span>
           </span>
-          ${srcPill}
-        </button>`;
-    })
+          <span class="pill pill-xs ${item.badgeClass}">${escapeHtml(item.badge)}</span>
+        </button>`
+    )
     .join('');
 }
 
-function applySlashSelection(cmdName) {
+function applyAutocompleteItem(item) {
   const input = $('composer-input');
-  if (!input) return;
-  input.value = `/${cmdName} `;
-  hideSlashMenu();
+  if (!input || !item) return;
+  const val = input.value || '';
+  const nextVal = `${val.slice(0, item.replaceStart)}${item.insertText}${val.slice(item.replaceEnd)}`;
+  const nextCaret = item.replaceStart + item.insertText.length;
+  input.value = nextVal;
   input.focus();
+  if (typeof input.setSelectionRange === 'function') {
+    input.setSelectionRange(nextCaret, nextCaret);
+  }
+  hideSlashMenu();
 }
 
+$('slash-menu')?.addEventListener('mousedown', (e) => {
+  e.preventDefault();
+});
+
 $('slash-menu')?.addEventListener('click', (e) => {
-  const btn = e.target.closest('[data-slash-cmd]');
+  const btn = e.target.closest('[data-ac-idx]');
   if (!btn) return;
-  applySlashSelection(btn.dataset.slashCmd);
+  const ac = getComposerAutocomplete($('composer-input'));
+  const item = ac?.items?.[Number(btn.dataset.acIdx)];
+  if (item) applyAutocompleteItem(item);
 });
 
 $('composer-input')?.addEventListener('input', () => {
   renderSlashMenu();
+});
+
+$('composer-input')?.addEventListener('click', () => {
+  renderSlashMenu();
+});
+
+$('composer-input')?.addEventListener('blur', () => {
+  hideSlashMenu();
 });
 
 $('composer').addEventListener('submit', async (e) => {
@@ -2039,10 +2075,12 @@ $('composer').addEventListener('submit', async (e) => {
 });
 
 $('composer-input').addEventListener('keydown', (e) => {
+  if (e.isComposing) return;
   const menu = $('slash-menu');
   const menuOpen = menu && !menu.classList.contains('hidden');
   if (menuOpen) {
-    const matches = getMatchingSlashCommands($('composer-input').value).slice(0, 10);
+    const ac = getComposerAutocomplete($('composer-input'));
+    const matches = ac?.items || [];
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       state.slashSelectedIdx = (state.slashSelectedIdx + 1) % Math.max(1, matches.length);
@@ -2057,7 +2095,7 @@ $('composer-input').addEventListener('keydown', (e) => {
     }
     if ((e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey)) && matches[state.slashSelectedIdx]) {
       e.preventDefault();
-      applySlashSelection(matches[state.slashSelectedIdx].name);
+      applyAutocompleteItem(matches[state.slashSelectedIdx]);
       return;
     }
     if (e.key === 'Escape') {
@@ -2070,15 +2108,6 @@ $('composer-input').addEventListener('keydown', (e) => {
     e.preventDefault();
     $('composer').requestSubmit();
   }
-});
-
-$('mention-chips').addEventListener('click', (e) => {
-  const btn = e.target.closest('[data-mention]');
-  if (!btn) return;
-  const input = $('composer-input');
-  const mention = `${btn.dataset.mention} `;
-  input.value = `${input.value}${input.value && !input.value.endsWith(' ') ? ' ' : ''}${mention}`;
-  input.focus();
 });
 
 $('btn-steer-close').addEventListener('click', () => {
@@ -2460,7 +2489,6 @@ document.addEventListener('keydown', (e) => {
     closeModal();
     closeProjectsModal();
     closeSettingsModal();
-    closeRenameProjectModal();
     hideSlashMenu();
     clearPendingDanger();
     $('edit-modal-backdrop').classList.add('hidden');
