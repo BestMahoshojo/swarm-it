@@ -17,7 +17,7 @@ const state = {
   importFilter: 'all',
   rolePresets: [],
   nativePolicies: { agy: [], codex: [] },
-  realisticNames: { zh: ['林舟', '苏晴', '陈墨', '周野', '沈微', '顾远', '许安', '陆明'], en: ['alex', 'maya', 'liam', 'nora', 'owen', 'iris'] },
+  realisticNames: { zh: ['天狼星', '索拉里斯', '沙丘', '橡皮鸭', '织女星', '巴别塔', '图灵', '星月夜'], en: ['sirius', 'solaris', 'dune', 'rubber-duck', 'vega', 'babel', 'turing', 'hal9000'] },
   contextThresholds: { warnPct: 75, repeatCompactCount: 2, repeatCompactPct: 60 },
   slashCommands: [],
   slashSelectedIdx: 0,
@@ -2346,16 +2346,19 @@ $('modal-projects-list').addEventListener('click', async (e) => {
 // ---- Native OS Folder Picker & Project Rename ----
 
 async function pickFolderIntoInput(inputEl, promptText, triggerBtn = null) {
-  const origText = triggerBtn?.textContent;
-  if (triggerBtn) {
-    triggerBtn.disabled = true;
-    triggerBtn.textContent = t('openingFolder');
-  }
+  const title = promptText || (state.lang === 'zh' ? '选择项目文件夹' : 'Select Project Folder');
   try {
-    const res = await api('POST', '/api/pick-folder', {
-      prompt: promptText || (state.lang === 'zh' ? '选择项目文件夹' : 'Select Project Folder'),
-    });
-    if (!res.cancelled && res.path && inputEl) {
+    let res;
+    if (window.SwarmFolderBrowser) {
+      res = await window.SwarmFolderBrowser.open({
+        title,
+        lang: state.lang,
+        defaultPath: inputEl?.value?.trim() || null,
+      });
+    } else {
+      res = await api('POST', '/api/pick-folder', { prompt: title });
+    }
+    if (res && !res.cancelled && res.path && inputEl) {
       inputEl.value = res.path;
       inputEl.focus();
     }
@@ -2363,17 +2366,12 @@ async function pickFolderIntoInput(inputEl, promptText, triggerBtn = null) {
     if (/Unknown API route/i.test(err.message || '')) {
       showToast(
         state.lang === 'zh'
-          ? '当前项目后台进程为旧版本，重启该项目后即可调起系统窗口'
-          : 'This project Hub is outdated; restart it to use the native folder picker.'
+          ? '当前项目后台进程为旧版本，运行 swarmit restart 重启后即可使用'
+          : 'This project Hub is outdated; run `swarmit restart` to update it.'
       );
       return;
     }
     showToast(err.message);
-  } finally {
-    if (triggerBtn) {
-      triggerBtn.disabled = false;
-      if (origText) triggerBtn.textContent = origText;
-    }
   }
 }
 
@@ -3281,7 +3279,7 @@ $('btn-random-name')?.addEventListener('click', () => {
   const taken = new Set(state.members.map((m) => m.name.toLowerCase()));
   const cur = ($('m-name')?.value || '').trim().toLowerCase();
   if (cur) taken.add(cur);
-  const pool = state.realisticNames?.[state.lang] || state.realisticNames?.zh || ['林舟', '苏晴', '陈墨'];
+  const pool = state.realisticNames?.[state.lang] || state.realisticNames?.zh || ['天狼星', '沙丘', '索拉里斯'];
   const avail = pool.filter((n) => !taken.has(n.toLowerCase()));
   const pick = avail.length ? avail[Math.floor(Math.random() * avail.length)] : pool[0];
   if ($('m-name')) {

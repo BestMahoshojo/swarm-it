@@ -17,6 +17,7 @@ import {
 } from './constants.mjs';
 import { SwarmDispatcher } from './dispatcher.mjs';
 import { disposeFolderPicker, pickNativeFolder, warmNativeFolderPicker } from './folder-picker.mjs';
+import { createDirectoryForPicker, listDirectoryForPicker } from './fs-browser.mjs';
 import { discoverImportableProjects } from './importer.mjs';
 import { handleHubMcpRpc } from './mcp-handler.mjs';
 import { spawnDetachedProjectHub } from './launcher.mjs';
@@ -24,6 +25,7 @@ import {
   findRunningProject,
   getRunningLauncher,
   isPidAlive,
+  listRecentProjects,
   listRunningProjects,
   recordRecentProject,
   registerProject,
@@ -402,6 +404,31 @@ export class SwarmHub {
     if (method === 'GET' && pathname === '/api/projects/discover') {
       const source = reqUrl.searchParams.get('source') || 'all';
       sendJson(res, 200, discoverImportableProjects({ source }));
+      return;
+    }
+
+    // Fast local directory browser for instant (<10ms) Finder-style folder picking
+    if (method === 'GET' && pathname === '/api/fs/list') {
+      this._requireHuman(identity);
+      const targetPath = reqUrl.searchParams.get('path') || null;
+      const showHidden = reqUrl.searchParams.get('hidden') === '1' || reqUrl.searchParams.get('hidden') === 'true';
+      const data = listDirectoryForPicker(targetPath, {
+        defaultPath: path.dirname(this.projectRoot),
+        showHidden,
+        recentProjects: listRecentProjects(),
+      });
+      sendJson(res, 200, data);
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/fs/mkdir') {
+      this._requireHuman(identity);
+      const body = await readJsonBody(req);
+      const created = createDirectoryForPicker(
+        body.parentPath || body.path || path.dirname(this.projectRoot),
+        body.name
+      );
+      sendJson(res, 201, created);
       return;
     }
 

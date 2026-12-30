@@ -28,7 +28,7 @@ export const SWARM_MCP_TOOLS = [
           type: 'array',
           items: { type: 'string' },
           description:
-            'Exact teammate names to wake (e.g. ["林舟"], ["all"], or [] to wake nobody even if names appear in text). Omit to infer from @mentions in body.',
+            'Exact teammate names to wake (e.g. ["天狼星"], ["all"], or [] to wake nobody even if names appear in text). Omit to infer from @mentions in body.',
         },
         body: { type: 'string', description: 'Concise message body (Markdown supported).' },
         topic: { type: 'string', description: 'Optional short topic tag.' },

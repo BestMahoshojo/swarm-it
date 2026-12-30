@@ -1017,48 +1017,6 @@ export class SwarmStore {
     return updated;
   }
 
-  recordMemberContextUsage(name, { used = 0, size = 0 } = {}) {
-    const cleanName = String(name || '').replace(/^@+/, '').toLowerCase();
-    const numUsed = Math.max(0, Math.round(Number(used) || 0));
-    const numSize = Math.max(0, Math.round(Number(size) || 0));
-    if (numSize <= 0) return null;
-
-    const current = this.getMember(cleanName);
-    if (!current) return null;
-
-    // Detect official native auto-compaction: sharp drop (>35%) from an already high (>=45%) context window
-    const prevPct = current.contextSize > 0 ? current.contextUsed / current.contextSize : 0;
-    const autoCompacted =
-      current.contextUsed > 0 && prevPct >= 0.45 && numUsed > 0 && numUsed < current.contextUsed * 0.65;
-    const nextCompactCount = autoCompacted ? current.compactCount + 1 : current.compactCount;
-    const nextPct = Math.min(100, Math.round((numUsed / numSize) * 100));
-    const pctChanged = current.contextPct !== nextPct || autoCompacted || current.contextSize !== numSize;
-
-    const ts = nowIso();
-    let updated = null;
-    let ev = null;
-    this._transaction(() => {
-      this.db
-        .prepare(
-          'UPDATE members SET context_used = ?, context_size = ?, compact_count = ?, updated_at = ? WHERE name = ?'
-        )
-        .run(numUsed, numSize, nextCompactCount, ts, cleanName);
-      updated = this.getMember(cleanName);
-      if (pctChanged) {
-        ev = this._recordEvent('member.updated', updated);
-      }
-    });
-    if (ev) this._notify(ev);
-    return { member: updated, autoCompacted, compactCount: nextCompactCount, pct: nextPct };
-  }
-
-  incrementMemberCompactCount(name) {
-    const cleanName = String(name || '').replace(/^@+/, '').toLowerCase();
-    const current = this.getMember(cleanName);
-    if (!current) return null;
-    return this.updateMember(cleanName, { compactCount: current.compactCount + 1 });
-  }
-
   // ---- Shared Task Board (atomic claim for peer & leader teams) ----
 
   _mapTaskRow(row) {

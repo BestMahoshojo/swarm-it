@@ -529,18 +529,20 @@ $('btn-lang').addEventListener('click', () => {
 $('btn-welcome-refresh').addEventListener('click', () => refresh().catch((e) => showToast(e.message)));
 
 async function pickFolderAndOpen({ promptText, launchImmediately = true, initGit = false, triggerBtn = null } = {}) {
-  const origText = triggerBtn?.textContent;
-  if (triggerBtn) {
-    triggerBtn.disabled = true;
-    if (triggerBtn.tagName === 'BUTTON' && !triggerBtn.querySelector('svg')) {
-      triggerBtn.textContent = state.lang === 'zh' ? '打开中...' : 'Opening...';
-    }
-  }
+  const title = promptText || (state.lang === 'zh' ? '选择项目文件夹' : 'Select Project Folder');
   try {
-    const res = await api('POST', '/api/pick-folder', {
-      prompt: promptText || (state.lang === 'zh' ? '选择项目文件夹' : 'Select Project Folder'),
-    });
-    if (res.cancelled || !res.path) return;
+    let res;
+    if (window.SwarmFolderBrowser) {
+      res = await window.SwarmFolderBrowser.open({
+        title,
+        lang: state.lang,
+        mode: initGit ? 'new' : 'open',
+        defaultPath: !launchImmediately ? $('w-path')?.value.trim() || null : state.cwd || null,
+      });
+    } else {
+      res = await api('POST', '/api/pick-folder', { prompt: title });
+    }
+    if (!res || res.cancelled || !res.path) return;
     if (launchImmediately) {
       await launchProject({
         projectPath: res.path,
@@ -558,20 +560,13 @@ async function pickFolderAndOpen({ promptText, launchImmediately = true, initGit
     if (/Unknown Launcher API route/i.test(err.message || '')) {
       showToast(
         state.lang === 'zh'
-          ? '后台启动器为旧版本，请运行 swarmit up 重启后即可调起系统窗口'
-          : 'Launcher daemon is outdated; run `swarmit up` to restart it.'
+          ? '后台启动器为旧版本，请运行 swarmit restart home 重启后重试'
+          : 'Launcher daemon is outdated; run `swarmit restart home` and try again.'
       );
       if (launchImmediately) openProjectModal(initGit ? 'new' : 'open');
       return;
     }
     showToast(err.message);
-  } finally {
-    if (triggerBtn) {
-      triggerBtn.disabled = false;
-      if (origText && !triggerBtn.querySelector('svg')) {
-        triggerBtn.textContent = origText;
-      }
-    }
   }
 }
 

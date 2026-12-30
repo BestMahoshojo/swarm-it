@@ -5,6 +5,11 @@ import path from 'node:path';
 
 let activePickerPromise = null;
 let warmMacHelper = null;
+let compilePromise = null;
+
+const COCOA_HELPER_VERSION = 'v1';
+const COCOA_BIN_DIR = path.join(os.homedir(), '.swarm-it', 'bin');
+const COCOA_BIN_PATH = path.join(COCOA_BIN_DIR, `swarm-it-folder-picker-${COCOA_HELPER_VERSION}`);
 
 function runExecFile(bin, args, timeoutMs = 180000) {
   return new Promise((resolve, reject) => {
@@ -23,6 +28,88 @@ function runExecFile(bin, args, timeoutMs = 180000) {
 function escapeAppleScriptString(str) {
   return String(str || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
+
+/**
+ * Tiny native Cocoa helper running a true NSApplication + NSRunLoop event loop.
+ * Reads JSON lines from stdin on a background GCD thread so the main AppKit thread
+ * stays responsive and keeps NSOpenPanel's XPC view service warm between invocations.
+ */
+const MAC_OBJC_SOURCE = `
+#import <Cocoa/Cocoa.h>
+#include <stdio.h>
+
+static void sendJson(NSDictionary *dict) {
+  NSData *data = [NSJSONSerialization dataWithJSONObject:dict options:0 error:nil];
+  if (!data) return;
+  fwrite(data.bytes, 1, data.length, stdout);
+  fputc('\\n', stdout);
+  fflush(stdout);
+}
+
+@interface PickerDelegate : NSObject <NSApplicationDelegate>
+@property (strong) NSOpenPanel *panel;
+@end
+
+@implementation PickerDelegate
+
+- (void)applicationDidFinishLaunching:(NSNotification *)note {
+  self.panel = [NSOpenPanel openPanel];
+  self.panel.canChooseDirectories = YES;
+  self.panel.canChooseFiles = NO;
+  self.panel.canCreateDirectories = YES;
+  self.panel.allowsMultipleSelection = NO;
+  sendJson(@{ @"ready": @YES });
+
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    char buf[16384];
+    while (fgets(buf, sizeof(buf), stdin) != NULL) {
+      NSData *lineData = [NSData dataWithBytes:buf length:strlen(buf)];
+      NSDictionary *req = [NSJSONSerialization JSONObjectWithData:lineData options:0 error:nil];
+      if (![req isKindOfClass:[NSDictionary class]]) continue;
+      if ([req[@"quit"] boolValue]) break;
+
+      dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+      dispatch_async(dispatch_get_main_queue(), ^{
+        @autoreleasepool {
+          NSString *prompt = [req[@"prompt"] isKindOfClass:[NSString class]] ? req[@"prompt"] : nil;
+          NSString *defaultPath = [req[@"defaultPath"] isKindOfClass:[NSString class]] ? req[@"defaultPath"] : nil;
+          if (prompt.length > 0) self.panel.message = prompt;
+          if (defaultPath.length > 0) {
+            self.panel.directoryURL = [NSURL fileURLWithPath:defaultPath isDirectory:YES];
+          }
+          [NSApp activateIgnoringOtherApps:YES];
+          [self.panel orderFrontRegardless];
+          NSModalResponse resp = [self.panel runModal];
+          [self.panel orderOut:nil];
+          if (resp == NSModalResponseOK && self.panel.URL.path.length > 0) {
+            sendJson(@{ @"ok": @YES, @"cancelled": @NO, @"path": self.panel.URL.path });
+          } else {
+            sendJson(@{ @"ok": @YES, @"cancelled": @YES, @"path": [NSNull null] });
+          }
+        }
+        dispatch_semaphore_signal(sem);
+      });
+      dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+      [NSApp terminate:nil];
+    });
+  });
+}
+
+@end
+
+int main(int argc, const char * argv[]) {
+  @autoreleasepool {
+    NSApplication *app = [NSApplication sharedApplication];
+    [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
+    PickerDelegate *delegate = [PickerDelegate new];
+    app.delegate = delegate;
+    [app run];
+  }
+  return 0;
+}
+`;
 
 const PERSISTENT_MAC_JXA = [
   "ObjC.import('AppKit');",
@@ -76,13 +163,85 @@ const PERSISTENT_MAC_JXA = [
   '}',
 ].join('\n');
 
-function ensureWarmMacHelper() {
+/**
+ * Compile (once) and cache the native Cocoa NSRunLoop helper binary if Apple clang is present.
+ * Returns the binary path or null if clang/CLT is unavailable.
+ */
+export async function ensureCompiledCocoaPicker() {
+  if (process.platform !== 'darwin') return null;
+  try {
+    if (fs.existsSync(COCOA_BIN_PATH)) {
+      fs.accessSync(COCOA_BIN_PATH, fs.constants.X_OK);
+      return COCOA_BIN_PATH;
+    }
+  } catch {
+    // Recompile below
+  }
+  if (compilePromise) return compilePromise;
+
+  compilePromise = (async () => {
+    try {
+      // Check CLT is actually installed so clang never pops an Xcode install prompt
+      const { stdout: cltOut } = await runExecFile('xcode-select', ['-p'], 3000);
+      const cltDir = cltOut.trim();
+      const macSdk = cltDir ? path.join(cltDir, 'SDKs', 'MacOSX.sdk') : '';
+      fs.mkdirSync(COCOA_BIN_DIR, { recursive: true });
+      const srcPath = path.join(COCOA_BIN_DIR, `swarm-it-folder-picker-${COCOA_HELPER_VERSION}.m`);
+      const tmpOut = `${COCOA_BIN_PATH}.${process.pid}.tmp`;
+      fs.writeFileSync(srcPath, MAC_OBJC_SOURCE, 'utf8');
+      try {
+        const sdkArgs = macSdk && fs.existsSync(macSdk) ? ['-isysroot', macSdk] : [];
+        try {
+          await runExecFile(
+            'clang',
+            [...sdkArgs, '-fobjc-arc', '-O2', '-framework', 'Cocoa', srcPath, '-o', tmpOut],
+            15000
+          );
+        } catch {
+          if (!sdkArgs.length) throw new Error('clang failed');
+          await runExecFile(
+            'clang',
+            ['-fobjc-arc', '-O2', '-framework', 'Cocoa', srcPath, '-o', tmpOut],
+            15000
+          );
+        }
+        fs.renameSync(tmpOut, COCOA_BIN_PATH);
+        fs.chmodSync(COCOA_BIN_PATH, 0o755);
+        return COCOA_BIN_PATH;
+      } finally {
+        try {
+          if (fs.existsSync(srcPath)) fs.unlinkSync(srcPath);
+          if (fs.existsSync(tmpOut)) fs.unlinkSync(tmpOut);
+        } catch {
+          // Ignore cleanup errors
+        }
+      }
+    } catch {
+      return null;
+    } finally {
+      compilePromise = null;
+    }
+  })();
+  return compilePromise;
+}
+
+function spawnMacHelperProcess(cocoaBinPath) {
+  if (cocoaBinPath) {
+    return spawn(cocoaBinPath, [], { stdio: ['pipe', 'pipe', 'pipe'] });
+  }
+  return spawn('osascript', ['-l', 'JavaScript', '-e', PERSISTENT_MAC_JXA], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+}
+
+async function ensureWarmMacHelper() {
   if (process.platform !== 'darwin') return null;
   if (warmMacHelper && !warmMacHelper.dead) return warmMacHelper;
 
-  const child = spawn('osascript', ['-l', 'JavaScript', '-e', PERSISTENT_MAC_JXA], {
-    stdio: ['pipe', 'pipe', 'pipe'],
-  });
+  const cocoaBin = await ensureCompiledCocoaPicker();
+  if (warmMacHelper && !warmMacHelper.dead) return warmMacHelper;
+
+  const child = spawnMacHelperProcess(cocoaBin);
   child.unref?.();
 
   let resolveReady;
@@ -94,6 +253,7 @@ function ensureWarmMacHelper() {
 
   const helper = {
     child,
+    mode: cocoaBin ? 'cocoa' : 'jxa',
     dead: false,
     ready: false,
     readyPromise,
@@ -157,18 +317,15 @@ function ensureWarmMacHelper() {
 }
 
 /**
- * Pre-warm macOS NSOpenPanel XPC connection in background (Accessory policy: no Dock icon, ~0% CPU)
- * so subsequent folder picker clicks open instantaneously (~2ms dispatch instead of ~1s cold start).
+ * Pre-warm the native macOS Cocoa NSApplication helper in background (Accessory policy: no Dock icon, ~0% CPU)
+ * so calling the native OS Finder dialog responds immediately without spawning osascript.
  */
 export function warmNativeFolderPicker() {
   if (process.platform !== 'darwin') return;
   if (process.env.NODE_TEST_CONTEXT || process.execArgv.includes('--test')) return;
-  try {
-    const helper = ensureWarmMacHelper();
-    helper?.readyPromise?.catch(() => {});
-  } catch {
-    // Ignore warm-up errors; fallback path handles picker calls on demand
-  }
+  ensureWarmMacHelper()
+    .then((helper) => helper?.readyPromise?.catch(() => {}))
+    .catch(() => {});
 }
 
 export function disposeFolderPicker() {
@@ -177,6 +334,7 @@ export function disposeFolderPicker() {
   if (!helper || helper.dead) return;
   helper.dead = true;
   try {
+    helper.child.stdin.write('{"quit":true}\n');
     helper.child.stdin.end();
   } catch {
     // Ignore
@@ -191,7 +349,7 @@ export function disposeFolderPicker() {
 process.once('exit', disposeFolderPicker);
 
 async function pickFolderMacWarm({ prompt, defaultPath }) {
-  const helper = ensureWarmMacHelper();
+  const helper = await ensureWarmMacHelper();
   if (!helper) throw new Error('Warm helper unavailable');
   await Promise.race([
     helper.readyPromise,
@@ -324,7 +482,7 @@ async function pickFolderWindows({ prompt, defaultPath }) {
 }
 
 /**
- * Open the operating system's native folder chooser dialog (macOS NSOpenPanel, Linux zenity/kdialog, Windows).
+ * Open the operating system's native folder chooser dialog (macOS Cocoa NSOpenPanel, Linux zenity/kdialog, Windows).
  * Serialized so rapid double-clicks never spawn duplicate OS dialogs.
  */
 export async function pickNativeFolder({ prompt = 'Select Project Folder', defaultPath = null } = {}) {

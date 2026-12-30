@@ -27,15 +27,25 @@ export const CONTEXT_REPEAT_COMPACT_COUNT = 2;
 export const CONTEXT_REPEAT_COMPACT_PCT = 60;
 
 export const REALISTIC_MEMBER_NAMES_ZH = [
-  '林舟', '苏晴', '陈墨', '周野', '沈微',
-  '顾远', '许安', '陆明', '江川', '唐宁',
-  '宋禾', '谢语', '白露', '方知', '严澈',
-  '程风', '叶青', '韩叙', '温言', '夏至',
+  // 星辰与宇宙
+  '天狼星', '织女星', '参宿四', '北落师门', '猎户座', '仙女座', '半人马', '卡西尼', '旅行者',
+  // 书籍、电影与艺术作品
+  '沙丘', '索拉里斯', '银翼杀手', '星际穿越', '盗梦空间', '银河漫游', '百年孤独', '星月夜', '巴别塔',
+  // 经典角色与先贤
+  '福尔摩斯', '唐吉诃德', '莫比乌斯', '普罗米修斯', '阿西莫夫', '图灵', '达芬奇', '瓦力', '龙猫', '风之谷',
+  // 技术与哲学幽默映射
+  '薛定谔的猫', '橡皮鸭', '奥卡姆剃刀', '拉普拉斯妖', '缸中之脑', '忒修斯之船', '巴甫洛夫', '图灵机',
 ];
 
 export const REALISTIC_MEMBER_NAMES_EN = [
-  'alex', 'maya', 'liam', 'nora', 'owen', 'iris', 'leo', 'vera',
-  'claire', 'ethan', 'chloe', 'miles', 'ruby', 'felix', 'grace', 'noah',
+  // Stars & Cosmos
+  'sirius', 'vega', 'altair', 'rigel', 'polaris', 'antares', 'orion', 'lyra', 'cassini', 'voyager',
+  // Books, Film & Art
+  'solaris', 'dune', 'blade-runner', 'interstellar', 'babel', 'starry-night', 'odyssey', 'neuromancer', 'foundation', 'inception',
+  // Iconic Characters & Minds
+  'holmes', 'quixote', 'mobius', 'prometheus', 'asimov', 'turing', 'davinci', 'walle', 'totoro', 'hal9000',
+  // Witty Tech & Philosophy
+  'rubber-duck', 'ockham', 'laplace', 'schrodinger', 'marvin', 'theseus',
 ];
 
 export function pickRandomMemberName(existingNames = [], { lang = 'zh' } = {}) {

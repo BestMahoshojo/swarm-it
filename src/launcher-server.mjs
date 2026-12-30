@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { disposeFolderPicker, pickNativeFolder, warmNativeFolderPicker } from './folder-picker.mjs';
+import { createDirectoryForPicker, listDirectoryForPicker } from './fs-browser.mjs';
 import { discoverImportableProjects } from './importer.mjs';
 import { spawnDetachedProjectHub } from './launcher.mjs';
 import {
@@ -25,7 +26,7 @@ const BIN_PATH = path.resolve(__dirname, '..', 'bin', 'swarm-it');
 
 function computeLauncherBuildId() {
   const h = crypto.createHash('sha1');
-  for (const rel of ['launcher-server.mjs', 'folder-picker.mjs', 'importer.mjs']) {
+  for (const rel of ['launcher-server.mjs', 'folder-picker.mjs', 'fs-browser.mjs', 'importer.mjs']) {
     try {
       h.update(fs.readFileSync(path.join(__dirname, rel)));
     } catch {
@@ -145,6 +146,25 @@ export class SwarmLauncherServer {
         recentProjects: listRecentProjects(),
         discoveredProjects: discoverImportableProjects({ source }),
       });
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/fs/list') {
+      const targetPath = reqUrl.searchParams.get('path') || null;
+      const showHidden = reqUrl.searchParams.get('hidden') === '1' || reqUrl.searchParams.get('hidden') === 'true';
+      const data = listDirectoryForPicker(targetPath, {
+        defaultPath: this.defaultCwd,
+        showHidden,
+        recentProjects: listRecentProjects(),
+      });
+      sendJson(res, 200, data);
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/fs/mkdir') {
+      const body = await readJsonBody(req);
+      const created = createDirectoryForPicker(body.parentPath || body.path || this.defaultCwd, body.name);
+      sendJson(res, 201, created);
       return;
     }
 
