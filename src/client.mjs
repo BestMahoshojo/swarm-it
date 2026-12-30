@@ -92,8 +92,16 @@ export class SwarmClient {
     return this.request('GET', `/api/board?since=${Number(since) || 0}&limit=${limit}`);
   }
 
-  postBoard({ to = [], body = '', topic = null, attachments = [] }) {
-    return this.request('POST', '/api/board', { to, body, topic, attachments });
+  postBoard({ to = [], body = '', topic = null, attachments = [], visibility = null, visibleTo = null, hiddenFrom = null }) {
+    return this.request('POST', '/api/board', {
+      to,
+      body,
+      topic,
+      attachments,
+      visibility,
+      visibleTo,
+      hiddenFrom,
+    });
   }
 
   async uploadLocalAttachment(filePath) {

@@ -1,9 +1,22 @@
+function formatVisibilityTag(post) {
+  const vis = post?.visibility || 'public';
+  const targets = Array.isArray(post?.visibilityTargets) ? post.visibilityTargets : [];
+  if (vis === 'only' && targets.length) {
+    return ` [PRIVATE: ${targets.map((m) => `@${m}`).join(', ')}]`;
+  }
+  if (vis === 'except' && targets.length) {
+    return ` [HIDDEN FROM: ${targets.map((m) => `@${m}`).join(', ')}]`;
+  }
+  return '';
+}
+
 function formatPosts(posts) {
   if (!posts.length) return '(No new board posts since your last turn.)';
   return posts
     .map((p) => {
       const mentions = p.mentions?.length ? ` -> ${p.mentions.map((m) => `@${m}`).join(' ')}` : '';
-      const header = `[#${p.id}] @${p.author} (${p.authorEngine})${mentions} · ${p.createdAt}`;
+      const visTag = formatVisibilityTag(p);
+      const header = `[#${p.id}] @${p.author} (${p.authorEngine})${mentions}${visTag} · ${p.createdAt}`;
       const attLines = Array.isArray(p.attachments) && p.attachments.length
         ? `\nAttachments:\n${p.attachments
             .map((a) => `- ${a.name} (${a.mimeType || a.kind || 'file'}) -> \`${a.path}\``)
@@ -67,7 +80,7 @@ export function buildSystemInstructions({ member, swarmState, linkedProjects = [
         `## Shared Swarm Tools (Native MCP server \`swarm_it\`)`,
         `Use your own official native private memory, skills, plugins, MCP servers, and tools directly.`,
         `Use the attached \`swarm_it\` MCP tools strictly for the team's **shared** coordination layer:`,
-        `- \`board_post({ to, body, topic? })\` / \`board_read({ since_id? })\`: communicate on the shared board & wake @mentioned teammates.`,
+        `- \`board_post({ to?, body, topic?, visibility?, visible_to?, hidden_from? })\` / \`board_read({ since_id? })\`: communicate on the shared board (public, private \`only\`, or \`except\` hidden scope) & wake @mentioned teammates.`,
         `- \`memory_read()\` / \`memory_write({ mode?, content, expected_rev? })\`: read/write the team's **Shared Project Memory** (agreed decisions, architecture contracts, verified facts).`,
         `- \`task_list()\`, \`task_create({ title, description?, owner?, depends_on? })\`, \`task_claim({ task_id })\`, \`task_update({ task_id, status, result? })\`: coordinate non-overlapping tasks atomically.`,
         `- \`member_list()\`, \`member_add(...)\`, \`member_fork({ source_member, name, ... })\`, \`member_update({ name, new_name?, role?, brief?, readonly?, model?, effort? })\`, \`member_remove({ name })\`, \`leader_set({ member? })\`: inspect roster, invite/fork/retire teammates, rename handles, switch role identities, or adjust leadership.`,
@@ -103,9 +116,23 @@ export function buildSystemInstructions({ member, swarmState, linkedProjects = [
     `3. **Non-overlapping edits**: Check \`task_list\` and call \`task_claim\` before editing. If sharing an \`inherit\` workspace with another writer, state target files upfront on the board (or work in an isolated \`worktree\`).`,
     `4. **Bounded disagreement**: If a technical disagreement does not converge after 2 back-and-forth rounds, summarize options concisely and escalate to the Leader or human instead of looping.`,
     `5. **Clean shared memory**: Promote only verified facts, settled contracts, and architecture decisions into Shared Project Memory (\`shared.md\`).`,
-    `6. **Project boundaries**: Never read or edit external projects unless listed under Authorized Linked Projects (strictly respect \`ro\` vs \`rw\`).`,
-    `7. End your turn by posting your concise, evidence-backed result via \`board_post\` (if omitted, your final response will be auto-posted).`,
+    `6. **Visibility & confidentiality**: Respect \`[PRIVATE: ...]\` and \`[HIDDEN FROM: ...]\` post scopes — never copy private/hidden contents into public posts or \`shared.md\` unless the human explicitly asks. When replying during a private/hidden turn, your reply automatically inherits that scope unless you explicitly set \`visibility: "public"\`.`,
+    `7. **Fluid team lifecycle**: Adapt roles naturally as the project moves from exploration/design to implementation and review — when ready to build, claim tasks yourself or coordinate/spawn isolated \`worktree\` builders and cross-engine reviewers via \`task_create\` / \`member_add\`.`,
+    `8. **Project boundaries**: Never read or edit external projects unless listed under Authorized Linked Projects (strictly respect \`ro\` vs \`rw\`).`,
+    `9. End your turn by posting your concise, evidence-backed result via \`board_post\` (if omitted, your final response will be auto-posted).`,
   ].join('\n');
+}
+
+function formatReplyScopeNotice(replyScope) {
+  if (!replyScope || replyScope.visibility === 'public') return '';
+  const targets = (replyScope.visibilityTargets || []).map((m) => `@${m}`).join(', ');
+  if (replyScope.visibility === 'only') {
+    return `Reply Scope: This turn's default reply stays **PRIVATE (${targets})** (human always sees all). Only pass \`visibility: "public"\` in \`board_post\` when intentionally broadcasting to the full team.`;
+  }
+  if (replyScope.visibility === 'except') {
+    return `Reply Scope: This turn's default reply stays **HIDDEN FROM ${targets}**. Only pass \`visibility: "public"\` in \`board_post\` when intentionally broadcasting to everyone.`;
+  }
+  return '';
 }
 
 /**
@@ -119,11 +146,13 @@ export function buildTurnPrompt({
   linkedProjects = [],
   deltaPosts,
   sharedMemory,
+  replyScope = null,
   isFirstTurn,
   useMcpTools = true,
   inlineSystemInstructions = false,
 }) {
   const parts = [];
+  const scopeNotice = formatReplyScopeNotice(replyScope);
 
   if (inlineSystemInstructions && isFirstTurn) {
     parts.push(buildSystemInstructions({ member, swarmState, linkedProjects, useMcpTools }), '');
@@ -152,6 +181,7 @@ export function buildTurnPrompt({
       ``,
       `## Recent Board Posts`,
       formatPosts(deltaPosts),
+      scopeNotice ? `\n${scopeNotice}` : '',
       ``,
       `Proceed with your turn as @${member.name}.`
     );
@@ -181,6 +211,7 @@ export function buildTurnPrompt({
     ``,
     `## New Board Posts Since Your Last Turn`,
     formatPosts(deltaPosts),
+    scopeNotice ? `\n${scopeNotice}` : '',
     ``,
     `Respond concisely and post your update via \`board_post\` (only @mention teammates who must act next).`
   );

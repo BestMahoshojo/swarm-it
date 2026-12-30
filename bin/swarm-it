@@ -562,10 +562,18 @@ async function cmdSay(args, flags) {
   const to = typeof flags.to === 'string'
     ? flags.to.split(',').map((s) => s.trim()).filter(Boolean)
     : [];
+  const visibleTo = typeof flags.only === 'string'
+    ? flags.only.split(',').map((s) => s.trim()).filter(Boolean)
+    : null;
+  const hiddenFrom = typeof flags.hide === 'string'
+    ? flags.hide.split(',').map((s) => s.trim()).filter(Boolean)
+    : null;
   const data = await client.postBoard({
     to,
     body,
     attachments,
+    visibleTo,
+    hiddenFrom,
     topic: typeof flags.topic === 'string' ? flags.topic : null,
   });
   if (flags.json) {

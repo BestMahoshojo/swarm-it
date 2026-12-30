@@ -13,9 +13,11 @@ import {
   VALID_LINK_MODES,
   VALID_TASK_STATUSES,
   VALID_WORKSPACES,
+  canMemberSeePost,
   getStatePaths,
   normalizeMemberName,
   normalizeNativePolicy,
+  normalizeVisibility,
 } from './constants.mjs';
 
 const INITIAL_SHARED_MEMORY = `# Shared Project Memory\n\nRecord agreed architecture decisions, interfaces, constraints, and verified facts here.\n`;
@@ -138,6 +140,8 @@ export class SwarmStore {
         author_engine TEXT NOT NULL,
         mentions_json TEXT NOT NULL DEFAULT '[]',
         attachments_json TEXT NOT NULL DEFAULT '[]',
+        visibility TEXT NOT NULL DEFAULT 'public',
+        visibility_targets_json TEXT NOT NULL DEFAULT '[]',
         topic TEXT,
         body TEXT NOT NULL,
         turn_id INTEGER,
@@ -160,6 +164,8 @@ export class SwarmStore {
         member_name TEXT NOT NULL,
         claimed_up_to_post_id INTEGER NOT NULL DEFAULT 0,
         from_human INTEGER NOT NULL DEFAULT 0,
+        reply_visibility TEXT NOT NULL DEFAULT 'public',
+        reply_visibility_targets_json TEXT NOT NULL DEFAULT '[]',
         started_at TEXT NOT NULL,
         ended_at TEXT,
         status TEXT NOT NULL DEFAULT 'running',
@@ -253,6 +259,24 @@ export class SwarmStore {
     );
     if (!postCols.has('attachments_json')) {
       this.db.exec("ALTER TABLE posts ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'");
+    }
+    if (!postCols.has('visibility')) {
+      this.db.exec("ALTER TABLE posts ADD COLUMN visibility TEXT NOT NULL DEFAULT 'public'");
+    }
+    if (!postCols.has('visibility_targets_json')) {
+      this.db.exec("ALTER TABLE posts ADD COLUMN visibility_targets_json TEXT NOT NULL DEFAULT '[]'");
+    }
+    const turnCols = new Set(
+      this.db
+        .prepare('PRAGMA table_info(turns)')
+        .all()
+        .map((r) => r.name)
+    );
+    if (!turnCols.has('reply_visibility')) {
+      this.db.exec("ALTER TABLE turns ADD COLUMN reply_visibility TEXT NOT NULL DEFAULT 'public'");
+    }
+    if (!turnCols.has('reply_visibility_targets_json')) {
+      this.db.exec("ALTER TABLE turns ADD COLUMN reply_visibility_targets_json TEXT NOT NULL DEFAULT '[]'");
     }
   }
 
@@ -1263,6 +1287,8 @@ export class SwarmStore {
       authorEngine: row.author_engine,
       mentions: safeJsonParse(row.mentions_json, []),
       attachments: safeJsonParse(row.attachments_json || '[]', []),
+      visibility: row.visibility || 'public',
+      visibilityTargets: safeJsonParse(row.visibility_targets_json || '[]', []),
       topic: row.topic || null,
       body: row.body,
       turnId: row.turn_id != null ? Number(row.turn_id) : null,
@@ -1276,7 +1302,35 @@ export class SwarmStore {
     return this._mapPostRow(row);
   }
 
-  listPosts({ sinceId = 0, upToId = null, limit = 200, tail = false, excludeAuthor = null } = {}) {
+  setTurnReplyScope(turnId, { visibility = 'public', visibilityTargets = [] } = {}) {
+    if (turnId == null) return;
+    const norm = normalizeVisibility({ visibility, visibilityTargets });
+    this.db
+      .prepare('UPDATE turns SET reply_visibility = ?, reply_visibility_targets_json = ? WHERE id = ?')
+      .run(norm.visibility, JSON.stringify(norm.visibilityTargets), Number(turnId));
+  }
+
+  getTurnReplyScope(turnId) {
+    if (turnId == null) return { visibility: 'public', visibilityTargets: [] };
+    const row = this.db
+      .prepare('SELECT reply_visibility, reply_visibility_targets_json FROM turns WHERE id = ?')
+      .get(Number(turnId));
+    if (!row) return { visibility: 'public', visibilityTargets: [] };
+    return {
+      visibility: row.reply_visibility || 'public',
+      visibilityTargets: safeJsonParse(row.reply_visibility_targets_json || '[]', []),
+    };
+  }
+
+  listPosts({
+    sinceId = 0,
+    upToId = null,
+    limit = 200,
+    tail = false,
+    excludeAuthor = null,
+    viewer = null,
+    visibilityFilter = null,
+  } = {}) {
     const where = ['id > ?'];
     const params = [Number(sinceId) || 0];
     if (upToId != null) {
@@ -1286,6 +1340,19 @@ export class SwarmStore {
     if (excludeAuthor) {
       where.push('author != ?');
       params.push(excludeAuthor);
+    }
+    if (visibilityFilter === 'public') {
+      where.push("visibility = 'public'");
+    }
+    const cleanViewer =
+      viewer && viewer !== 'human' && viewer !== 'system'
+        ? String(viewer).trim().replace(/^@+/, '').toLowerCase()
+        : null;
+    if (cleanViewer) {
+      where.push(
+        `(visibility = 'public' OR lower(author) = ? OR (visibility = 'only' AND EXISTS (SELECT 1 FROM json_each(visibility_targets_json) WHERE value = ?)) OR (visibility = 'except' AND NOT EXISTS (SELECT 1 FROM json_each(visibility_targets_json) WHERE value = ?)))`
+      );
+      params.push(cleanViewer, cleanViewer, cleanViewer);
     }
     const whereSql = where.join(' AND ');
     if (tail) {
@@ -1307,6 +1374,10 @@ export class SwarmStore {
     authorEngine = 'system',
     mentions = [],
     attachments = [],
+    visibility = null,
+    visibleTo = null,
+    hiddenFrom = null,
+    visibilityTargets = null,
     body = '',
     topic = null,
     turnId = null,
@@ -1326,19 +1397,57 @@ export class SwarmStore {
       ),
     ];
 
+    const hasExplicitVisibility =
+      (visibility != null && String(visibility).trim() !== '') ||
+      (Array.isArray(visibleTo) ? visibleTo.length > 0 : Boolean(String(visibleTo || '').trim())) ||
+      (Array.isArray(hiddenFrom) ? hiddenFrom.length > 0 : Boolean(String(hiddenFrom || '').trim())) ||
+      (Array.isArray(visibilityTargets) ? visibilityTargets.length > 0 : Boolean(String(visibilityTargets || '').trim()));
+
     const ts = nowIso();
     const { post, wokeMembers, events } = this._transaction(() => {
       const emitted = [];
+      const activeRows = this.db
+        .prepare("SELECT name, status FROM members WHERE status != 'killed'")
+        .all();
+      const knownNames = new Set(activeRows.map((r) => r.name));
+
+      let scope;
+      if (!hasExplicitVisibility && turnId != null) {
+        const inherited = this.getTurnReplyScope(turnId);
+        // Re-normalize cleanly (without failing if an old target was killed mid-turn)
+        scope = normalizeVisibility({
+          visibility: inherited.visibility,
+          visibilityTargets: inherited.visibilityTargets,
+          author,
+        });
+      } else {
+        scope = normalizeVisibility({
+          visibility,
+          visibleTo,
+          hiddenFrom,
+          visibilityTargets,
+          knownNames: kind === 'system' ? null : knownNames,
+          author,
+        });
+      }
+
+      const scopeDraft = { author, visibility: scope.visibility, visibilityTargets: scope.visibilityTargets };
+      const effectiveMentions = cleanMentions.filter(
+        (m) => m === 'all' || canMemberSeePost(m, scopeDraft)
+      );
+
       const res = this.db
         .prepare(
-          `INSERT INTO posts (author, author_engine, mentions_json, attachments_json, topic, body, turn_id, kind, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO posts (author, author_engine, mentions_json, attachments_json, visibility, visibility_targets_json, topic, body, turn_id, kind, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           author,
           authorEngine,
-          JSON.stringify(cleanMentions),
+          JSON.stringify(effectiveMentions),
           JSON.stringify(cleanAttachments),
+          scope.visibility,
+          JSON.stringify(scope.visibilityTargets),
           topic,
           finalBody,
           turnId,
@@ -1360,31 +1469,40 @@ export class SwarmStore {
         emitted.push(this._recordEvent('swarm.updated', this.getSwarmState()));
       }
 
-      const activeRows = this.db
-        .prepare("SELECT name, status FROM members WHERE status != 'killed'")
-        .all();
+      const createdPost = this.getPost(postId);
       const targetNames = new Set();
-      for (const m of cleanMentions) {
+      for (const m of effectiveMentions) {
         if (m === 'all') {
           for (const row of activeRows) {
-            if (row.name !== author && row.status !== 'paused') {
+            if (row.name !== author && row.status !== 'paused' && canMemberSeePost(row.name, createdPost)) {
               targetNames.add(row.name);
             }
           }
         } else {
           const hit = activeRows.find((r) => r.name === m);
-          if (hit && hit.name !== author && hit.status !== 'paused') {
+          if (hit && hit.name !== author && hit.status !== 'paused' && canMemberSeePost(hit.name, createdPost)) {
             targetNames.add(hit.name);
           }
         }
       }
 
-      // If human posted with NO explicit @mentions, auto-route to Leader (if elected) or all peers!
-      if (isHuman && targetNames.size === 0 && cleanMentions.length === 0) {
-        const leaderId = this.getMeta('leader_member_id', '');
-        if (leaderId) {
-          const hit = activeRows.find((r) => r.name === leaderId && r.status !== 'paused');
-          if (hit) targetNames.add(hit.name);
+      // Unmentioned human posts (ignoring invisible names merely referenced in prose):
+      // - In `only` (DM / private group): auto-wake all non-paused target members in that scope.
+      // - In `public` or `except`: auto-route to active Leader if visible and not paused.
+      if (isHuman && targetNames.size === 0 && effectiveMentions.length === 0) {
+        if (scope.visibility === 'only') {
+          for (const tName of scope.visibilityTargets) {
+            const hit = activeRows.find((r) => r.name === tName && r.status !== 'paused');
+            if (hit) targetNames.add(hit.name);
+          }
+        } else {
+          const leaderId = this.getMeta('leader_member_id', '');
+          if (leaderId) {
+            const hit = activeRows.find(
+              (r) => r.name === leaderId && r.status !== 'paused' && canMemberSeePost(r.name, createdPost)
+            );
+            if (hit) targetNames.add(hit.name);
+          }
         }
       }
 
@@ -1397,11 +1515,14 @@ export class SwarmStore {
          WHERE name = ?`
       );
       for (const name of targetNames) {
-        wakeStmt.run(`Mentioned by @${author} in post #${postId}`, isHuman ? 1 : 0, ts, name);
+        const wakeTag =
+          scope.visibility === 'only'
+            ? `Private message from @${author} in post #${postId}`
+            : `Mentioned by @${author} in post #${postId}`;
+        wakeStmt.run(wakeTag, isHuman ? 1 : 0, ts, name);
         emitted.push(this._recordEvent('member.updated', this.getMember(name)));
       }
 
-      const createdPost = this.getPost(postId);
       emitted.push(this._recordEvent('post.created', createdPost));
       return { post: createdPost, wokeMembers: [...targetNames], events: emitted };
     });
@@ -1524,22 +1645,35 @@ export class SwarmStore {
       let autoPost = null;
       let nextSeenPostId = Number(member.last_seen_post_id || 0);
 
+      const turnVis = turn.reply_visibility || 'public';
+      const turnVisTargets = safeJsonParse(turn.reply_visibility_targets_json || '[]', []);
+
       if (ok) {
         nextSeenPostId = Math.max(nextSeenPostId, Number(claimedUpToPostId || 0));
         if (Number(turn.explicit_posts || 0) === 0 && reply && reply.trim()) {
+          const autoScopeDraft = { author: memberName, visibility: turnVis, visibilityTargets: turnVisTargets };
           const cleanMentions = [
             ...new Set(
               fallbackMentions
                 .map((m) => String(m || '').replace(/^@+/, '').toLowerCase())
-                .filter((m) => m && m !== memberName)
+                .filter((m) => m && m !== memberName && (m === 'all' || canMemberSeePost(m, autoScopeDraft)))
             ),
           ];
           const postRes = this.db
             .prepare(
-              `INSERT INTO posts (author, author_engine, mentions_json, body, turn_id, kind, created_at)
-               VALUES (?, ?, ?, ?, ?, 'auto_reply', ?)`
+              `INSERT INTO posts (author, author_engine, mentions_json, visibility, visibility_targets_json, body, turn_id, kind, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 'auto_reply', ?)`
             )
-            .run(memberName, member.engine, JSON.stringify(cleanMentions), reply.trim(), turnId, ts);
+            .run(
+              memberName,
+              member.engine,
+              JSON.stringify(cleanMentions),
+              turnVis,
+              JSON.stringify(turnVisTargets),
+              reply.trim(),
+              turnId,
+              ts
+            );
           const autoPostId = Number(postRes.lastInsertRowid);
           autoPost = this.getPost(autoPostId);
 
@@ -1550,11 +1684,15 @@ export class SwarmStore {
           for (const m of cleanMentions) {
             if (m === 'all') {
               for (const r of activeRows) {
-                if (r.name !== memberName && r.status !== 'paused') targets.add(r.name);
+                if (r.name !== memberName && r.status !== 'paused' && canMemberSeePost(r.name, autoPost)) {
+                  targets.add(r.name);
+                }
               }
             } else {
               const hit = activeRows.find((r) => r.name === m);
-              if (hit && hit.name !== memberName && hit.status !== 'paused') targets.add(hit.name);
+              if (hit && hit.name !== memberName && hit.status !== 'paused' && canMemberSeePost(hit.name, autoPost)) {
+                targets.add(hit.name);
+              }
             }
           }
           const wakeStmt = this.db.prepare(
@@ -1627,10 +1765,10 @@ export class SwarmStore {
           : `@${memberName} turn #${turnId} failed: `;
         const errPostRes = this.db
           .prepare(
-            `INSERT INTO posts (author, author_engine, mentions_json, topic, body, turn_id, kind, created_at)
-             VALUES ('system', 'system', '[]', 'error', ?, ?, 'system', ?)`
+            `INSERT INTO posts (author, author_engine, mentions_json, visibility, visibility_targets_json, topic, body, turn_id, kind, created_at)
+             VALUES ('system', 'system', '[]', ?, ?, 'error', ?, ?, 'system', ?)`
           )
-          .run(`${prefix}${error || 'unknown error'}`, turnId, ts);
+          .run(turnVis, JSON.stringify(turnVisTargets), `${prefix}${error || 'unknown error'}`, turnId, ts);
         emitted.push(this._recordEvent('post.created', this.getPost(Number(errPostRes.lastInsertRowid))));
       }
 

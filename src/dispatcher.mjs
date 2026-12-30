@@ -8,6 +8,7 @@ import {
   TEAM_PRESETS,
   normalizeMemberName,
   parseMentionsFromText,
+  resolveTurnReplyScope,
 } from './constants.mjs';
 import { buildSystemInstructions, buildTurnPrompt } from './prompt.mjs';
 import { RuntimeManager } from './runtime/index.mjs';
@@ -812,7 +813,15 @@ export class SwarmDispatcher {
       limit: isFirstTurn ? 40 : 100,
       tail: true,
       excludeAuthor: isFirstTurn ? null : member.name,
+      viewer: member.name,
     });
+
+    const replyScope = resolveTurnReplyScope({
+      memberName: member.name,
+      deltaPosts,
+      leaderMemberId: swarmState.leaderMemberId,
+    });
+    this.store.setTurnReplyScope(turnId, replyScope);
 
     const systemInstructions = buildSystemInstructions({
       member,
@@ -829,6 +838,7 @@ export class SwarmDispatcher {
       linkedProjects,
       deltaPosts,
       sharedMemory,
+      replyScope,
       isFirstTurn,
       useMcpTools: isPersistent,
       inlineSystemInstructions: !isPersistent,

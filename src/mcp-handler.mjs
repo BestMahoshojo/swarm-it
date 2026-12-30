@@ -19,7 +19,7 @@ export const SWARM_MCP_TOOLS = [
   {
     name: 'board_post',
     description:
-      'Post a message to this project’s shared Swarm message board and wake @mentioned teammates.',
+      'Post a message to this project’s shared Swarm message board and wake @mentioned teammates. Supports public, private (only), or hidden-from (except) visibility; omits inherit current private turn scope.',
     inputSchema: {
       type: 'object',
       required: ['body'],
@@ -28,10 +28,26 @@ export const SWARM_MCP_TOOLS = [
           type: 'array',
           items: { type: 'string' },
           description:
-            'Optional list of teammate names (e.g. ["gemini-dev", "codex-dev"] or ["all"]).',
+            'Optional list of teammate names to wake (e.g. ["gemini-dev", "codex-dev"] or ["all"]).',
         },
         body: { type: 'string', description: 'Concise message body (Markdown supported).' },
         topic: { type: 'string', description: 'Optional short topic tag.' },
+        visibility: {
+          type: 'string',
+          enum: ['public', 'only', 'except'],
+          description:
+            'Optional audience visibility ("public", "only" for private DM/group, "except" to hide from specific members). Omit to inherit active turn scope.',
+        },
+        visible_to: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Member handles allowed to see this post (implies visibility="only"). Human always sees all.',
+        },
+        hidden_from: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Member handles hidden from seeing this post (implies visibility="except").',
+        },
       },
     },
   },
@@ -572,6 +588,7 @@ export async function handleHubMcpRpc({ rpc, identity, store, dispatcher }) {
             sinceId: Number(args.since_id || 0),
             limit: Math.min(200, Math.max(1, Number(args.limit || 50))),
             tail: true,
+            viewer: identity.kind === 'member' ? identity.name : null,
           }),
           latestPostId: store.getLatestPostId(),
         };
@@ -597,6 +614,9 @@ export async function handleHubMcpRpc({ rpc, identity, store, dispatcher }) {
           author: actorName,
           authorEngine: actorEngine,
           mentions,
+          visibility: args.visibility ?? null,
+          visibleTo: args.visible_to ?? null,
+          hiddenFrom: args.hidden_from ?? null,
           body: args.body,
           topic: args.topic || null,
           turnId: activeTurnId,

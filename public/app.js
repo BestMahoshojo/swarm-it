@@ -21,6 +21,9 @@ const state = {
   slashSelectedIdx: 0,
   pendingDangerKey: null,
   pendingDangerTimer: null,
+  composerScope: { mode: 'public', targets: [], sticky: false },
+  scopePopoverOpen: false,
+  boardViewerFilter: 'all', // 'all' | 'public' | 'member:<name>'
   suggestedModels: { agy: [], codex: [] },
   git: { isGitRepo: false, hasCommits: false, currentBranch: null },
   activities: {},
@@ -265,7 +268,7 @@ function inlineMd(text) {
   return text
     .replace(/`([^`\n]+)`/g, '<code>$1</code>')
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/(^|[\s([{"'，。！？：；、])(@[a-zA-Z0-9][a-zA-Z0-9_-]{0,31})\b/g, '$1<span class="mention-tag">$2</span>');
+    .replace(/(^|[^\w.%+-])(@[a-zA-Z0-9][a-zA-Z0-9_-]{0,31})\b/g, '$1<span class="mention-tag">$2</span>');
 }
 
 function fmtTime(iso) {
@@ -546,10 +549,21 @@ function renderTopbar() {
 
   const routeHint = $('composer-route-hint');
   if (routeHint) {
-    routeHint.textContent = state.swarm.leaderMemberId
-      ? `${t('leaderLabel')}: @${state.swarm.leaderMemberId}`
-      : t('peerModeOption');
+    if (state.composerScope.mode === 'only') {
+      routeHint.textContent = t('scopeRoutePrivate');
+    } else if (state.swarm.leaderMemberId) {
+      const leaderHidden =
+        state.composerScope.mode === 'except' &&
+        state.composerScope.targets.includes(state.swarm.leaderMemberId);
+      routeHint.textContent = leaderHidden
+        ? t('scopeRoutePeerNeedAt')
+        : `${t('leaderLabel')}: @${state.swarm.leaderMemberId}`;
+    } else {
+      routeHint.textContent = t('scopeRoutePeerNeedAt');
+    }
   }
+  renderScopePill();
+  renderBoardTopStrip();
 
   const banner = $('pause-banner');
   if (state.swarm.paused) {
@@ -658,7 +672,165 @@ const ICONS = {
   play: '<svg class="icon icon-sm" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>',
   stop: '<svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"></rect></svg>',
   diff: '<svg class="icon icon-sm" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="13"></line><line x1="8" y1="9" x2="16" y2="9"></line><line x1="8" y1="18" x2="16" y2="18"></line></svg>',
+  dm: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>',
+  globe: '<svg class="icon icon-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"></circle><line x1="3" y1="12" x2="21" y2="12"></line><path d="M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"></path></svg>',
+  lock: '<svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg>',
+  eyeOff: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"></path><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>',
 };
+
+function canClientViewerSeePost(viewerName, post) {
+  if (!post) return false;
+  if (!viewerName) return true;
+  if (String(post.author || '').toLowerCase() === viewerName) return true;
+  const vis = post.visibility || 'public';
+  const targets = Array.isArray(post.visibilityTargets) ? post.visibilityTargets : [];
+  if (vis === 'only') return targets.includes(viewerName);
+  if (vis === 'except') return !targets.includes(viewerName);
+  return true;
+}
+
+function pruneComposerScope() {
+  const alive = new Set(state.members.filter((m) => m.status !== 'killed').map((m) => m.name));
+  state.composerScope.targets = (state.composerScope.targets || []).filter((n) => alive.has(n));
+  if (
+    state.boardViewerFilter.startsWith('member:') &&
+    !alive.has(state.boardViewerFilter.slice(7))
+  ) {
+    state.boardViewerFilter = 'all';
+  }
+}
+
+function renderScopePill({ rerenderPopover = true } = {}) {
+  pruneComposerScope();
+  const btn = $('btn-scope');
+  const iconEl = $('scope-pill-icon');
+  const labelEl = $('scope-pill-label');
+  const resetBtn = $('btn-scope-reset');
+  if (!btn || !iconEl || !labelEl || !resetBtn) return;
+
+  const { mode, targets } = state.composerScope;
+  btn.className = `scope-pill mode-${mode}`;
+  if (mode === 'only') {
+    iconEl.innerHTML = ICONS.lock;
+    labelEl.textContent =
+      targets.length === 1
+        ? t('scopeOnlyOne', { name: targets[0] })
+        : targets.length > 1
+          ? t('scopeOnlyMany', { n: targets.length })
+          : t('scopeOnly');
+    resetBtn.classList.remove('hidden');
+  } else if (mode === 'except') {
+    iconEl.innerHTML = ICONS.eyeOff;
+    labelEl.textContent =
+      targets.length === 1
+        ? t('scopeExceptOne', { name: targets[0] })
+        : targets.length > 1
+          ? t('scopeExceptMany', { n: targets.length })
+          : t('scopeExcept');
+    resetBtn.classList.remove('hidden');
+  } else {
+    iconEl.innerHTML = ICONS.globe;
+    labelEl.textContent = t('scopePublic');
+    resetBtn.classList.add('hidden');
+  }
+  if (rerenderPopover && state.scopePopoverOpen) renderScopePopover();
+}
+
+function renderScopePopover() {
+  const pop = $('scope-popover');
+  if (!pop) return;
+  if (!state.scopePopoverOpen) {
+    pop.classList.add('hidden');
+    return;
+  }
+  pruneComposerScope();
+  const alive = state.members.filter((m) => m.status !== 'killed');
+  const { mode, targets, sticky } = state.composerScope;
+  const targetSet = new Set(targets);
+
+  const memberRows =
+    mode === 'public'
+      ? ''
+      : alive.length === 0
+        ? `<div class="muted tiny" style="padding:4px 2px">${escapeHtml(t('scopeNoMembers'))}</div>`
+        : `<div class="scope-members-list">${alive
+            .map(
+              (m) => `
+              <label class="scope-member-row">
+                <span class="scope-member-left">
+                  <input type="checkbox" data-scope-member="${escapeHtml(m.name)}" ${targetSet.has(m.name) ? 'checked' : ''} />
+                  <span class="scope-member-name">@${escapeHtml(m.name)}</span>
+                </span>
+                <span class="pill pill-xs pill-${escapeHtml(m.engine)}">${escapeHtml(engineLabel(m.engine))}</span>
+              </label>`
+            )
+            .join('')}</div>
+           <div class="scope-footer-row">
+             <label class="scope-sticky-label">
+               <input type="checkbox" id="chk-scope-sticky" ${sticky ? 'checked' : ''} />
+               <span>${escapeHtml(t('scopeStickyLabel'))}</span>
+             </label>
+           </div>`;
+
+  pop.classList.remove('hidden');
+  pop.innerHTML = `
+    <div class="scope-seg">
+      <button type="button" class="scope-seg-btn${mode === 'public' ? ' active' : ''}" data-scope-mode="public">${escapeHtml(t('scopePublic'))}</button>
+      <button type="button" class="scope-seg-btn${mode === 'only' ? ' active' : ''}" data-scope-mode="only">${escapeHtml(t('scopeOnly'))}</button>
+      <button type="button" class="scope-seg-btn${mode === 'except' ? ' active' : ''}" data-scope-mode="except">${escapeHtml(t('scopeExcept'))}</button>
+    </div>
+    ${memberRows}
+  `;
+}
+
+function renderBoardTopStrip() {
+  const strip = $('board-top-strip');
+  const viewerWrap = $('board-viewer-wrap');
+  const viewerSel = $('board-viewer-select');
+  const viewerNote = $('board-viewer-note');
+  const warnPill = $('inherit-warn-pill');
+  if (!strip || !viewerWrap || !viewerSel || !warnPill) return;
+
+  pruneComposerScope();
+  const alive = state.members.filter((m) => m.status !== 'killed');
+  const hasScopedPosts = state.posts.some((p) => p.visibility && p.visibility !== 'public');
+  const showViewerBar = hasScopedPosts || state.boardViewerFilter !== 'all';
+
+  if (showViewerBar) {
+    viewerWrap.classList.remove('hidden');
+    const opts = [
+      `<option value="all">${escapeHtml(t('viewFilterAll'))}</option>`,
+      `<option value="public">${escapeHtml(t('viewFilterPublic'))}</option>`,
+      ...alive.map(
+        (m) =>
+          `<option value="member:${escapeHtml(m.name)}">${escapeHtml(t('viewFilterMember', { name: m.name }))}</option>`
+      ),
+    ];
+    viewerSel.innerHTML = opts.join('');
+    viewerSel.value = state.boardViewerFilter;
+    if (viewerNote) {
+      if (state.boardViewerFilter.startsWith('member:')) {
+        const memberName = state.boardViewerFilter.slice(7);
+        const hiddenCount = state.posts.filter((p) => !canClientViewerSeePost(memberName, p)).length;
+        viewerNote.textContent = hiddenCount > 0 ? t('viewHiddenCount', { n: hiddenCount, name: memberName }) : '';
+      } else {
+        viewerNote.textContent = '';
+      }
+    }
+  } else {
+    viewerWrap.classList.add('hidden');
+  }
+
+  const inheritWriters = alive.filter((m) => m.workspaceMode === 'inherit' && !m.readonly);
+  if (inheritWriters.length >= 2) {
+    warnPill.classList.remove('hidden');
+    warnPill.textContent = t('inheritWarnTip', { n: inheritWriters.length });
+  } else {
+    warnPill.classList.add('hidden');
+  }
+
+  strip.classList.toggle('hidden', !showViewerBar && inheritWriters.length < 2);
+}
 
 function shortPolicyLabel(engine, policyId) {
   if (!policyId || policyId === 'native') return '';
@@ -730,6 +902,11 @@ function renderRoster() {
         ${
           m.workspaceMode === 'worktree'
             ? `<button class="card-icon-btn" data-act="diff" data-name="${escapeHtml(m.name)}" title="${escapeHtml(t('actDiff'))}" aria-label="${escapeHtml(t('actDiff'))}">${ICONS.diff}</button>`
+            : ''
+        }
+        ${
+          m.status !== 'killed'
+            ? `<button class="card-icon-btn" data-act="dm" data-name="${escapeHtml(m.name)}" title="${escapeHtml(t('actDm'))}" aria-label="${escapeHtml(t('actDm'))}">${ICONS.dm}</button>`
             : ''
         }
         ${
@@ -920,12 +1097,20 @@ async function uploadFiles(fileList) {
 }
 
 function renderBoard({ scrollToBottom = false } = {}) {
+  renderBoardTopStrip();
+  const visiblePosts = state.posts.filter((p) => {
+    if (state.boardViewerFilter === 'public') return (p.visibility || 'public') === 'public';
+    if (state.boardViewerFilter.startsWith('member:')) {
+      return canClientViewerSeePost(state.boardViewerFilter.slice(7), p);
+    }
+    return true;
+  });
   $('post-count').textContent = t('postsCount', { n: state.posts.length });
   const feed = $('board-feed');
   const postsEl = $('board-posts') || feed;
   const nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 90;
 
-  if (state.posts.length === 0) {
+  if (visiblePosts.length === 0) {
     const leaderHint = state.swarm?.leaderMemberId
       ? t('emptyLeaderHint', { leader: escapeHtml(state.swarm.leaderMemberId) })
       : t('emptyPeerHint');
@@ -940,9 +1125,22 @@ function renderBoard({ scrollToBottom = false } = {}) {
   }
 
   postsEl.innerHTML = '';
-  for (const p of state.posts) {
+  for (const p of visiblePosts) {
+    const vis = p.visibility || 'public';
+    const visTargets = Array.isArray(p.visibilityTargets) ? p.visibilityTargets : [];
+    const visClass = vis === 'only' ? ' vis-only' : vis === 'except' ? ' vis-except' : '';
+    const visBadge =
+      vis === 'only' && visTargets.length
+        ? `<span class="pill pill-xs pill-vis-only">${escapeHtml(
+            t('scopeBadgeOnly', { targets: visTargets.map((x) => `@${x}`).join(', ') })
+          )}</span>`
+        : vis === 'except' && visTargets.length
+          ? `<span class="pill pill-xs pill-vis-except">${escapeHtml(
+              t('scopeBadgeExcept', { targets: visTargets.map((x) => `@${x}`).join(', ') })
+            )}</span>`
+          : '';
     const card = document.createElement('article');
-    card.className = `post-card engine-${p.authorEngine} kind-${p.kind}`;
+    card.className = `post-card engine-${p.authorEngine} kind-${p.kind}${visClass}`;
     const mentionsHtml = (p.mentions || [])
       .map((m) => `<span class="mention-tag">@${escapeHtml(m)}</span>`)
       .join(' ');
@@ -969,6 +1167,7 @@ function renderBoard({ scrollToBottom = false } = {}) {
           <span class="post-author">@${escapeHtml(p.author)}</span>
           <span class="pill pill-xs ${badgeClass}">${escapeHtml(engineLabel(p.authorEngine))}</span>
           ${p.kind === 'auto_reply' ? '<span class="pill pill-xs pill-muted">auto</span>' : ''}
+          ${visBadge}
           ${mentionsHtml ? `<span class="muted">→</span> ${mentionsHtml}` : ''}
         </div>
         <span class="post-time">#${p.id} · ${escapeHtml(fmtTime(p.createdAt))}</span>
@@ -2040,6 +2239,8 @@ $('composer-input')?.addEventListener('blur', () => {
 $('composer').addEventListener('submit', async (e) => {
   e.preventDefault();
   hideSlashMenu();
+  state.scopePopoverOpen = false;
+  renderScopePopover();
   if (state.uploadPromises.length > 0) {
     await Promise.allSettled([...state.uploadPromises]);
   }
@@ -2047,12 +2248,34 @@ $('composer').addEventListener('submit', async (e) => {
   const body = input.value.trim();
   const attIds = state.pendingAttachments.map((a) => a.id);
   if (!body && attIds.length === 0) return;
+
+  const { mode, targets, sticky } = state.composerScope;
+  if ((mode === 'only' || mode === 'except') && targets.length === 0) {
+    state.scopePopoverOpen = true;
+    renderScopePopover();
+    showToast(t('scopePickTarget'));
+    return;
+  }
+
+  const payload = { body, attachments: attIds };
+  if (mode === 'only') {
+    payload.visibility = 'only';
+    payload.visibleTo = [...targets];
+  } else if (mode === 'except') {
+    payload.visibility = 'except';
+    payload.hiddenFrom = [...targets];
+  }
+
   try {
-    const res = await api('POST', '/api/board', { body, attachments: attIds });
+    const res = await api('POST', '/api/board', payload);
     input.value = '';
     const submitted = new Set(attIds);
     state.pendingAttachments = state.pendingAttachments.filter((a) => !submitted.has(a.id));
     renderPendingAttachments();
+    if (mode !== 'public' && !sticky) {
+      state.composerScope = { mode: 'public', targets: [], sticky: false };
+      renderTopbar();
+    }
     if (res?.compacted) {
       const summary = (res.results || [])
         .map((r) => (r.ok ? `@${r.member} ✓` : `@${r.member} (${r.error})`))
@@ -2071,6 +2294,95 @@ $('composer').addEventListener('submit', async (e) => {
     }
   } catch (err) {
     showToast(err.message);
+  }
+});
+
+$('btn-scope')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  state.scopePopoverOpen = !state.scopePopoverOpen;
+  renderScopePopover();
+});
+
+$('btn-scope-reset')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  state.composerScope = { mode: 'public', targets: [], sticky: false };
+  state.scopePopoverOpen = false;
+  renderScopePopover();
+  renderTopbar();
+});
+
+$('scope-popover')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  const modeBtn = e.target.closest('[data-scope-mode]');
+  if (modeBtn) {
+    const nextMode = modeBtn.dataset.scopeMode;
+    if (nextMode === 'public') {
+      state.composerScope = { mode: 'public', targets: [], sticky: false };
+      state.scopePopoverOpen = false;
+    } else {
+      state.composerScope = {
+        mode: nextMode,
+        targets: [...state.composerScope.targets],
+        // DM/private group defaults sticky; hide-from defaults one-shot to prevent accidental long-term hiding
+        sticky: nextMode === 'only',
+      };
+    }
+    renderScopePopover();
+    renderTopbar();
+  }
+});
+
+$('scope-popover')?.addEventListener('change', (e) => {
+  const memberCb = e.target.closest('[data-scope-member]');
+  if (memberCb) {
+    const name = memberCb.dataset.scopeMember;
+    const set = new Set(state.composerScope.targets);
+    if (memberCb.checked) set.add(name);
+    else set.delete(name);
+    state.composerScope.targets = [...set];
+    renderScopePill({ rerenderPopover: false });
+    const routeHint = $('composer-route-hint');
+    if (routeHint && state.swarm) {
+      if (state.composerScope.mode === 'only') {
+        routeHint.textContent = t('scopeRoutePrivate');
+      } else if (state.swarm.leaderMemberId) {
+        const leaderHidden =
+          state.composerScope.mode === 'except' &&
+          state.composerScope.targets.includes(state.swarm.leaderMemberId);
+        routeHint.textContent = leaderHidden
+          ? t('scopeRoutePeerNeedAt')
+          : `${t('leaderLabel')}: @${state.swarm.leaderMemberId}`;
+      } else {
+        routeHint.textContent = t('scopeRoutePeerNeedAt');
+      }
+    }
+    return;
+  }
+  if (e.target?.id === 'chk-scope-sticky') {
+    state.composerScope.sticky = Boolean(e.target.checked);
+  }
+});
+
+$('board-viewer-select')?.addEventListener('change', (e) => {
+  state.boardViewerFilter = e.target.value || 'all';
+  renderBoard({ scrollToBottom: false });
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && state.scopePopoverOpen) {
+    state.scopePopoverOpen = false;
+    renderScopePopover();
+  }
+});
+
+document.addEventListener('click', (e) => {
+  if (
+    state.scopePopoverOpen &&
+    !e.target.closest('#scope-popover') &&
+    !e.target.closest('#btn-scope')
+  ) {
+    state.scopePopoverOpen = false;
+    renderScopePopover();
   }
 });
 
@@ -2161,6 +2473,14 @@ $('roster-list').addEventListener('click', async (e) => {
   if (!btn) return;
   const { act, name } = btn.dataset;
   try {
+    if (act === 'dm') {
+      state.composerScope = { mode: 'only', targets: [name], sticky: true };
+      state.scopePopoverOpen = false;
+      renderScopePopover();
+      renderTopbar();
+      $('composer-input')?.focus();
+      return;
+    }
     if (act === 'diff') {
       state.selectedDiffMember = name;
       $('diff-member-select').value = name;

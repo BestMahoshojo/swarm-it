@@ -365,3 +365,152 @@ export function parseMentionsFromText(text, { knownNames = null, exclude = null 
   }
   return [...found];
 }
+
+export const POST_VISIBILITIES = ['public', 'only', 'except'];
+export const VALID_POST_VISIBILITIES = new Set(POST_VISIBILITIES);
+
+function parseTargetList(raw) {
+  const arr = Array.isArray(raw)
+    ? raw
+    : typeof raw === 'string' && raw.trim()
+      ? raw.split(',')
+      : [];
+  const out = [];
+  const seen = new Set();
+  for (const item of arr) {
+    const name = String(item || '').trim().replace(/^@+/, '').toLowerCase();
+    if (!name || name === 'all' || name === 'human' || name === 'system' || seen.has(name)) continue;
+    seen.add(name);
+    out.push(name);
+  }
+  return out;
+}
+
+/**
+ * Normalize and validate post visibility (`public` | `only` | `except`).
+ * Fail-closed: never silently downgrades `only` or `except` to `public` if targets are empty/invalid.
+ */
+export function normalizeVisibility({
+  visibility = null,
+  visibleTo = null,
+  hiddenFrom = null,
+  visibilityTargets = null,
+  knownNames = null,
+  author = null,
+} = {}) {
+  const parsedVisibleTo = parseTargetList(visibleTo);
+  const parsedHiddenFrom = parseTargetList(hiddenFrom);
+  if (parsedVisibleTo.length > 0 && parsedHiddenFrom.length > 0) {
+    throw new Error('Specify either visible_to ("only") or hidden_from ("except"), not both.');
+  }
+
+  let mode = visibility != null && String(visibility).trim() !== ''
+    ? String(visibility).trim().toLowerCase()
+    : parsedVisibleTo.length > 0
+      ? 'only'
+      : parsedHiddenFrom.length > 0
+        ? 'except'
+        : 'public';
+
+  if (!VALID_POST_VISIBILITIES.has(mode)) {
+    throw new Error(`Invalid visibility "${visibility}". Expected one of: ${POST_VISIBILITIES.join(', ')}.`);
+  }
+
+  if (mode === 'public') {
+    return { visibility: 'public', visibilityTargets: [] };
+  }
+
+  let rawTargets = parseTargetList(
+    visibilityTargets != null
+      ? visibilityTargets
+      : mode === 'only'
+        ? parsedVisibleTo
+        : parsedHiddenFrom
+  );
+
+  if (knownNames) {
+    const unknown = rawTargets.filter((name) => !knownNames.has(name));
+    if (unknown.length > 0) {
+      throw new Error(`Unknown visibility target member(s): ${unknown.map((n) => `@${n}`).join(', ')}.`);
+    }
+  }
+
+  const authorLower =
+    author && author !== 'human' && author !== 'system'
+      ? String(author).trim().replace(/^@+/, '').toLowerCase()
+      : null;
+
+  if (mode === 'only') {
+    // Keep AI-to-AI private channels symmetric by including the member author in targets
+    if (authorLower && (!knownNames || knownNames.has(authorLower)) && !rawTargets.includes(authorLower)) {
+      rawTargets.push(authorLower);
+    }
+    if (rawTargets.length === 0) {
+      throw new Error('Private visibility ("only") requires at least one valid member target.');
+    }
+  } else if (mode === 'except') {
+    if (authorLower) {
+      rawTargets = rawTargets.filter((name) => name !== authorLower);
+    }
+    if (rawTargets.length === 0) {
+      throw new Error('Hidden visibility ("except") requires at least one member to hide from.');
+    }
+  }
+
+  return { visibility: mode, visibilityTargets: [...new Set(rawTargets)] };
+}
+
+/**
+ * Single source of truth for whether a viewer can read a board post.
+ * Humans and system always have full visibility; members see their own posts plus allowed scopes.
+ */
+export function canMemberSeePost(viewer, post) {
+  if (!post) return false;
+  if (!viewer || viewer === 'human' || viewer === 'system') return true;
+  const v = String(viewer).trim().replace(/^@+/, '').toLowerCase();
+  if (!v) return true;
+  if (String(post.author || '').toLowerCase() === v) return true;
+  const vis = post.visibility || 'public';
+  const targets = Array.isArray(post.visibilityTargets) ? post.visibilityTargets : [];
+  if (vis === 'only') return targets.includes(v);
+  if (vis === 'except') return !targets.includes(v);
+  return true;
+}
+
+/**
+ * Determine the default reply visibility for a member's turn based on visible delta posts.
+ * Scans backwards for the newest post that actually directed/triggered this member so an
+ * unrelated public post cannot leak a private DM reply onto the public board.
+ */
+export function resolveTurnReplyScope({ memberName, deltaPosts = [], leaderMemberId = null } = {}) {
+  const me = String(memberName || '').trim().replace(/^@+/, '').toLowerCase();
+  const nonSystem = (Array.isArray(deltaPosts) ? deltaPosts : []).filter(
+    (p) => p && p.kind !== 'system' && String(p.author || '').toLowerCase() !== me
+  );
+
+  for (let i = nonSystem.length - 1; i >= 0; i -= 1) {
+    const p = nonSystem[i];
+    const mentions = Array.isArray(p.mentions) ? p.mentions : [];
+    const vis = p.visibility || 'public';
+    const targeted =
+      mentions.includes(me) ||
+      mentions.includes('all') ||
+      vis === 'only' ||
+      (p.authorEngine === 'human' && mentions.length === 0 && leaderMemberId === me);
+    if (targeted) {
+      return {
+        visibility: vis,
+        visibilityTargets: Array.isArray(p.visibilityTargets) ? [...p.visibilityTargets] : [],
+      };
+    }
+  }
+
+  const fallback = nonSystem[nonSystem.length - 1];
+  if (fallback && (fallback.visibility === 'only' || fallback.visibility === 'except')) {
+    return {
+      visibility: fallback.visibility,
+      visibilityTargets: Array.isArray(fallback.visibilityTargets) ? [...fallback.visibilityTargets] : [],
+    };
+  }
+  return { visibility: 'public', visibilityTargets: [] };
+}

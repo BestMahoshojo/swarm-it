@@ -1,0 +1,276 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import {
+  canMemberSeePost,
+  normalizeVisibility,
+  resolveTurnReplyScope,
+} from '../src/constants.mjs';
+import { SwarmHub } from '../src/hub.mjs';
+
+function makeTempDir() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'swarm-it-vis-'));
+}
+
+async function waitFor(predicate, timeoutMs = 4000, intervalMs = 25) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await predicate()) return;
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+  throw new Error(`Timed out waiting after ${timeoutMs}ms`);
+}
+
+async function callMcp(url, token, name, args = {}) {
+  const res = await fetch(`${url}/mcp/${token}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name, arguments: args },
+    }),
+  });
+  const parsed = await res.json();
+  const text = parsed?.result?.content?.[0]?.text || '{}';
+  return {
+    status: res.status,
+    isError: Boolean(parsed?.result?.isError),
+    data: JSON.parse(text),
+  };
+}
+
+test('visibility helpers enforce fail-closed validation and accurate reply scope resolution', () => {
+  const known = new Set(['codex-lead', 'gemini-dev', 'gemini-rev']);
+
+  // Fail-closed: empty or conflicting scopes must throw, never silently fall back to public
+  assert.throws(() => normalizeVisibility({ visibility: 'only', visibleTo: [], knownNames: known }));
+  assert.throws(() => normalizeVisibility({ visibility: 'except', hiddenFrom: [], knownNames: known }));
+  assert.throws(() =>
+    normalizeVisibility({ visibleTo: ['codex-lead'], hiddenFrom: ['gemini-dev'], knownNames: known })
+  );
+  assert.throws(() =>
+    normalizeVisibility({ visibility: 'only', visibleTo: ['ghost-bot'], knownNames: known })
+  );
+
+  // Symmetric AI-to-AI private scope includes member author
+  const sym = normalizeVisibility({
+    visibility: 'only',
+    visibleTo: ['codex-lead'],
+    knownNames: known,
+    author: 'gemini-rev',
+  });
+  assert.equal(sym.visibility, 'only');
+  assert.deepEqual(sym.visibilityTargets.sort(), ['codex-lead', 'gemini-rev']);
+
+  // canMemberSeePost truth table
+  const dmPost = { author: 'human', visibility: 'only', visibilityTargets: ['codex-lead'] };
+  assert.equal(canMemberSeePost('human', dmPost), true);
+  assert.equal(canMemberSeePost('codex-lead', dmPost), true);
+  assert.equal(canMemberSeePost('gemini-dev', dmPost), false);
+
+  const hiddenPost = { author: 'human', visibility: 'except', visibilityTargets: ['gemini-dev'] };
+  assert.equal(canMemberSeePost('codex-lead', hiddenPost), true);
+  assert.equal(canMemberSeePost('gemini-rev', hiddenPost), true);
+  assert.equal(canMemberSeePost('gemini-dev', hiddenPost), false);
+
+  // Unrelated public chatter after a DM must NOT downgrade codex-lead's DM reply to public
+  const replyScope = resolveTurnReplyScope({
+    memberName: 'codex-lead',
+    leaderMemberId: 'codex-lead',
+    deltaPosts: [
+      { id: 1, author: 'human', authorEngine: 'human', mentions: [], visibility: 'only', visibilityTargets: ['codex-lead'] },
+      { id: 2, author: 'gemini-dev', authorEngine: 'agy', mentions: ['gemini-rev'], visibility: 'public', visibilityTargets: [] },
+    ],
+  });
+  assert.equal(replyScope.visibility, 'only');
+  assert.deepEqual(replyScope.visibilityTargets, ['codex-lead']);
+});
+
+test('end-to-end visibility isolation across prompt, auto_reply, MCP board_read/post, HTTP API, and SSE', async () => {
+  const tmpBase = makeTempDir();
+  const prevHome = process.env.SWARM_IT_HOME;
+  process.env.SWARM_IT_HOME = path.join(tmpBase, 'home');
+  const dir = path.join(tmpBase, 'proj');
+  fs.mkdirSync(dir, { recursive: true });
+  const capturedPrompts = [];
+  const nextReplies = new Map();
+
+  const mockRunner = async ({ member, prompt }) => {
+    capturedPrompts.push({ member: member.name, prompt });
+    const handler = nextReplies.get(member.name);
+    if (typeof handler === 'function') {
+      nextReplies.delete(member.name);
+      return await handler({ member, prompt });
+    }
+    return { ok: true, reply: `Ack from @${member.name}`, sessionId: `sess-${member.name}` };
+  };
+
+  const hub = new SwarmHub(dir, {
+    port: 0,
+    customRunners: { agy: mockRunner, codex: mockRunner },
+    leaderMemberId: 'codex-lead',
+    swarmName: 'vis-test',
+  });
+
+  try {
+    await hub.start();
+    hub.store.addMember({ name: 'codex-lead', engine: 'codex', role: 'Lead', brief: 'Lead' });
+    hub.store.addMember({ name: 'gemini-dev', engine: 'agy', role: 'Dev', brief: 'Build' });
+    hub.store.addMember({ name: 'gemini-rev', engine: 'agy', role: 'Rev', brief: 'Review' });
+    const lead = hub.store.getMember('codex-lead', { includeToken: true });
+    const dev = hub.store.getMember('gemini-dev', { includeToken: true });
+    const rev = hub.store.getMember('gemini-rev', { includeToken: true });
+
+    // 1. Human sends private DM to @codex-lead (NO @mention in body -> still auto-wakes codex-lead)
+    //    codex-lead auto-replies mentioning @gemini-dev -> reply MUST inherit private scope and NOT wake gemini-dev!
+    nextReplies.set('codex-lead', async () => ({
+      ok: true,
+      reply: '私下说：我觉得 @gemini-dev 这个模块需要重构。',
+      sessionId: 'sess-codex-lead',
+    }));
+
+    const dmRes = await fetch(`${hub.url}/api/board`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        visibility: 'only',
+        visibleTo: ['codex-lead'],
+        body: '私聊确认一下下一步节奏，先别告诉 @gemini-dev',
+      }),
+    });
+    assert.equal(dmRes.status, 201);
+    const dmData = await dmRes.json();
+    assert.deepEqual(dmData.wokeMembers, ['codex-lead']);
+
+    await waitFor(() =>
+      hub.store.listPosts().some((p) => p.author === 'codex-lead' && p.kind === 'auto_reply')
+    );
+
+    const leadAutoReply = hub.store.listPosts().find((p) => p.author === 'codex-lead');
+    assert.equal(leadAutoReply.visibility, 'only');
+    assert.deepEqual(leadAutoReply.visibilityTargets, ['codex-lead']);
+
+    // Verify prompt injected scope header & reply scope notice
+    const leadPrompt1 = capturedPrompts.find((c) => c.member === 'codex-lead')?.prompt || '';
+    assert.match(leadPrompt1, /\[PRIVATE: @codex-lead\]/);
+    assert.match(leadPrompt1, /Reply Scope: This turn's default reply stays \*\*PRIVATE/);
+
+    // Verify gemini-dev was NEVER woken and sees ZERO private posts via MCP, /api/board (even spoofed), /api/state, /api/events
+    assert.equal(hub.store.getMember('gemini-dev').totalTurns, 0);
+    assert.equal(hub.store.getMember('gemini-dev').pendingWake, false);
+
+    const mcpDevRead = await callMcp(hub.url, dev.token, 'board_read', { since_id: 0, limit: 50 });
+    assert.equal(mcpDevRead.isError, false);
+    assert.equal(mcpDevRead.data.posts.length, 0);
+
+    const spoofBoardRes = await fetch(`${hub.url}/api/board?viewer=codex-lead`, {
+      headers: { Authorization: `Bearer ${dev.token}` },
+    });
+    const spoofBoard = await spoofBoardRes.json();
+    assert.equal(spoofBoard.posts.length, 0);
+
+    const stateAsDevRes = await fetch(`${hub.url}/api/state`, {
+      headers: { Authorization: `Bearer ${dev.token}` },
+    });
+    const stateAsDev = await stateAsDevRes.json();
+    assert.equal(stateAsDev.posts.length, 0);
+
+    const sseAsDevRes = await fetch(`${hub.url}/api/events`, {
+      headers: { Authorization: `Bearer ${dev.token}` },
+    });
+    assert.equal(sseAsDevRes.status, 403);
+
+    // Human god-view sees all posts
+    const humanBoard = await (await fetch(`${hub.url}/api/board`)).json();
+    assert.equal(humanBoard.posts.length, 2);
+
+    // 2. Human sends hidden-from-dev post mentioning @all -> wakes codex-lead & gemini-rev, NOT gemini-dev
+    const hideRes = await fetch(`${hub.url}/api/board`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        visibility: 'except',
+        hiddenFrom: ['gemini-dev'],
+        body: '@all 先讨论一下评审标准（对 dev 隐藏）',
+      }),
+    });
+    assert.equal(hideRes.status, 201);
+    const hideData = await hideRes.json();
+    assert.deepEqual(hideData.wokeMembers.sort(), ['codex-lead', 'gemini-rev']);
+
+    await waitFor(
+      () =>
+        hub.store.getMember('codex-lead').totalTurns >= 2 &&
+        hub.store.getMember('gemini-rev').totalTurns >= 1 &&
+        hub.store.getMember('codex-lead').status === 'waiting' &&
+        hub.store.getMember('gemini-rev').status === 'waiting'
+    );
+
+    // gemini-dev STILL sees 0 posts (both hidden post and its inherited auto_replies!)
+    const devAfterHide = await callMcp(hub.url, dev.token, 'board_read', { since_id: 0, limit: 50 });
+    assert.equal(devAfterHide.data.posts.length, 0);
+
+    // 3. AI-to-AI private DM (gemini-rev -> codex-lead) + symmetric inherited reply via MCP board_post
+    nextReplies.set('codex-lead', async () => {
+      // Reply via MCP without explicit visibility -> inherits ['codex-lead', 'gemini-rev']
+      await callMcp(hub.url, lead.token, 'board_post', {
+        body: '收到隐患，我先记下，不打扰 dev。',
+      });
+      // Then explicitly broadcast public instruction to gemini-dev
+      await callMcp(hub.url, lead.token, 'board_post', {
+        visibility: 'public',
+        to: ['gemini-dev'],
+        body: '@gemini-dev 请开始实现 task #1。',
+      });
+      return { ok: true, reply: '', sessionId: 'sess-codex-lead' };
+    });
+
+    const revDm = await callMcp(hub.url, rev.token, 'board_post', {
+      to: ['codex-lead'],
+      visibility: 'only',
+      visible_to: ['codex-lead'],
+      body: '@codex-lead 悄悄报告：auth 边界有个隐患',
+    });
+    assert.equal(revDm.isError, false);
+    assert.equal(revDm.data.post.visibility, 'only');
+    assert.deepEqual(revDm.data.post.visibilityTargets.sort(), ['codex-lead', 'gemini-rev']);
+
+    await waitFor(
+      () =>
+        hub.store.getMember('gemini-dev').totalTurns >= 1 &&
+        hub.store.getMember('gemini-dev').status === 'waiting' &&
+        hub.store.getMember('codex-lead').status === 'waiting'
+    );
+
+    // gemini-rev sees codex-lead's symmetric private reply
+    const revRead = await callMcp(hub.url, rev.token, 'board_read', { since_id: 0, limit: 50 });
+    assert.ok(revRead.data.posts.some((p) => p.body.includes('收到隐患')));
+
+    // gemini-dev sees ONLY the explicitly public broadcast (+ its own auto_reply), ZERO private/hidden posts!
+    const devFinalRead = await callMcp(hub.url, dev.token, 'board_read', { since_id: 0, limit: 50 });
+    const devBodies = devFinalRead.data.posts.map((p) => p.body).join('\n');
+    assert.match(devBodies, /请开始实现 task #1/);
+    assert.doesNotMatch(devBodies, /私聊确认/);
+    assert.doesNotMatch(devBodies, /私下说/);
+    assert.doesNotMatch(devBodies, /对 dev 隐藏/);
+    assert.doesNotMatch(devBodies, /auth 边界/);
+    assert.doesNotMatch(devBodies, /收到隐患/);
+
+    // 4. Invalid visibility returns HTTP 400 (fail-closed)
+    const badVisRes = await fetch(`${hub.url}/api/board`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ visibility: 'only', visibleTo: [], body: 'should fail' }),
+    });
+    assert.equal(badVisRes.status, 400);
+  } finally {
+    await hub.stop();
+    if (prevHome === undefined) delete process.env.SWARM_IT_HOME;
+    else process.env.SWARM_IT_HOME = prevHome;
+    fs.rmSync(tmpBase, { recursive: true, force: true });
+  }
+});

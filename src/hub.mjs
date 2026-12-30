@@ -288,8 +288,9 @@ export class SwarmHub {
 
     const identity = this._resolveIdentity(req);
 
-    // SSE live event stream
+    // SSE live event stream (human god-view; block member tokens so private posts never leak over SSE)
     if (method === 'GET' && pathname === '/api/events') {
+      this._requireHuman(identity);
       res.writeHead(200, {
         'Content-Type': 'text/event-stream',
         'Cache-Control': 'no-cache',
@@ -332,7 +333,8 @@ export class SwarmHub {
     // Full snapshot for Web UI / status CLI
     if (method === 'GET' && pathname === '/api/state') {
       const members = this.store.listMembers({ includeKilled: true });
-      const posts = this.store.listPosts({ sinceId: 0, limit: 300, tail: true });
+      const viewer = identity.kind === 'member' ? identity.name : null;
+      const posts = this.store.listPosts({ sinceId: 0, limit: 300, tail: true, viewer });
       const turns = this.store.listTurns({ limit: 80 });
       const tasks = this.store.listTasks();
       const pendingApprovals = this.store.listApprovals({ pendingOnly: true });
@@ -679,7 +681,12 @@ export class SwarmHub {
     if (method === 'GET' && pathname === '/api/board') {
       const since = Number(reqUrl.searchParams.get('since') || 0);
       const limit = Math.min(500, Math.max(1, Number(reqUrl.searchParams.get('limit') || 100)));
-      const posts = this.store.listPosts({ sinceId: since, limit });
+      const viewer =
+        identity.kind === 'member'
+          ? identity.name
+          : reqUrl.searchParams.get('viewer') || null;
+      const visibilityFilter = reqUrl.searchParams.get('visibility') || null;
+      const posts = this.store.listPosts({ sinceId: since, limit, viewer, visibilityFilter });
       sendJson(res, 200, { posts, latestPostId: this.store.getLatestPostId() });
       return;
     }
@@ -825,6 +832,10 @@ export class SwarmHub {
         authorEngine,
         mentions,
         attachments,
+        visibility: body.visibility ?? null,
+        visibleTo: body.visibleTo ?? body.visible_to ?? null,
+        hiddenFrom: body.hiddenFrom ?? body.hidden_from ?? null,
+        visibilityTargets: body.visibilityTargets ?? null,
         body: text,
         topic: body.topic || null,
         turnId,
