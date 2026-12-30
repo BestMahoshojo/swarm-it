@@ -14,6 +14,7 @@ import {
   VALID_APPROVAL_MODES,
   VALID_AVATAR_COLORS,
   VALID_CONTEXT_OVERFLOW_POLICIES,
+  VALID_CROSS_PROJECT_MODES,
   VALID_ENGINES,
   VALID_LINK_MODES,
   VALID_TASK_STATUSES,
@@ -198,8 +199,14 @@ export class SwarmStore {
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         title TEXT NOT NULL,
         description TEXT NOT NULL DEFAULT '',
+        acceptance_criteria TEXT NOT NULL DEFAULT '',
         status TEXT NOT NULL DEFAULT 'pending',
         owner TEXT,
+        assignees_json TEXT NOT NULL DEFAULT '[]',
+        reviewers_json TEXT NOT NULL DEFAULT '[]',
+        approvals_json TEXT NOT NULL DEFAULT '{}',
+        submission_json TEXT,
+        revision_count INTEGER NOT NULL DEFAULT 0,
         created_by TEXT NOT NULL DEFAULT 'human',
         depends_on_json TEXT NOT NULL DEFAULT '[]',
         result TEXT,
@@ -333,6 +340,30 @@ export class SwarmStore {
     if (!turnCols.has('blind_round_id')) {
       this.db.exec('ALTER TABLE turns ADD COLUMN blind_round_id INTEGER');
     }
+    const taskCols = new Set(
+      this.db
+        .prepare('PRAGMA table_info(tasks)')
+        .all()
+        .map((r) => r.name)
+    );
+    if (!taskCols.has('acceptance_criteria')) {
+      this.db.exec("ALTER TABLE tasks ADD COLUMN acceptance_criteria TEXT NOT NULL DEFAULT ''");
+    }
+    if (!taskCols.has('assignees_json')) {
+      this.db.exec("ALTER TABLE tasks ADD COLUMN assignees_json TEXT NOT NULL DEFAULT '[]'");
+    }
+    if (!taskCols.has('reviewers_json')) {
+      this.db.exec("ALTER TABLE tasks ADD COLUMN reviewers_json TEXT NOT NULL DEFAULT '[]'");
+    }
+    if (!taskCols.has('approvals_json')) {
+      this.db.exec("ALTER TABLE tasks ADD COLUMN approvals_json TEXT NOT NULL DEFAULT '{}'");
+    }
+    if (!taskCols.has('submission_json')) {
+      this.db.exec('ALTER TABLE tasks ADD COLUMN submission_json TEXT');
+    }
+    if (!taskCols.has('revision_count')) {
+      this.db.exec('ALTER TABLE tasks ADD COLUMN revision_count INTEGER NOT NULL DEFAULT 0');
+    }
   }
 
   _initDefaults(options) {
@@ -356,6 +387,10 @@ export class SwarmStore {
       ['context_warn_pct', String(options.contextWarnPct ?? CONTEXT_WARN_PCT)],
       ['context_repeat_compact_count', String(options.contextRepeatCompactCount ?? CONTEXT_REPEAT_COMPACT_COUNT)],
       ['context_repeat_compact_pct', String(options.contextRepeatCompactPct ?? CONTEXT_REPEAT_COMPACT_PCT)],
+      [
+        'cross_project_access',
+        VALID_CROSS_PROJECT_MODES.has(options.crossProjectAccess) ? options.crossProjectAccess : 'off',
+      ],
       ['runtime_mode', options.runtimeMode || 'persistent'],
       ['isolate_codex_memories', options.isolateCodexMemories === true ? '1' : '0'],
       ['paused', '0'],
@@ -500,6 +535,7 @@ export class SwarmStore {
       contextRepeatCompactPct: Number(
         this.getMeta('context_repeat_compact_pct', String(CONTEXT_REPEAT_COMPACT_PCT))
       ),
+      crossProjectAccess: this.getMeta('cross_project_access', 'off'),
       runtimeMode: this.getMeta('runtime_mode', 'persistent'),
       isolateCodexMemories: this.getMeta('isolate_codex_memories', '0') === '1',
       paused: this.getMeta('paused') === '1',
@@ -564,6 +600,7 @@ export class SwarmStore {
     contextWarnPct,
     contextRepeatCompactCount,
     contextRepeatCompactPct,
+    crossProjectAccess,
     swarmName,
     swarmGoal,
     verifyCommand,
@@ -576,6 +613,9 @@ export class SwarmStore {
       throw new Error(
         `Invalid contextOverflowPolicy "${contextOverflowPolicy}". Use: warn, allow-self-fork, off.`
       );
+    }
+    if (crossProjectAccess !== undefined && !VALID_CROSS_PROJECT_MODES.has(crossProjectAccess)) {
+      throw new Error(`Invalid crossProjectAccess "${crossProjectAccess}". Use: off, ro, rw.`);
     }
     const ev = this._transaction(() => {
       if (typeof paused === 'boolean') {
@@ -632,6 +672,9 @@ export class SwarmStore {
           throw new Error('contextRepeatCompactPct must be an integer between 20 and 99.');
         }
         this.setMeta('context_repeat_compact_pct', String(n));
+      }
+      if (crossProjectAccess !== undefined) {
+        this.setMeta('cross_project_access', crossProjectAccess);
       }
       if (typeof swarmName === 'string' && swarmName.trim()) {
         this.setMeta('swarm_name', swarmName.trim().slice(0, 80));
@@ -1155,16 +1198,53 @@ export class SwarmStore {
     return updated;
   }
 
-  // ---- Shared Task Board (atomic claim for peer & leader teams) ----
+  // ---- Shared Quest / Task Board (Issuer · Assignees · Reviewers consensus loop) ----
+
+  _normalizeActorList(raw, { allowHuman = false } = {}) {
+    const arr = Array.isArray(raw)
+      ? raw
+      : typeof raw === 'string' && raw.trim()
+        ? raw.split(',')
+        : [];
+    const out = [];
+    const seen = new Set();
+    for (const item of arr) {
+      let clean = String(item || '').trim().replace(/^@+/, '').toLowerCase();
+      if (!clean || clean === 'all' || clean === 'system') continue;
+      if (clean === 'user' || clean === '用户' || clean === '人类') clean = 'human';
+      if (clean === 'human' && !allowHuman) continue;
+      if (seen.has(clean)) continue;
+      seen.add(clean);
+      out.push(clean);
+    }
+    return out;
+  }
 
   _mapTaskRow(row) {
     if (!row) return null;
+    const storedAssignees = safeJsonParse(row.assignees_json || '[]', []);
+    const owner = row.owner || storedAssignees[0] || null;
+    const assignees =
+      Array.isArray(storedAssignees) && storedAssignees.length > 0
+        ? storedAssignees
+        : owner
+          ? [owner]
+          : [];
+    const reviewers = safeJsonParse(row.reviewers_json || '[]', []);
+    const approvals = safeJsonParse(row.approvals_json || '{}', {});
+    const submission = row.submission_json ? safeJsonParse(row.submission_json, null) : null;
     return {
       id: Number(row.id),
       title: row.title,
       description: row.description,
+      acceptanceCriteria: row.acceptance_criteria || '',
       status: row.status,
-      owner: row.owner || null,
+      owner,
+      assignees,
+      reviewers: Array.isArray(reviewers) ? reviewers : [],
+      approvals: approvals && typeof approvals === 'object' ? approvals : {},
+      submission,
+      revisionCount: Number(row.revision_count || 0),
       createdBy: row.created_by,
       dependsOn: safeJsonParse(row.depends_on_json, []),
       result: row.result || null,
@@ -1185,20 +1265,45 @@ export class SwarmStore {
     return this._mapTaskRow(row);
   }
 
-  createTask({ title, description = '', owner = null, dependsOn = [], createdBy = 'human' }) {
+  createTask({
+    title,
+    description = '',
+    acceptanceCriteria = '',
+    owner = null,
+    assignees = null,
+    reviewers = null,
+    dependsOn = [],
+    createdBy = 'human',
+  }) {
     const cleanTitle = String(title || '').trim();
     if (!cleanTitle) throw new Error('Task title is required.');
-    const cleanOwner = owner ? String(owner).trim().replace(/^@+/, '').toLowerCase() : null;
+    const assigneeList = this._normalizeActorList(
+      assignees != null ? assignees : owner ? [owner] : [],
+      { allowHuman: false }
+    );
+    const cleanOwner = assigneeList[0] || null;
+    const reviewerList = this._normalizeActorList(reviewers || [], { allowHuman: true });
     const deps = Array.isArray(dependsOn) ? dependsOn.map(Number).filter(Number.isInteger) : [];
     const ts = nowIso();
 
     const { task, ev } = this._transaction(() => {
       const res = this.db
         .prepare(
-          `INSERT INTO tasks (title, description, status, owner, created_by, depends_on_json, created_at, updated_at)
-           VALUES (?, ?, 'pending', ?, ?, ?, ?, ?)`
+          `INSERT INTO tasks (title, description, acceptance_criteria, status, owner, assignees_json, reviewers_json, approvals_json, created_by, depends_on_json, created_at, updated_at)
+           VALUES (?, ?, ?, 'pending', ?, ?, ?, '{}', ?, ?, ?, ?)`
         )
-        .run(cleanTitle, String(description || ''), cleanOwner, createdBy, JSON.stringify(deps), ts, ts);
+        .run(
+          cleanTitle,
+          String(description || ''),
+          String(acceptanceCriteria || '').trim(),
+          cleanOwner,
+          JSON.stringify(assigneeList),
+          JSON.stringify(reviewerList),
+          createdBy,
+          JSON.stringify(deps),
+          ts,
+          ts
+        );
       const created = this.getTask(Number(res.lastInsertRowid));
       return { task: created, ev: this._recordEvent('task.updated', created) };
     });
@@ -1215,7 +1320,6 @@ export class SwarmStore {
       if (existing.status === 'done') {
         return { task: existing, claimed: false, reason: 'Task is already done.', ev: null };
       }
-      // Verify dependencies are done
       for (const depId of existing.dependsOn) {
         const dep = this.getTask(depId);
         if (dep && dep.status !== 'done') {
@@ -1227,7 +1331,8 @@ export class SwarmStore {
           };
         }
       }
-      if (existing.owner && existing.owner !== cleanName && existing.status === 'in_progress') {
+      const alreadyAssigned = existing.assignees.includes(cleanName);
+      if (existing.owner && !alreadyAssigned && existing.status === 'in_progress') {
         return {
           task: existing,
           claimed: false,
@@ -1235,45 +1340,186 @@ export class SwarmStore {
           ev: null,
         };
       }
-      const res = this.db
+      const nextAssignees = alreadyAssigned ? existing.assignees : [...existing.assignees, cleanName];
+      const nextOwner = existing.owner || cleanName;
+      this.db
         .prepare(
-          `UPDATE tasks SET status = 'in_progress', owner = ?, updated_at = ?
-           WHERE id = ? AND status IN ('pending', 'blocked', 'in_progress') AND (owner IS NULL OR owner = ?)`
+          `UPDATE tasks SET status = 'in_progress', owner = ?, assignees_json = ?, updated_at = ?
+           WHERE id = ?`
         )
-        .run(cleanName, ts, Number(taskId), cleanName);
+        .run(nextOwner, JSON.stringify(nextAssignees), ts, Number(taskId));
       const next = this.getTask(taskId);
-      if (res.changes === 0) {
-        return { task: next, claimed: false, reason: `Already claimed by @${next.owner}.`, ev: null };
-      }
       return { task: next, claimed: true, reason: null, ev: this._recordEvent('task.updated', next) };
     });
     if (ev) this._notify(ev);
     return { task, claimed, reason };
   }
 
-  updateTask(taskId, { status, owner, result, description }) {
+  updateTask(taskId, { status, owner, assignees, reviewers, acceptanceCriteria, result, description }) {
     if (status !== undefined && !VALID_TASK_STATUSES.has(status)) {
-      throw new Error(`Invalid task status "${status}". Use: pending, in_progress, done, blocked.`);
+      throw new Error(`Invalid task status "${status}". Use: pending, in_progress, in_review, done, blocked.`);
     }
     const ts = nowIso();
     const { task, ev } = this._transaction(() => {
       const cur = this.getTask(taskId);
       if (!cur) throw new Error(`Task #${taskId} not found.`);
       const nextStatus = status ?? cur.status;
-      const nextOwner =
-        owner === undefined ? cur.owner : owner ? String(owner).replace(/^@+/, '').toLowerCase() : null;
+      const nextAssignees =
+        assignees !== undefined
+          ? this._normalizeActorList(assignees, { allowHuman: false })
+          : owner !== undefined
+            ? owner
+              ? [String(owner).replace(/^@+/, '').toLowerCase()]
+              : []
+            : cur.assignees;
+      const nextOwner = nextAssignees[0] || null;
+      const nextReviewers =
+        reviewers !== undefined
+          ? this._normalizeActorList(reviewers, { allowHuman: true })
+          : cur.reviewers;
+      const nextCriteria =
+        acceptanceCriteria === undefined ? cur.acceptanceCriteria : String(acceptanceCriteria || '').trim();
       const nextResult = result === undefined ? cur.result : String(result);
       const nextDesc = description === undefined ? cur.description : String(description);
       this.db
         .prepare(
-          'UPDATE tasks SET status = ?, owner = ?, result = ?, description = ?, updated_at = ? WHERE id = ?'
+          `UPDATE tasks
+           SET status = ?, owner = ?, assignees_json = ?, reviewers_json = ?, acceptance_criteria = ?, result = ?, description = ?, updated_at = ?
+           WHERE id = ?`
         )
-        .run(nextStatus, nextOwner, nextResult, nextDesc, ts, Number(taskId));
+        .run(
+          nextStatus,
+          nextOwner,
+          JSON.stringify(nextAssignees),
+          JSON.stringify(nextReviewers),
+          nextCriteria,
+          nextResult,
+          nextDesc,
+          ts,
+          Number(taskId)
+        );
       const updated = this.getTask(taskId);
       return { task: updated, ev: this._recordEvent('task.updated', updated) };
     });
     this._notify(ev);
     return task;
+  }
+
+  /**
+   * Submit a Quest deliverable for reviewer sign-off (or auto-complete if no reviewers).
+   */
+  submitTask(taskId, { by = 'human', summary = '', branch = null, worktreePath = null, verify = null } = {}) {
+    const actor = String(by || 'human').trim().replace(/^@+/, '').toLowerCase();
+    const ts = nowIso();
+    let outcome = 'in_review';
+    const { task, events } = this._transaction(() => {
+      const cur = this.getTask(taskId);
+      if (!cur) throw new Error(`Task #${taskId} not found.`);
+      const submission = {
+        by: actor,
+        summary: String(summary || '').trim(),
+        branch: branch || null,
+        worktreePath: worktreePath || null,
+        verify: verify || null,
+        submittedAt: ts,
+      };
+      const hasReviewers = cur.reviewers.length > 0;
+      const nextStatus = hasReviewers ? 'in_review' : 'done';
+      outcome = hasReviewers ? 'in_review' : 'done';
+      const nextAssignees =
+        actor !== 'human' && !cur.assignees.includes(actor) ? [...cur.assignees, actor] : cur.assignees;
+      const nextOwner = cur.owner || nextAssignees[0] || null;
+      this.db
+        .prepare(
+          `UPDATE tasks
+           SET status = ?, owner = ?, assignees_json = ?, approvals_json = '{}', submission_json = ?, result = COALESCE(NULLIF(?, ''), result), updated_at = ?
+           WHERE id = ?`
+        )
+        .run(
+          nextStatus,
+          nextOwner,
+          JSON.stringify(nextAssignees),
+          JSON.stringify(submission),
+          submission.summary,
+          ts,
+          Number(taskId)
+        );
+      const updated = this.getTask(taskId);
+      return { task: updated, events: [this._recordEvent('task.updated', updated)] };
+    });
+    for (const ev of events) this._notify(ev);
+    return { task, outcome };
+  }
+
+  /**
+   * Record a reviewer's sign-off (`approve` or `reject`).
+   * - `reject` returns Quest to `in_progress` and increments `revisionCount`.
+   * - `approve` settles Quest as `done` once all listed reviewers have approved, or flags `ai_consensus_human_pending` when all AI reviewers approved and only `human` remains.
+   */
+  reviewTask(taskId, { reviewer = 'human', decision = 'approve', note = '' } = {}) {
+    const cleanReviewer = String(reviewer || 'human').trim().replace(/^@+/, '').toLowerCase();
+    const cleanDecision = String(decision || '').trim().toLowerCase();
+    if (cleanDecision !== 'approve' && cleanDecision !== 'reject') {
+      throw new Error('Review decision must be "approve" or "reject".');
+    }
+    const ts = nowIso();
+    let outcome = 'partial_approval';
+    const { task, events } = this._transaction(() => {
+      const cur = this.getTask(taskId);
+      if (!cur) throw new Error(`Task #${taskId} not found.`);
+      const reviewers = cur.reviewers.includes(cleanReviewer)
+        ? cur.reviewers
+        : [...cur.reviewers, cleanReviewer];
+      const nextApprovals = {
+        ...(cur.approvals || {}),
+        [cleanReviewer]: {
+          decision: cleanDecision,
+          note: String(note || '').trim(),
+          at: ts,
+        },
+      };
+
+      let nextStatus = cur.status;
+      let nextRevCount = cur.revisionCount;
+      if (cleanDecision === 'reject') {
+        nextStatus = 'in_progress';
+        nextRevCount += 1;
+        outcome = 'rejected';
+      } else {
+        const allApproved = reviewers.every((r) => nextApprovals[r]?.decision === 'approve');
+        const aiReviewers = reviewers.filter((r) => r !== 'human');
+        const allAiApproved = aiReviewers.every((r) => nextApprovals[r]?.decision === 'approve');
+        if (allApproved) {
+          nextStatus = 'done';
+          outcome = 'consensus_done';
+        } else if (allAiApproved && reviewers.includes('human') && nextApprovals.human?.decision !== 'approve') {
+          nextStatus = 'in_review';
+          outcome = 'ai_consensus_human_pending';
+        } else {
+          nextStatus = 'in_review';
+          outcome = 'partial_approval';
+        }
+      }
+
+      this.db
+        .prepare(
+          `UPDATE tasks
+           SET status = ?, reviewers_json = ?, approvals_json = ?, revision_count = ?, updated_at = ?
+           WHERE id = ?`
+        )
+        .run(
+          nextStatus,
+          JSON.stringify(reviewers),
+          JSON.stringify(nextApprovals),
+          nextRevCount,
+          ts,
+          Number(taskId)
+        );
+      const updated = this.getTask(taskId);
+      return { task: updated, events: [this._recordEvent('task.updated', updated)] };
+    });
+    for (const ev of events) this._notify(ev);
+    return { task, outcome };
   }
 
   // ---- Interactive Approvals & Questions ----

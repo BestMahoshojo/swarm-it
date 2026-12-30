@@ -24,13 +24,12 @@ Modern coding agents are remarkably strong in different ways—Gemini (Antigravi
 
 ## What You Can Do With It
 
-- **Cross-Model Engineering Teams**: Pair Gemini and Codex inside the same repository—e.g. one designs and audits while the other implements and stress-tests—either as **leaderless peers** or with **any member hot-switched as Leader**.
+- **Executive Project Council**: Bring Gemini (Antigravity) and Codex (GPT) leaders—Chief Architect, Implementation Lead, Design Director, Frontend/Backend Leads—into one calm project council to debate trade-offs, align specs, and complement blind spots while delegating heavy coding/exploration down to each agent's own native subagents and tools.
+- **RPG-Style Quest Board (Issuer · Assignees · Reviewers)**: Post Quests with explicit **Issuer**, **Assignees** (multi-model), **Reviewers** (cross-engine peers and/or human), and acceptance criteria. Assignees run the project verification gate automatically on `task_submit`, reviewers sign off or reject via `task_review` (looping fixes back automatically), and only final consensus surfaces to the council board.
 - **Blind Independent Rounds & Scoped Visibility**: Toggle **Blind Independent Answer** so Gemini and Codex form independent conclusions without anchoring on each other—drafts stay isolated until everyone submits, then auto-reveal with a 1-click cross-critique round. Both humans and AIs can scope messages to Public, Specific Members, Hide-From, DM, or Human-Only.
-- **Worktree Delivery Cards & Verification Gate**: When adding a second writer in a Git repo, Swarm it defaults to an isolated worktree. Completed worktree turns automatically attach an inline **Delivery Card** showing branch, changed files, and `+/-` stats, with 1-click **Diff**, **Run Verify** (project-level deterministic check command), **Cross-Engine Review**, and **Merge**.
-- **Continue Existing Codex & Antigravity Projects**: Discover local projects from `~/.codex` and `~/.gemini/antigravity` and import them in one click. Imported projects automatically set the original AI as default Leader and attach its native session.
-- **Run Multiple Projects in Parallel**: Spin up independent Swarm Hubs for backend, frontend, and shared libraries simultaneously, tile up to 4 live projects side-by-side in the **Web Split Workspace** or **tmux-style Terminal TUI**, and grant explicit **read-only (`--ro`)** or **read-write (`--rw`)** cross-project access only when needed.
-- **Real-Time Streaming & Multimodal File Input**: Watch both agents stream responses and tool activity live on the shared board, and attach screenshots, images, audio, or project files via file picker, paste (`Cmd+V`), drag-and-drop, or CLI (`--file`) — delivered natively to AGY ACP and Codex App Server.
-- **Native Approvals & Context Compaction (`/compact`)**: Defer approvals, sandboxing, and long-context management directly to each agent's official configuration, and trigger native compaction anytime via `/compact` in Web, TUI, or CLI (`swarmit compact`).
+- **Worktree Delivery Cards & Verification Gate**: When adding a second writer in a Git repo, Swarm it defaults to an isolated worktree. Completed worktree turns automatically attach an inline **Delivery Card** showing branch, linked Quest, changed files, and `+/-` stats, with 1-click **Diff**, **Run Verify**, **Cross-Engine Review**, and **Merge** (auto-completing linked Quests).
+- **Clean 4-Tab Workspace & Instant Folder Picker**: Keep system events out of the council chat inside a dedicated **Notices** tab (`Quests · Shared · Diff · Notices`), toggle **Cross-Project Access (`Off / RO / RW`)** right inside Settings, and open projects instantaneously with the built-in Finder-style folder browser (plus 1-click native OS Finder fallback).
+- **In-Place Context Rollover & Native Compaction (`/compact`)**: Defer approvals, sandboxing, and long-context compaction directly to each agent's official runtime; when a long session degrades, roll over **in-place** (`换新会话` / `/rollover` / `member_rollover`) to archive the old session history while preserving the exact member handle, role, Leader status, and worktree.
 - **Steer and Fork Live**: Guide a running turn mid-flight without aborting, fork an agent's live session natively to explore an alternative approach, and hot-swap models while preserving context.
 - **Dynamic Team Self-Organization**: Both humans and AIs (via MCP) can spawn teammates, rename handles, switch role identities (including an optional read-only collaboration advisor), adjust auto-turn limits/timeouts, or retire completed roles.
 
@@ -134,8 +133,8 @@ swarmit diff|merge|prune [member]                  # inspect, merge, or clean up
 | --- | --- |
 | **Shared Board** | `board_read`, `board_post` |
 | **Shared Memory** | `memory_read`, `memory_write` |
-| **Task Board** | `task_list`, `task_create`, `task_claim`, `task_update` |
-| **Team & Roles** | `member_list`, `member_add`, `member_fork`, `member_update`, `member_remove`, `leader_set` |
+| **Quest Board** | `task_list`, `task_create`, `task_claim`, `task_submit`, `task_review`, `task_update` |
+| **Team & Roles** | `member_list`, `member_add`, `member_fork`, `member_rollover`, `member_update`, `member_remove`, `leader_set` |
 | **Cross-Project** | `project_list`, `project_read`, `project_write` |
 
 ---

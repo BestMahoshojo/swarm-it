@@ -1,7 +1,8 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { getStatePaths, parseMentionsFromText } from './constants.mjs';
-import { findRunningProject, listRunningProjects } from './registry.mjs';
+import { findRunningProject, listRecentProjects, listRunningProjects } from './registry.mjs';
 import { SwarmStore } from './store.mjs';
 
 export const SWARM_MCP_TOOLS = [
@@ -218,28 +219,48 @@ export const SWARM_MCP_TOOLS = [
   },
   {
     name: 'task_list',
-    description: 'List shared Swarm tasks and their owners/statuses.',
+    description: 'List shared Quests/tasks with issuer, assignees, reviewers, sign-offs, and statuses.',
     inputSchema: {
       type: 'object',
       properties: {
-        status: { type: 'string', enum: ['pending', 'in_progress', 'done', 'blocked'] },
+        status: { type: 'string', enum: ['pending', 'in_progress', 'in_review', 'done', 'blocked'] },
       },
     },
   },
   {
     name: 'task_create',
-    description: 'Create a shared task on the Swarm task board.',
+    description:
+      'Post a new Quest on the Swarm Quest Board with explicit Assignees (who executes) and Reviewers (who verifies and signs off before reporting consensus).',
     inputSchema: {
       type: 'object',
       required: ['title'],
       properties: {
         title: { type: 'string' },
         description: { type: 'string' },
-        owner: { type: 'string', description: 'Optional pre-assigned member name.' },
+        acceptance_criteria: {
+          type: 'string',
+          description: 'Concise definition of done / acceptance checklist.',
+        },
+        owner: { type: 'string', description: 'Optional single pre-assigned member name.' },
+        assignees: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Member name(s) assigned to execute this Quest (woken automatically).',
+        },
+        reviewers: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Member name(s) and/or "human" designated to verify & sign off before completion.',
+        },
         depends_on: {
           type: 'array',
           items: { type: 'integer' },
           description: 'Optional list of dependency task IDs.',
+        },
+        wake: {
+          type: 'boolean',
+          default: true,
+          description: 'Automatically wake assigned AI members (default true).',
         },
       },
     },
@@ -247,7 +268,7 @@ export const SWARM_MCP_TOOLS = [
   {
     name: 'task_claim',
     description:
-      'Atomically claim an unclaimed pending task so no two peers work on the same task.',
+      'Atomically claim an unclaimed pending Quest so no two peers duplicate the same work.',
     inputSchema: {
       type: 'object',
       required: ['task_id'],
@@ -257,14 +278,45 @@ export const SWARM_MCP_TOOLS = [
     },
   },
   {
+    name: 'task_submit',
+    description:
+      'Submit completed Quest deliverables for review. Runs the project verify command automatically if set, then wakes designated reviewers (or settles immediately if no reviewers).',
+    inputSchema: {
+      type: 'object',
+      required: ['task_id', 'summary'],
+      properties: {
+        task_id: { type: 'integer' },
+        summary: { type: 'string', description: 'Concise summary of deliverables, key files, and test evidence.' },
+        skip_verify: { type: 'boolean', default: false },
+      },
+    },
+  },
+  {
+    name: 'task_review',
+    description:
+      'Sign off on a submitted Quest as a designated reviewer ("approve" or "reject"). Rejections automatically return the Quest to assignees; full consensus reports cleanly to the issuer/human.',
+    inputSchema: {
+      type: 'object',
+      required: ['task_id', 'decision'],
+      properties: {
+        task_id: { type: 'integer' },
+        decision: { type: 'string', enum: ['approve', 'reject'] },
+        note: { type: 'string', description: 'Concise approval note or concrete actionable fix list on reject.' },
+      },
+    },
+  },
+  {
     name: 'task_update',
-    description: 'Update the status or result summary of a shared task.',
+    description: 'Update the status, assignees, reviewers, or result summary of a shared Quest.',
     inputSchema: {
       type: 'object',
       required: ['task_id', 'status'],
       properties: {
         task_id: { type: 'integer' },
-        status: { type: 'string', enum: ['pending', 'in_progress', 'done', 'blocked'] },
+        status: { type: 'string', enum: ['pending', 'in_progress', 'in_review', 'done', 'blocked'] },
+        assignees: { type: 'array', items: { type: 'string' } },
+        reviewers: { type: 'array', items: { type: 'string' } },
+        acceptance_criteria: { type: 'string' },
         result: { type: 'string', description: 'Concise outcome or blocker reason.' },
       },
     },
@@ -395,11 +447,61 @@ async function fetchLiveHubJson(hubUrl, method, pathname, body = undefined) {
   return data;
 }
 
+function listEffectiveProjectsForMcp(store) {
+  const explicit = store.listLinkedProjects();
+  const policy = store.getSwarmState().crossProjectAccess || 'off';
+  if (policy === 'off') return explicit;
+
+  const selfRoot = path.resolve(store.paths.projectRoot);
+  const byPath = new Map();
+  for (const l of explicit) {
+    byPath.set(path.resolve(l.path), { ...l, auto: false });
+  }
+  const usedAliases = new Set([...byPath.values()].map((x) => x.alias.toLowerCase()));
+  for (const item of [...listRunningProjects(), ...listRecentProjects()]) {
+    const p = item?.projectRoot ? path.resolve(String(item.projectRoot)) : null;
+    if (!p || p === selfRoot) continue;
+    if (byPath.has(p)) {
+      const cur = byPath.get(p);
+      if (policy === 'rw' && cur.mode !== 'rw') byPath.set(p, { ...cur, mode: 'rw' });
+      continue;
+    }
+    let alias =
+      String(item.name || path.basename(p) || 'project')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '-')
+        .replace(/^-+|-+$/g, '') || 'project';
+    if (usedAliases.has(alias)) {
+      alias = `${alias}-${crypto.createHash('sha1').update(p).digest('hex').slice(0, 4)}`;
+    }
+    usedAliases.add(alias);
+    byPath.set(p, { alias, path: p, mode: policy, auto: true });
+  }
+  return [...byPath.values()];
+}
+
+function resolveEffectiveProject(store, aliasOrPath) {
+  const direct = store.getLinkedProject(aliasOrPath);
+  const policy = store.getSwarmState().crossProjectAccess || 'off';
+  if (direct) {
+    if (policy === 'rw' && direct.mode !== 'rw') return { ...direct, mode: 'rw' };
+    return direct;
+  }
+  if (policy === 'off') return null;
+  const raw = String(aliasOrPath || '').trim();
+  if (!raw) return null;
+  const lower = raw.toLowerCase();
+  const abs = path.resolve(raw);
+  const all = listEffectiveProjectsForMcp(store);
+  return all.find((p) => p.alias.toLowerCase() === lower || path.resolve(p.path) === abs) || null;
+}
+
 async function handleProjectRead({ args, store }) {
-  const linked = store.getLinkedProject(args.project);
+  const linked = resolveEffectiveProject(store, args.project);
   if (!linked) {
     throw new Error(
-      `Cross-project access denied: "${args.project}" is not linked. Ask the human to run \`swarmit link <path> --ro|--rw\`.`
+      `Cross-project access denied: "${args.project}" is not linked or authorized. Enable Cross-Project Access in Settings (⚙) or run \`swarmit link <path> --ro|--rw\`.`
     );
   }
   const live = findRunningProject(linked.path);
@@ -469,15 +571,15 @@ async function handleProjectRead({ args, store }) {
 }
 
 async function handleProjectWrite({ args, store, actorName, actorEngine, identity }) {
-  const linked = store.getLinkedProject(args.project);
+  const linked = resolveEffectiveProject(store, args.project);
   if (!linked) {
     throw new Error(
-      `Cross-project write denied: "${args.project}" is not linked. Ask the human to run \`swarmit link <path> --rw\`.`
+      `Cross-project write denied: "${args.project}" is not linked or authorized. Enable Cross-Project Read/Write in Settings (⚙) or run \`swarmit link <path> --rw\`.`
     );
   }
   if (linked.mode !== 'rw') {
     throw new Error(
-      `Cross-project write denied: "${linked.alias}" is linked read-only (ro). Ask the human to grant rw (\`swarmit link ${linked.path} --rw\`).`
+      `Cross-project write denied: "${linked.alias}" is authorized read-only (ro). Switch Cross-Project Access to Read/Write in Settings (⚙) or run \`swarmit link ${linked.path} --rw\`.`
     );
   }
 
@@ -780,25 +882,46 @@ export async function handleHubMcpRpc({ rpc, identity, store, dispatcher }) {
         break;
 
       case 'task_create':
-        data = {
-          task: store.createTask({
-            title: args.title,
-            description: args.description || '',
-            owner: args.owner || null,
-            dependsOn: args.depends_on || [],
-            createdBy: actorName,
-          }),
-        };
+        data = dispatcher.createQuest({
+          title: args.title,
+          description: args.description || '',
+          acceptanceCriteria: args.acceptance_criteria || '',
+          owner: args.owner || null,
+          assignees: args.assignees || null,
+          reviewers: args.reviewers || null,
+          dependsOn: args.depends_on || [],
+          createdBy: actorName,
+          wake: args.wake !== false,
+        });
         break;
 
       case 'task_claim':
         data = store.claimTask(args.task_id, actorName);
         break;
 
+      case 'task_submit':
+        data = await dispatcher.submitQuest(args.task_id, {
+          by: actorName,
+          summary: args.summary || '',
+          skipVerify: Boolean(args.skip_verify),
+        });
+        break;
+
+      case 'task_review':
+        data = dispatcher.reviewQuest(args.task_id, {
+          reviewer: actorName,
+          decision: args.decision,
+          note: args.note || '',
+        });
+        break;
+
       case 'task_update':
         data = {
           task: store.updateTask(args.task_id, {
             status: args.status,
+            assignees: args.assignees,
+            reviewers: args.reviewers,
+            acceptanceCriteria: args.acceptance_criteria,
             result: args.result,
           }),
         };
@@ -806,14 +929,18 @@ export async function handleHubMcpRpc({ rpc, identity, store, dispatcher }) {
 
       case 'project_list': {
         const running = listRunningProjects();
-        const links = store.listLinkedProjects().map((l) => {
-          const hit = running.find((r) => r.projectRoot === l.path);
+        const links = listEffectiveProjectsForMcp(store).map((l) => {
+          const hit = running.find((r) => path.resolve(r.projectRoot) === path.resolve(l.path));
           return {
             ...l,
             liveSwarm: hit ? { name: hit.name, url: hit.url } : null,
           };
         });
-        data = { currentProject: store.getSwarmState().swarmName, linkedProjects: links };
+        data = {
+          currentProject: store.getSwarmState().swarmName,
+          crossProjectAccess: store.getSwarmState().crossProjectAccess || 'off',
+          linkedProjects: links,
+        };
         break;
       }
 

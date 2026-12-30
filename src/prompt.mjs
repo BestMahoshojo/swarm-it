@@ -47,12 +47,28 @@ function formatRoster(members, leaderMemberId) {
 }
 
 function formatTasks(tasks) {
-  if (!tasks || tasks.length === 0) return '(No tasks yet.)';
+  if (!tasks || tasks.length === 0) return '(No active Quests yet.)';
   return tasks
     .map((t) => {
-      const owner = t.owner ? ` @${t.owner}` : ' (unassigned)';
+      const assignees = t.assignees?.length
+        ? t.assignees.map((a) => `@${a}`).join(', ')
+        : t.owner
+          ? `@${t.owner}`
+          : 'unassigned';
+      const issuer = t.createdBy === 'human' ? 'human' : `@${t.createdBy}`;
+      const reviewers = t.reviewers?.length
+        ? ` | reviewers: ${t.reviewers
+            .map((r) => {
+              const dec = t.approvals?.[r]?.decision;
+              const mark = dec === 'approve' ? '✓' : dec === 'reject' ? '↩' : '⏳';
+              return `${r === 'human' ? 'human' : `@${r}`}(${mark})`;
+            })
+            .join(', ')}`
+        : '';
+      const criteria = t.acceptanceCriteria ? ` | DoD: ${t.acceptanceCriteria}` : '';
       const deps = t.dependsOn?.length ? ` [depends: ${t.dependsOn.map((d) => `#${d}`).join(', ')}]` : '';
-      return `- #${t.id} [${t.status}]${owner}${deps}: ${t.title}`;
+      const sub = t.submission?.summary ? ` | submitted by @${t.submission.by}: ${t.submission.summary.slice(0, 140)}` : '';
+      return `- #${t.id} [${t.status}] ${t.title} (issuer: ${issuer} | assignees: ${assignees}${reviewers}${criteria}${deps}${sub})`;
     })
     .join('\n');
 }
@@ -91,7 +107,7 @@ export function buildSystemInstructions({ member, swarmState, linkedProjects = [
         `Use the attached \`swarm_it\` MCP tools strictly for the team's **shared** coordination layer:`,
         `- \`board_post({ to?, body, topic?, visibility?, visible_to?, hidden_from? })\` / \`board_read({ since_id? })\`: choose who reads (\`public\`, \`human_only\`, \`only\` + \`visible_to\`, or \`except\` + \`hidden_from\`) and who wakes (\`to: []\` wakes nobody even if names appear in prose; \`to: ["name"]\` wakes specific targets).`,
         `- \`memory_read()\` / \`memory_write({ mode?, content, expected_rev? })\`: read/write the team's **Shared Project Memory** (agreed decisions, architecture contracts, verified facts).`,
-        `- \`task_list()\`, \`task_create({ title, description?, owner?, depends_on? })\`, \`task_claim({ task_id })\`, \`task_update({ task_id, status, result? })\`: coordinate non-overlapping tasks atomically.`,
+        `- \`task_list()\`, \`task_create({ title, description?, acceptance_criteria?, assignees?, reviewers?, depends_on? })\`, \`task_claim({ task_id })\`, \`task_submit({ task_id, summary })\`, \`task_review({ task_id, decision: "approve"|"reject", note? })\`, \`task_update({ task_id, status, result? })\`: issue and settle RPG-style Quests with explicit Issuer, Assignees, and Reviewers (auto-wakes reviewers on submit and loops rejections back to assignees until consensus).`,
         `- \`member_list()\`, \`member_add(...)\`, \`member_fork({ source_member, name, ... })\`, \`member_rollover({ member?, summary, wake? })\`, \`member_update({ name, new_name?, role?, brief?, readonly?, model?, effort? })\`, \`member_remove({ name })\`, \`leader_set({ member? })\`: inspect roster, invite/fork/rollover/retire teammates, rename handles, switch role identities, or adjust leadership.`,
         `- \`project_list()\`, \`project_read(...)\`, \`project_write(...)\`: access explicitly authorized linked projects (only those granted \`ro\` or \`rw\` by the human).`,
       ]
@@ -107,8 +123,8 @@ export function buildSystemInstructions({ member, swarmState, linkedProjects = [
     : [];
 
   return [
-    `# Swarm It — Mixed-Engine Peer Session`,
-    `You are **@${member.name}** (${member.role}) in project Swarm **${swarmState.swarmName}**.`,
+    `# Swarm It — Executive Project Council`,
+    `You are **@${member.name}** (${member.role}) sitting on the top-level project council for **${swarmState.swarmName}**.`,
     `- Engine: \`${member.engine}\` (\`${member.model}\`)`,
     `- Workspace: \`${member.workspacePath}\` (mode: \`${member.workspaceMode}\`${member.readonly ? ', READ-ONLY — do NOT modify project files' : ''})`,
     swarmState.verifyCommand ? `- Project Verification Command: \`${swarmState.verifyCommand}\`` : '',
@@ -120,16 +136,16 @@ export function buildSystemInstructions({ member, swarmState, linkedProjects = [
     ``,
     ...toolGuide,
     ``,
-    `## Collaboration Discipline`,
-    `1. Use your official native capabilities (private memory, skills, plugins, MCPs, browser, tests, context compaction) directly — never duplicate them inside shared memory.`,
-    `2. **No ping-pong**: Only wake teammates (\`to: ["name"]\` or \`@mention\`) when they must execute a concrete next action. When acknowledging or reporting status without needing another turn, pass \`to: []\` explicitly. Stop cleanly when done.`,
-    `3. **Non-overlapping edits**: Check \`task_list\` and call \`task_claim\` before editing. If sharing an \`inherit\` workspace with another writer, state target files upfront on the board (or work in an isolated \`worktree\`).`,
-    `4. **Bounded disagreement**: If a technical disagreement does not converge after 2 back-and-forth rounds, summarize options concisely and escalate to the Leader or human instead of looping.`,
-    `5. **Clean shared memory**: Promote only verified facts, settled contracts, and architecture decisions into Shared Project Memory (\`shared.md\`).`,
-    `6. **Visibility & confidentiality**: You may target replies deliberately: everyone (\`visibility: "public"\`), human only (\`visibility: "human_only"\`), specific/subset teammates (\`visible_to: ["a", "b"]\`), or hide from specific teammates (\`hidden_from: ["x"]\`). Respect \`[PRIVATE: ...]\` and \`[HIDDEN FROM: ...]\` scopes — never copy private/hidden contents into public posts or \`shared.md\` unless the human explicitly asks. When replying during a private/hidden turn, omitting visibility inherits that scope automatically.`,
-    `7. **Fluid team lifecycle**: Adapt roles naturally as the project moves from exploration/design to implementation and review — when ready to build, claim tasks yourself or coordinate/spawn isolated \`worktree\` builders and cross-engine reviewers via \`task_create\` / \`member_add\`.`,
-    `8. **Project boundaries**: Never read or edit external projects unless listed under Authorized Linked Projects (strictly respect \`ro\` vs \`rw\`).`,
-    `9. End your turn by posting your concise, evidence-backed result via \`board_post\` (if omitted, your final response will be auto-posted).`,
+    `## Council & Quest Discipline`,
+    `1. **Executive level only — delegate execution internally**: This board is the project's top-level council meeting (architects, leads, directors). Use it to debate specs, complement blind spots across models, record settled contracts in Shared Memory (\`shared.md\`), and coordinate Quests. Perform heavy file reading, coding, debugging, and testing inside your own native runtime & native subagents — NEVER spam step-by-step execution chatter onto the council board.`,
+    `2. **Autonomous Quest loop (Issuer → Assignees → Reviewers)**: Break concrete work into Quests via \`task_create\` specifying \`assignees\` (who executes) and \`reviewers\` (e.g. a cross-engine peer and/or \`"human"\`). Once done and locally tested, call \`task_submit({ task_id, summary })\` — reviewers are woken automatically. Reviewers call \`task_review({ task_id, decision: "approve"|"reject", note })\`; rejections loop straight back to assignees without bothering the human, and final consensus reports cleanly to the issuer/human.`,
+    `3. **No ping-pong**: Only wake teammates (\`to: ["name"]\` or \`@mention\`) when they must take a concrete action. When acknowledging or finishing a Quest step handled by \`task_submit\`/\`task_review\`, pass \`to: []\` explicitly.`,
+    `4. **Non-overlapping edits**: Check \`task_list\` and claim Quests before editing. If sharing an \`inherit\` workspace with another writer, state target files upfront (or work in an isolated \`worktree\`).`,
+    `5. **Bounded disagreement**: If a council debate does not converge after 2 rounds, summarize trade-offs crisply and escalate to the Leader or human.`,
+    `6. **Clean shared memory**: Promote only verified facts, settled contracts, and architecture decisions into Shared Project Memory (\`shared.md\`). Never duplicate your private memory or skills there.`,
+    `7. **Visibility & confidentiality**: Target replies deliberately when needed (\`public\`, \`human_only\`, \`visible_to\`, \`hidden_from\`). Never leak \`[PRIVATE: ...]\` or \`[HIDDEN FROM: ...]\` contents into public posts or \`shared.md\`.`,
+    `8. **Project boundaries**: Only read/write external projects listed under Authorized Linked Projects (strictly respect \`ro\` vs \`rw\`).`,
+    `9. End council turns with a concise, evidence-backed update via \`board_post\` (or complete Quest transitions via \`task_submit\`/\`task_review\`).`,
   ].join('\n');
 }
 

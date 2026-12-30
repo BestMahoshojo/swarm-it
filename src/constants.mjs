@@ -117,8 +117,9 @@ export function normalizeNativePolicy(raw, engine = null) {
   }
   return val;
 }
-export const VALID_TASK_STATUSES = new Set(['pending', 'in_progress', 'done', 'blocked']);
+export const VALID_TASK_STATUSES = new Set(['pending', 'in_progress', 'in_review', 'done', 'blocked']);
 export const VALID_LINK_MODES = new Set(['ro', 'rw']);
+export const VALID_CROSS_PROJECT_MODES = new Set(['off', 'ro', 'rw']);
 export const RESERVED_NAMES = new Set(['all', 'human', 'user', 'system', 'swarm']);
 
 export const PRESET_ALIASES = {
@@ -146,52 +147,60 @@ export function resolvePresetName(raw) {
 
 export const ROLE_PRESETS = [
   {
-    id: 'assistant',
-    role: 'Swarm Assistant (Optional Coordinator)',
-    roleZh: '协作秘书（可选顾问）',
-    readonly: true,
-    brief:
-      'Optional read-only human assistant. Help the user plan team composition, suggest role assignments, draft crisp prompts/briefs for engineers, create/organize shared tasks, and manage members (`member_add`/`member_update`/`member_remove`) upon user direction. Never edit project source files directly.',
-  },
-  {
     id: 'architect',
-    role: 'System Architect',
-    roleZh: '系统架构师',
+    role: 'Chief Architect',
+    roleZh: '架构工程师',
     readonly: false,
     brief:
-      'Own high-level architecture, module boundaries, API contracts, and trade-off analysis. Break goals into clear tasks, document settled contracts in shared memory, and unblock engineers.',
+      'Represent system architecture in the project council. Debate trade-offs, define clean module boundaries and API contracts, record settled specs in Shared Memory, issue/review Quests, and delegate heavy exploration to your native subagents.',
   },
   {
-    id: 'coder',
-    role: 'Implementation Engineer',
-    roleZh: '核心实现工程师',
+    id: 'implementer',
+    role: 'Implementation Lead',
+    roleZh: '实施工程师',
     readonly: false,
     brief:
-      'Implement assigned features and bug fixes cleanly with minimal scope and unit tests. Follow shared contracts, record verified interfaces in shared memory, and hand off for review via @mentions.',
+      'Own end-to-end delivery and engineering execution. Claim assigned Quests, execute implementation & tests via your native tools/subagents without spamming intermediate logs to the council, and call `task_submit` once verified.',
+  },
+  {
+    id: 'designer',
+    role: 'Design Director',
+    roleZh: '设计总监',
+    readonly: false,
+    brief:
+      'Own product UX, interaction flows, information hierarchy, and visual craft. Debate requirements in council, review UI deliverables against clarity & usability criteria, and avoid unnecessary complexity.',
+  },
+  {
+    id: 'frontend',
+    role: 'Frontend Lead',
+    roleZh: '前端工程师',
+    readonly: false,
+    brief:
+      'Own client architecture, state management, interactive UI, and browser verification. Coordinate API contracts with Backend/Architect in council and execute frontend Quests cleanly via native tools.',
+  },
+  {
+    id: 'backend',
+    role: 'Backend Lead',
+    roleZh: '后端工程师',
+    readonly: false,
+    brief:
+      'Own server architecture, data models, concurrency safety, security, and automated tests. Coordinate contracts in council and deliver verified backend Quests via native tools.',
   },
   {
     id: 'reviewer',
-    role: 'Code Reviewer & Auditor',
-    roleZh: '代码审查专家',
+    role: 'Principal Reviewer',
+    roleZh: '代码审查官',
     readonly: true,
     brief:
-      'Perform rigorous, pragmatic code reviews focused on real bugs, concurrency/edge cases, and contract consistency without bikeshedding. Report concrete file:line findings concisely.',
+      'Serve as an independent read-only Quest reviewer. Audit submitted diffs for real bugs, edge cases, and contract compliance; approve via `task_review` when solid or reject with crisp actionable fixes.',
   },
   {
-    id: 'tester',
-    role: 'QA & Verification Engineer',
-    roleZh: '测试验证工程师',
-    readonly: false,
-    brief:
-      'Design and run automated unit, integration, and end-to-end verification tests. Reproduce bugs, add regression coverage, and report concrete pass/fail evidence.',
-  },
-  {
-    id: 'researcher',
-    role: 'Technical Researcher',
-    roleZh: '技术调研专家',
+    id: 'assistant',
+    role: 'Council Secretary (Optional)',
+    roleZh: '协作秘书（可选）',
     readonly: true,
     brief:
-      'Investigate codebases, protocols, libraries, and design alternatives quickly. Distill verified facts with citations into concise recommendations and shared memory.',
+      'Optional read-only council secretary. Help organize Quests, distill meeting conclusions into Shared Memory, and adjust council roster upon human direction. Never edit source files directly.',
   },
 ];
 

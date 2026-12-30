@@ -11,6 +11,7 @@ import {
   resolveTurnReplyScope,
 } from './constants.mjs';
 import { buildSystemInstructions, buildTurnPrompt } from './prompt.mjs';
+import { listRecentProjects, listRunningProjects } from './registry.mjs';
 import { RuntimeManager } from './runtime/index.mjs';
 import {
   createMemberWorktree,
@@ -574,7 +575,7 @@ export class SwarmDispatcher {
     }
 
     const swarmState = this.store.getSwarmState();
-    const linkedProjects = this.store.listLinkedProjects();
+    const linkedProjects = this.listEffectiveLinkedProjects();
     const rwLinkedPaths = linkedProjects.filter((l) => l.mode === 'rw').map((l) => l.path);
     const hubUrl = this.hubUrlProvider();
     const childPath = `${BIN_DIR}${path.delimiter}${process.env.PATH || ''}`;
@@ -876,6 +877,340 @@ export class SwarmDispatcher {
     return { round, post: res.post, wokeMembers: res.wokeMembers };
   }
 
+  /**
+   * Combine explicitly linked projects with auto-authorized Swarm projects
+   * when `crossProjectAccess` is enabled (`ro` or `rw`) in Settings.
+   */
+  listEffectiveLinkedProjects() {
+    const explicit = this.store.listLinkedProjects();
+    const policy = this.store.getSwarmState().crossProjectAccess || 'off';
+    if (policy === 'off') return explicit;
+
+    const byPath = new Map();
+    const selfRoot = path.resolve(this.store.paths.projectRoot);
+    for (const l of explicit) {
+      byPath.set(path.resolve(l.path), { ...l, auto: false });
+    }
+    const candidates = [...listRunningProjects(), ...listRecentProjects()];
+    const usedAliases = new Set([...byPath.values()].map((x) => x.alias.toLowerCase()));
+    for (const item of candidates) {
+      const p = item?.projectRoot ? path.resolve(String(item.projectRoot)) : null;
+      if (!p || p === selfRoot) continue;
+      if (byPath.has(p)) {
+        const cur = byPath.get(p);
+        if (policy === 'rw' && cur.mode !== 'rw') {
+          byPath.set(p, { ...cur, mode: 'rw' });
+        }
+        continue;
+      }
+      let alias = String(item.name || path.basename(p) || 'project')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '-')
+        .replace(/^-+|-+$/g, '') || 'project';
+      if (usedAliases.has(alias)) {
+        alias = `${alias}-${crypto.createHash('sha1').update(p).digest('hex').slice(0, 4)}`;
+      }
+      usedAliases.add(alias);
+      byPath.set(p, { alias, path: p, mode: policy, auto: true, createdAt: item.lastOpenedAt || item.startedAt || null });
+    }
+    return [...byPath.values()];
+  }
+
+  _wakeMembersQuietly(names, reason, { fromHuman = false, exclude = null } = {}) {
+    const woke = [];
+    const ex = exclude ? String(exclude).toLowerCase() : null;
+    for (const raw of names || []) {
+      const clean = String(raw || '').trim().replace(/^@+/, '').toLowerCase();
+      if (!clean || clean === 'human' || clean === 'system' || clean === ex) continue;
+      const m = this.store.getMember(clean);
+      if (!m || m.status === 'killed' || m.status === 'paused') continue;
+      this.store.updateMember(clean, {
+        pendingWake: true,
+        wakeReason: reason,
+        wakeFromHuman: fromHuman,
+      });
+      woke.push(clean);
+    }
+    if (woke.length > 0) this.schedule();
+    return woke;
+  }
+
+  _buildDeliveryMetaForMember(memberName, task, verify = null) {
+    if (!memberName || memberName === 'human') return null;
+    const member = this.store.getMember(memberName);
+    if (!member || member.workspaceMode !== 'worktree') return null;
+    const wtSummary = summarizeWorktreeChanges(member.workspacePath, member.baseCommit);
+    if (!wtSummary.hasChanges) return null;
+    return {
+      memberName: member.name,
+      engine: member.engine,
+      branch: wtSummary.branch || member.branchName || null,
+      fileCount: wtSummary.fileCount,
+      additions: wtSummary.additions,
+      deletions: wtSummary.deletions,
+      files: wtSummary.files.slice(0, 8),
+      commitsAhead: wtSummary.commitsAhead,
+      dirty: wtSummary.dirty,
+      taskId: task?.id ?? null,
+      taskTitle: task?.title ?? null,
+      verifyCommand: this.store.getSwarmState().verifyCommand || '',
+      verify: verify || null,
+      merged: false,
+    };
+  }
+
+  /**
+   * Create a Quest with Issuer (`createdBy`), Assignees (`assignees`), and Reviewers (`reviewers`).
+   * Logs a clean system notification (routed to the Notifications tab) and automatically wakes AI assignees.
+   */
+  createQuest({
+    title,
+    description = '',
+    acceptanceCriteria = '',
+    owner = null,
+    assignees = null,
+    reviewers = null,
+    dependsOn = [],
+    createdBy = 'human',
+    wake = true,
+  }) {
+    const task = this.store.createTask({
+      title,
+      description,
+      acceptanceCriteria,
+      owner,
+      assignees,
+      reviewers,
+      dependsOn,
+      createdBy,
+    });
+    const assigneesText = task.assignees.length ? task.assignees.map((n) => `@${n}`).join(', ') : '待认领';
+    const reviewersText = task.reviewers.length
+      ? task.reviewers.map((n) => (n === 'human' ? '人类' : `@${n}`)).join(', ')
+      : '无指定验收人';
+    this.store.addPost({
+      author: 'system',
+      authorEngine: 'system',
+      body: `新悬赏 #${task.id}「${task.title}」· 委托人: ${task.createdBy === 'human' ? '人类' : `@${task.createdBy}`} · 执行: ${assigneesText} · 验收: ${reviewersText}`,
+      topic: 'quest',
+      kind: 'system',
+    });
+    const wokeMembers =
+      wake !== false && task.assignees.length
+        ? this._wakeMembersQuietly(
+            task.assignees,
+            `Assigned Quest #${task.id}: ${task.title}`,
+            { fromHuman: createdBy === 'human', exclude: createdBy }
+          )
+        : [];
+    return { task, wokeMembers };
+  }
+
+  /**
+   * Assignee submits Quest deliverable. Runs project verifyCommand automatically first if set;
+   * fails fast back to assignee without bothering reviewers on test failure.
+   */
+  async submitQuest(taskId, { by = 'human', summary = '', skipVerify = false } = {}) {
+    const existing = this.store.getTask(taskId);
+    if (!existing) throw new Error(`Task #${taskId} not found.`);
+    const actor = String(by || 'human').trim().replace(/^@+/, '').toLowerCase();
+    const submitterMember = actor !== 'human' ? this.store.getMember(actor) : null;
+    const swarmState = this.store.getSwarmState();
+
+    let verify = null;
+    if (!skipVerify && swarmState.verifyCommand && submitterMember?.workspacePath) {
+      verify = await runWorktreeVerification(submitterMember.workspacePath, swarmState.verifyCommand);
+      if (!verify.ok) {
+        return {
+          ok: false,
+          submitted: false,
+          verify,
+          task: existing,
+          message: `Verification command failed (exit ${verify.exitCode}). Fix issues locally before submitting Quest #${taskId} for review.`,
+        };
+      }
+    }
+
+    const { task, outcome } = this.store.submitTask(taskId, {
+      by: actor,
+      summary,
+      branch: submitterMember?.branchName || null,
+      worktreePath: submitterMember?.workspacePath || null,
+      verify,
+    });
+
+    const aiReviewers = task.reviewers.filter((r) => r !== 'human');
+    let wokeMembers = [];
+    let councilPost = null;
+
+    if (outcome === 'in_review' && aiReviewers.length > 0) {
+      this.store.addPost({
+        author: 'system',
+        authorEngine: 'system',
+        body: `任务 #${task.id}「${task.title}」已由 @${actor} 提交验收，自动通知验收人：${aiReviewers.map((r) => `@${r}`).join(', ')}`,
+        topic: 'quest',
+        kind: 'system',
+      });
+      wokeMembers = this._wakeMembersQuietly(
+        aiReviewers,
+        `Review Quest #${task.id}: ${task.title}`,
+        { fromHuman: false, exclude: actor }
+      );
+    } else if (outcome === 'in_review' && task.reviewers.includes('human')) {
+      const delivery = this._buildDeliveryMetaForMember(actor, task, verify);
+      const bodyLines = [
+        `**任务 #${task.id} 已提交，待你终审**：${task.title}`,
+        summary ? summary : '',
+        verify?.ok ? `✓ 自动验证通过（${(verify.durationMs / 1000).toFixed(1)}s）` : '',
+      ].filter(Boolean);
+      const postRes = this.store.addPost({
+        author: actor,
+        authorEngine: submitterMember?.engine || 'human',
+        mentions: [],
+        body: bodyLines.join('\n\n'),
+        topic: 'quest',
+        kind: 'chat',
+        isHuman: false,
+      });
+      councilPost = postRes.post;
+      if (delivery && councilPost) {
+        councilPost = this.store.updatePostMeta(councilPost.id, { delivery });
+      }
+    } else if (outcome === 'done') {
+      const delivery = this._buildDeliveryMetaForMember(actor, task, verify);
+      if (task.createdBy === 'human' || delivery) {
+        const postRes = this.store.addPost({
+          author: actor,
+          authorEngine: submitterMember?.engine || 'human',
+          mentions: [],
+          body: [`**任务 #${task.id} 已完成**：${task.title}`, summary].filter(Boolean).join('\n\n'),
+          topic: 'quest',
+          kind: 'chat',
+          isHuman: false,
+        });
+        councilPost = postRes.post;
+        if (delivery && councilPost) {
+          councilPost = this.store.updatePostMeta(councilPost.id, { delivery });
+        }
+      } else {
+        this.store.addPost({
+          author: 'system',
+          authorEngine: 'system',
+          body: `任务 #${task.id}「${task.title}」已由 @${actor} 完成并回告委托人 @${task.createdBy}`,
+          topic: 'quest',
+          kind: 'system',
+        });
+        wokeMembers = this._wakeMembersQuietly(
+          [task.createdBy],
+          `Quest #${task.id} completed by @${actor}`,
+          { fromHuman: false, exclude: actor }
+        );
+      }
+    }
+
+    return { ok: true, submitted: true, outcome, task, verify, wokeMembers, councilPost };
+  }
+
+  /**
+   * Reviewer approves or rejects a Quest deliverable.
+   * - `reject` sends Quest back to `in_progress` and auto-wakes assignees quietly.
+   * - Full AI consensus posts one concise executive summary (+ Delivery Card) to the council board.
+   */
+  reviewQuest(taskId, { reviewer = 'human', decision = 'approve', note = '' } = {}) {
+    const cleanReviewer = String(reviewer || 'human').trim().replace(/^@+/, '').toLowerCase();
+    const { task, outcome } = this.store.reviewTask(taskId, {
+      reviewer: cleanReviewer,
+      decision,
+      note,
+    });
+
+    let wokeMembers = [];
+    let councilPost = null;
+    const revLabel = cleanReviewer === 'human' ? '人类' : `@${cleanReviewer}`;
+
+    if (outcome === 'rejected') {
+      this.store.addPost({
+        author: 'system',
+        authorEngine: 'system',
+        body: `任务 #${task.id}「${task.title}」被 ${revLabel} 打回修改（第 ${task.revisionCount} 轮）${note ? `：${note}` : ''}`,
+        topic: 'quest',
+        kind: 'system',
+      });
+      wokeMembers = this._wakeMembersQuietly(
+        task.assignees,
+        `Quest #${task.id} rejected by ${revLabel}: ${note || 'please revise'}`,
+        { fromHuman: cleanReviewer === 'human', exclude: cleanReviewer }
+      );
+    } else if (outcome === 'consensus_done' || outcome === 'ai_consensus_human_pending') {
+      const submitter = task.submission?.by || task.owner || cleanReviewer;
+      const delivery = this._buildDeliveryMetaForMember(submitter, task, task.submission?.verify || null);
+      const revLines = task.reviewers
+        .filter((r) => task.approvals?.[r]?.decision === 'approve')
+        .map((r) => {
+          const n = task.approvals[r]?.note;
+          const who = r === 'human' ? '人类' : `@${r}`;
+          return n ? `- ${who} ✓：${n}` : `- ${who} ✓`;
+        });
+      const headline =
+        outcome === 'consensus_done'
+          ? `**任务 #${task.id} 验收达成一致 · 已完成**：${task.title}`
+          : `**任务 #${task.id} AI 验收已全票通过 · 待你终审**：${task.title}`;
+      const shouldPostToCouncil =
+        outcome === 'ai_consensus_human_pending' ||
+        task.createdBy === 'human' ||
+        task.reviewers.includes('human') ||
+        Boolean(delivery);
+
+      if (shouldPostToCouncil) {
+        const revMember = cleanReviewer !== 'human' ? this.store.getMember(cleanReviewer) : null;
+        const postAuthor = revMember ? revMember.name : submitter !== 'human' ? submitter : 'system';
+        const postAuthorMember = postAuthor !== 'system' ? this.store.getMember(postAuthor) : null;
+        const bodyParts = [
+          headline,
+          task.submission?.summary ? `交付摘要：${task.submission.summary}` : '',
+          revLines.length ? `验收签字：\n${revLines.join('\n')}` : '',
+        ].filter(Boolean);
+        const postRes = this.store.addPost({
+          author: postAuthor,
+          authorEngine: postAuthorMember?.engine || 'system',
+          mentions: [],
+          body: bodyParts.join('\n\n'),
+          topic: 'quest',
+          kind: postAuthor === 'system' ? 'system' : 'chat',
+          isHuman: false,
+        });
+        councilPost = postRes.post;
+        if (delivery && councilPost) {
+          councilPost = this.store.updatePostMeta(councilPost.id, { delivery });
+        }
+      } else {
+        this.store.addPost({
+          author: 'system',
+          authorEngine: 'system',
+          body: `任务 #${task.id}「${task.title}」全部验收通过，自动回告委托人 @${task.createdBy}`,
+          topic: 'quest',
+          kind: 'system',
+        });
+        wokeMembers = this._wakeMembersQuietly(
+          [task.createdBy],
+          `Quest #${task.id} reached review consensus`,
+          { fromHuman: false, exclude: cleanReviewer }
+        );
+      }
+    } else {
+      this.store.addPost({
+        author: 'system',
+        authorEngine: 'system',
+        body: `${revLabel} 已签字通过任务 #${task.id}「${task.title}」，等待其余验收人确认`,
+        topic: 'quest',
+        kind: 'system',
+      });
+    }
+
+    return { ok: true, outcome, task, wokeMembers, councilPost };
+  }
+
   abortMemberTurn(name) {
     const clean = String(name || '').replace(/^@+/, '').toLowerCase();
     this._cancelPendingApprovalsForMember(clean);
@@ -1034,7 +1369,7 @@ export class SwarmDispatcher {
     const sharedMemory = this.store.getSharedMemory();
     const roster = this.store.listMembers({ includeKilled: false });
     const tasks = this.store.listTasks();
-    const linkedProjects = this.store.listLinkedProjects();
+    const linkedProjects = this.listEffectiveLinkedProjects();
     const swarmState = this.store.getSwarmState();
     const isPersistent = this.runtimeManager.usesPersistent(member.engine);
     const isFirstTurn = !member.sessionId;

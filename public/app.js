@@ -28,9 +28,11 @@ const state = {
   composerScope: { mode: 'public', targets: [], sticky: false, blind: false },
   scopePopoverOpen: false,
   boardViewerFilter: 'all', // 'all' | 'public' | 'member:<name>'
-  feedFilter: 'all', // 'all' | 'work'
-  hideSystemPosts: false,
-  dispatchAsTask: false,
+  activeRightTab: 'tasks',
+  unreadNotifCount: 0,
+  questDraftAssignees: [],
+  questDraftReviewers: [],
+  rejectingTaskId: null,
   suggestedModels: { agy: [], codex: [] },
   git: { isGitRepo: false, hasCommits: false, currentBranch: null },
   activities: {},
@@ -854,17 +856,7 @@ function renderBoardTopStrip() {
     warnPill.classList.add('hidden');
   }
 
-  const filterBar = $('board-feed-filters');
-  const showFilterBar = state.posts.length > 0;
-  if (filterBar) {
-    filterBar.classList.toggle('hidden', !showFilterBar);
-    filterBar.querySelectorAll('[data-feed-filter]').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.feedFilter === state.feedFilter);
-    });
-    $('btn-hide-system')?.classList.toggle('active', state.hideSystemPosts);
-  }
-
-  strip.classList.toggle('hidden', !showFilterBar && !showViewerBar && inheritWriters.length < 2);
+  strip.classList.toggle('hidden', !showViewerBar && inheritWriters.length < 2);
 }
 
 function shortPolicyLabel(engine, policyId) {
@@ -960,18 +952,10 @@ function extractDraftMentions(text) {
 
 function renderComposerRouteHint() {
   const routeHint = $('composer-route-hint');
-  const taskBtn = $('btn-task-mode');
-  if (taskBtn) {
-    taskBtn.classList.toggle('active', state.dispatchAsTask);
-  }
   if (!routeHint || !state.swarm) return;
   const { mode, targets, blind } = state.composerScope;
   if (blind) {
     routeHint.textContent = t('routeBlindHint');
-    return;
-  }
-  if (state.dispatchAsTask) {
-    routeHint.textContent = t('routeTaskHint');
     return;
   }
   const draft = $('composer-input')?.value || '';
@@ -1184,6 +1168,7 @@ function renderRoster() {
 
   renderTopbar();
   renderMemberSelects();
+  renderQuestPickers();
   renderLiveActivityBar();
 }
 
@@ -1460,28 +1445,62 @@ function renderBlindPromptBarHtml(post) {
   `;
 }
 
+function isSystemNotificationPost(p) {
+  return Boolean(p && (p.authorEngine === 'system' || p.kind === 'system' || p.kind === 'brief'));
+}
+
+function renderNotifications() {
+  const list = $('notifications-list');
+  const badge = $('notif-badge');
+  const countMeta = $('notif-count-meta');
+  const sysPosts = state.posts.filter(isSystemNotificationPost);
+
+  if (countMeta) countMeta.textContent = String(sysPosts.length);
+  if (badge) {
+    const unread = state.activeRightTab === 'notifications' ? 0 : state.unreadNotifCount;
+    badge.textContent = unread > 99 ? '99+' : String(unread);
+    badge.classList.toggle('hidden', unread <= 0);
+  }
+  if (!list) return;
+  if (!sysPosts.length) {
+    list.innerHTML = `<p class="muted small">${escapeHtml(t('notifEmpty'))}</p>`;
+    return;
+  }
+  const topicLabel = (topic) => {
+    if (!topic) return 'sys';
+    const mapZh = { quest: '任务', roster: '成员', rollover: '换血', git: 'Git', leadership: '主导', error: '错误', steer: '纠偏' };
+    return state.lang === 'zh' ? mapZh[topic] || topic : topic;
+  };
+  list.innerHTML = [...sysPosts]
+    .reverse()
+    .slice(0, 120)
+    .map((p) => {
+      const isErr = p.topic === 'error';
+      return `
+        <div class="notif-item${isErr ? ' notif-error' : ''}">
+          <div class="notif-head">
+            <span class="pill pill-xs ${isErr ? 'pill-danger' : 'pill-muted'}">${escapeHtml(topicLabel(p.topic))}</span>
+            <span class="muted tiny">${escapeHtml(fmtTimeShort(p.createdAt))}</span>
+          </div>
+          <div class="notif-body">${inlineMd(escapeHtml(p.body))}</div>
+        </div>
+      `;
+    })
+    .join('');
+}
+
 function renderBoard({ scrollToBottom = false } = {}) {
   renderBoardTopStrip();
-  const visiblePosts = state.posts.filter((p) => {
+  renderNotifications();
+  const councilPosts = state.posts.filter((p) => !isSystemNotificationPost(p));
+  const visiblePosts = councilPosts.filter((p) => {
     if (state.boardViewerFilter === 'public' && (p.visibility || 'public') !== 'public') return false;
     if (state.boardViewerFilter.startsWith('member:')) {
       if (!canClientViewerSeePost(state.boardViewerFilter.slice(7), p)) return false;
     }
-    const isSys = p.authorEngine === 'system' || p.kind === 'system' || p.kind === 'brief';
-    if (state.hideSystemPosts && isSys) return false;
-    if (state.feedFilter === 'work') {
-      const hasWorkArtifact = Boolean(
-        p.meta?.delivery ||
-          p.meta?.blind ||
-          p.topic === 'cross-review' ||
-          p.topic === 'blind-critique' ||
-          p.topic === 'task'
-      );
-      if (!hasWorkArtifact) return false;
-    }
     return true;
   });
-  $('post-count').textContent = t('postsCount', { n: state.posts.length });
+  $('post-count').textContent = t('postsCount', { n: councilPosts.length });
   const feed = $('board-feed');
   const postsEl = $('board-posts') || feed;
   const nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 90;
@@ -1611,37 +1630,133 @@ function renderBoard({ scrollToBottom = false } = {}) {
   }
 }
 
+function renderQuestPickers() {
+  const assigneesBox = $('quest-assignees-chips');
+  const reviewersBox = $('quest-reviewers-chips');
+  if (!assigneesBox || !reviewersBox) return;
+  const alive = state.members.filter((m) => m.status !== 'killed');
+  const aliveSet = new Set(alive.map((m) => m.name));
+  state.questDraftAssignees = state.questDraftAssignees.filter((n) => aliveSet.has(n));
+  state.questDraftReviewers = state.questDraftReviewers.filter((n) => n === 'human' || aliveSet.has(n));
+
+  assigneesBox.innerHTML = alive.length
+    ? alive
+        .map((m) => {
+          const on = state.questDraftAssignees.includes(m.name);
+          return `<button type="button" class="quest-chip${on ? ' selected' : ''}" data-q-assignee="${escapeHtml(m.name)}">@${escapeHtml(m.name)}</button>`;
+        })
+        .join('')
+    : `<span class="tiny muted">${escapeHtml(t('unassigned'))}</span>`;
+
+  const revChoices = [
+    ...alive.map((m) => ({ id: m.name, label: `@${m.name}` })),
+    { id: 'human', label: t('questHuman') },
+  ];
+  reviewersBox.innerHTML = revChoices
+    .map((c) => {
+      const on = state.questDraftReviewers.includes(c.id);
+      return `<button type="button" class="quest-chip${on ? ' selected' : ''}" data-q-reviewer="${escapeHtml(c.id)}">${escapeHtml(c.label)}</button>`;
+    })
+    .join('');
+}
+
+function questStatusMeta(status) {
+  switch (status) {
+    case 'done':
+      return { cls: 'pill-ok', label: t('questStatusDone') };
+    case 'in_review':
+      return { cls: 'pill-warn', label: t('questStatusReview') };
+    case 'in_progress':
+      return { cls: 'pill-agy', label: t('questStatusProgress') };
+    case 'blocked':
+      return { cls: 'pill-danger', label: t('questStatusBlocked') };
+    default:
+      return { cls: 'pill-muted', label: t('questStatusPending') };
+  }
+}
+
 function renderTasks() {
+  renderQuestPickers();
   const list = $('tasks-list');
+  if (!list) return;
   list.innerHTML = '';
   if (!state.tasks.length) {
     list.innerHTML = `<p class="muted small">${escapeHtml(t('noTasks'))}</p>`;
     return;
   }
   for (const tsk of state.tasks) {
-    const pillClass =
-      tsk.status === 'done'
-        ? 'pill-ok'
-        : tsk.status === 'in_progress'
-          ? 'pill-agy'
-          : tsk.status === 'blocked'
-            ? 'pill-danger'
-            : 'pill-muted';
+    const stMeta = questStatusMeta(tsk.status);
+    const issuerLabel = tsk.createdBy === 'human' ? t('questHuman') : `@${tsk.createdBy}`;
+    const assignees = Array.isArray(tsk.assignees) && tsk.assignees.length
+      ? tsk.assignees
+      : tsk.owner
+        ? [tsk.owner]
+        : [];
+    const reviewers = Array.isArray(tsk.reviewers) ? tsk.reviewers : [];
+    const approvals = tsk.approvals && typeof tsk.approvals === 'object' ? tsk.approvals : {};
+    const revBadges = reviewers
+      .map((r) => {
+        const dec = approvals[r]?.decision;
+        const mark = dec === 'approve' ? ' ✓' : dec === 'reject' ? ' ↩' : ' ⏳';
+        const cls = dec === 'approve' ? 'quest-sign-ok' : dec === 'reject' ? 'quest-sign-rej' : '';
+        const who = r === 'human' ? t('questHuman') : `@${r}`;
+        return `<span class="quest-actor-chip ${cls}">${escapeHtml(who + mark)}</span>`;
+      })
+      .join('');
+    const isRejecting = state.rejectingTaskId === tsk.id;
+
     const card = document.createElement('div');
-    card.className = 'task-card';
+    card.className = `task-card quest-card status-${tsk.status}`;
     card.innerHTML = `
       <div class="task-head">
         <strong>#${tsk.id} ${escapeHtml(tsk.title)}</strong>
-        <span class="pill pill-xs ${pillClass}">${escapeHtml(tsk.status)}</span>
+        <div style="display:flex;align-items:center;gap:4px;flex-shrink:0">
+          ${tsk.revisionCount > 0 ? `<span class="pill pill-xs pill-muted">${escapeHtml(t('questRevisionTag', { n: tsk.revisionCount }))}</span>` : ''}
+          <span class="pill pill-xs ${stMeta.cls}">${escapeHtml(stMeta.label)}</span>
+        </div>
       </div>
-      <div class="muted tiny">${escapeHtml(
-        t('taskOwner', { owner: tsk.owner ? `@${tsk.owner}` : t('unassigned'), by: tsk.createdBy })
-      )}</div>
-      ${tsk.description ? `<div class="small">${escapeHtml(tsk.description)}</div>` : ''}
-      ${tsk.result ? `<div class="muted tiny">${escapeHtml(t('taskResult', { result: tsk.result }))}</div>` : ''}
+      <div class="quest-roles">
+        <div class="quest-role-row">
+          <span class="quest-role-k">${escapeHtml(t('questIssuer'))}</span>
+          <span class="quest-actor-chip">${escapeHtml(issuerLabel)}</span>
+        </div>
+        <div class="quest-role-row">
+          <span class="quest-role-k">${escapeHtml(t('questAssignees'))}</span>
+          <span class="quest-role-v">${
+            assignees.length
+              ? assignees.map((a) => `<span class="quest-actor-chip">@${escapeHtml(a)}</span>`).join('')
+              : `<span class="muted tiny">${escapeHtml(t('unassigned'))}</span>`
+          }</span>
+        </div>
+        ${
+          reviewers.length
+            ? `<div class="quest-role-row">
+                 <span class="quest-role-k">${escapeHtml(t('questReviewers'))}</span>
+                 <span class="quest-role-v">${revBadges}</span>
+               </div>`
+            : ''
+        }
+      </div>
+      ${tsk.acceptanceCriteria ? `<div class="quest-criteria">${escapeHtml(tsk.acceptanceCriteria)}</div>` : ''}
+      ${tsk.submission?.summary ? `<div class="muted tiny">${escapeHtml(tsk.submission.summary)}</div>` : tsk.result ? `<div class="muted tiny">${escapeHtml(t('taskResult', { result: tsk.result }))}</div>` : ''}
+      ${
+        isRejecting
+          ? `<form class="quest-reject-form" data-reject-form="${tsk.id}">
+               <input class="quest-reject-input" data-reject-input="${tsk.id}" placeholder="${escapeHtml(t('questRejectPlaceholder'))}" required />
+               <button type="submit" class="btn btn-danger btn-xs">${escapeHtml(t('questConfirmReject'))}</button>
+               <button type="button" class="btn btn-ghost btn-xs" data-reject-cancel="1">${escapeHtml(t('cancel'))}</button>
+             </form>`
+          : ''
+      }
       <div class="member-actions">
-        ${tsk.status !== 'done' ? `<button class="btn btn-secondary btn-xs" data-task-done="${tsk.id}">${escapeHtml(t('markDone'))}</button>` : ''}
-        ${tsk.status === 'done' ? `<button class="btn btn-ghost btn-xs" data-task-reopen="${tsk.id}">${escapeHtml(t('reopen'))}</button>` : ''}
+        ${
+          tsk.status === 'in_review'
+            ? `<button class="btn btn-primary btn-xs" data-task-approve="${tsk.id}">${escapeHtml(t('questApprove'))}</button>
+               <button class="btn btn-secondary btn-xs" data-task-reject="${tsk.id}">${escapeHtml(t('questReject'))}</button>`
+            : tsk.status !== 'done'
+              ? `<button class="btn btn-secondary btn-xs" data-task-done="${tsk.id}">${escapeHtml(t('markDone'))}</button>`
+              : `<button class="btn btn-ghost btn-xs" data-task-reopen="${tsk.id}">${escapeHtml(t('reopen'))}</button>`
+        }
       </div>
     `;
     list.appendChild(card);
@@ -1660,35 +1775,16 @@ function renderSharedMemory() {
 }
 
 function renderLinks() {
-  const datalist = $('running-project-paths');
-  const others = state.runningProjects.filter((p) => p.url !== (state.currentUrl || window.location.origin));
-  datalist.innerHTML = others
-    .map((p) => `<option value="${escapeHtml(p.projectRoot)}">${escapeHtml(p.name)} (${escapeHtml(p.url)})</option>`)
-    .join('');
-
   const list = $('links-list');
+  if (!list) return;
+  const datalist = $('running-project-paths');
+  if (datalist) {
+    const others = state.runningProjects.filter((p) => p.url !== (state.currentUrl || window.location.origin));
+    datalist.innerHTML = others
+      .map((p) => `<option value="${escapeHtml(p.projectRoot)}">${escapeHtml(p.name)} (${escapeHtml(p.url)})</option>`)
+      .join('');
+  }
   list.innerHTML = '';
-  if (!state.linkedProjects.length) {
-    list.innerHTML = `<p class="muted small">${t('noLinks')}</p>`;
-    return;
-  }
-  for (const l of state.linkedProjects) {
-    const live = state.runningProjects.find((p) => p.projectRoot === l.path);
-    const card = document.createElement('div');
-    card.className = 'task-card';
-    card.innerHTML = `
-      <div class="task-head">
-        <strong>${escapeHtml(l.alias)}</strong>
-        <span class="pill pill-xs ${l.mode === 'rw' ? 'pill-warn' : 'pill-agy'}">${escapeHtml(l.mode.toUpperCase())}</span>
-      </div>
-      <div class="muted tiny" style="font-family:var(--mono);word-break:break-all">${escapeHtml(l.path)}</div>
-      <div class="member-actions">
-        ${live ? `<a class="btn btn-secondary btn-xs" href="${escapeHtml(live.url)}" target="_blank" style="text-decoration:none">${escapeHtml(t('openSwarm'))}</a>` : ''}
-        <button class="btn btn-ghost btn-xs" data-unlink="${escapeHtml(l.alias)}">${escapeHtml(t('revoke'))}</button>
-      </div>
-    `;
-    list.appendChild(card);
-  }
 }
 
 function renderProjectsModal() {
@@ -1808,38 +1904,23 @@ async function loadDiff(memberName) {
 
 function renderTurns() {
   const list = $('turns-list');
+  if (!list) return;
   list.innerHTML = '';
-  if (!state.turns.length) {
-    list.innerHTML = `<p class="muted small">${escapeHtml(t('noTurns'))}</p>`;
-    return;
-  }
-  for (const tr of state.turns) {
-    const el = document.createElement('div');
-    el.className = 'turn-card';
-    const pillClass =
-      tr.status === 'completed' ? 'pill-ok' : tr.status === 'running' ? 'pill-agy' : 'pill-danger';
-    el.innerHTML = `
-      <div class="turn-head">
-        <strong>#${tr.id} @${escapeHtml(tr.memberName)}</strong>
-        <span class="pill pill-xs ${pillClass}">${escapeHtml(tr.status)}</span>
-      </div>
-      <div class="muted tiny">${fmtTime(tr.startedAt)} · tokens ${fmtTokens(tr.inputTokens)}/${fmtTokens(tr.outputTokens)} · explicit posts: ${tr.explicitPosts}</div>
-      ${tr.error ? `<div class="member-error">${escapeHtml(tr.error)}</div>` : ''}
-    `;
-    list.appendChild(el);
-  }
 }
 
 function switchTab(tabName) {
+  state.activeRightTab = tabName;
   document.querySelectorAll('.tab').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.tab === tabName);
   });
   document.querySelectorAll('.tab-pane').forEach((pane) => {
     pane.classList.toggle('active', pane.id === `tab-${tabName}`);
   });
-  if (tabName === 'links') refreshProjectsAndLinks();
   if (tabName === 'diff' && state.selectedDiffMember) loadDiff(state.selectedDiffMember);
-  if (tabName === 'turns') refreshTurns();
+  if (tabName === 'notifications') {
+    state.unreadNotifCount = 0;
+    renderNotifications();
+  }
 }
 
 function switchProjectModalTab(tab) {
@@ -2022,6 +2103,9 @@ function connectSse() {
     }
     if (!state.posts.some((p) => p.id === post.id)) {
       state.posts.push(post);
+      if (isSystemNotificationPost(post) && state.activeRightTab !== 'notifications') {
+        state.unreadNotifCount += 1;
+      }
       renderBoard();
     }
   });
@@ -2190,6 +2274,9 @@ function openSettingsModal() {
   $('cfg-max-turns').value = String(state.swarm.maxAutoDispatches ?? 12);
   $('cfg-max-members').value = String(state.swarm.maxMembers ?? 8);
   $('cfg-timeout').value = String(state.swarm.turnTimeoutSec ?? 600);
+  if ($('cfg-cross-project')) {
+    $('cfg-cross-project').value = state.swarm.crossProjectAccess || 'off';
+  }
   if ($('cfg-context-policy')) {
     $('cfg-context-policy').value = state.swarm.contextOverflowPolicy || 'warn';
   }
@@ -2236,6 +2323,7 @@ $('settings-form').addEventListener('submit', async (e) => {
       maxAutoDispatches: Number($('cfg-max-turns').value),
       maxMembers: Number($('cfg-max-members').value),
       turnTimeoutSec: Number($('cfg-timeout').value),
+      crossProjectAccess: $('cfg-cross-project')?.value || 'off',
       contextOverflowPolicy: $('cfg-context-policy')?.value || 'warn',
       contextWarnPct: Number($('cfg-ctx-warn-pct')?.value || 75),
       contextRepeatCompactCount: Number($('cfg-ctx-repeat-count')?.value || 2),
@@ -2762,39 +2850,11 @@ $('composer').addEventListener('submit', async (e) => {
   }
 
   try {
-    let createdTask = null;
-    if (state.dispatchAsTask && !body.startsWith('/')) {
-      const mentions = extractDraftMentions(body);
-      const owner =
-        mentions.find((m) => m !== 'all') ||
-        (mode === 'only' && targets.length === 1 ? targets[0] : null) ||
-        state.swarm?.leaderMemberId ||
-        null;
-      const firstLine = body
-        .split('\n')
-        .map((l) => l.trim())
-        .find(Boolean) || body;
-      const title = firstLine.replace(/^(@[\p{L}\p{N}_-]+\s*)+/u, '').trim().slice(0, 90) || firstLine.slice(0, 90);
-      const tRes = await api('POST', '/api/tasks', {
-        title,
-        description: body,
-        owner,
-      });
-      createdTask = tRes?.task || null;
-      if (createdTask) {
-        payload.topic = 'task';
-        payload.body = `**[Task #${createdTask.id}]** ${body}`;
-      }
-    }
-
     const res = await api('POST', '/api/board', payload);
     input.value = '';
     const submitted = new Set(attIds);
     state.pendingAttachments = state.pendingAttachments.filter((a) => !submitted.has(a.id));
     renderPendingAttachments();
-    if (state.dispatchAsTask) {
-      state.dispatchAsTask = false;
-    }
     if (mode !== 'public' && !sticky) {
       state.composerScope = { mode: 'public', targets: [], sticky: false, blind: false };
       renderTopbar();
@@ -2804,9 +2864,7 @@ $('composer').addEventListener('submit', async (e) => {
     } else {
       renderComposerRouteHint();
     }
-    if (createdTask) {
-      showToast(t('toastPromotedTask', { id: createdTask.id }));
-    } else if (res?.rolledOver && res.member) {
+    if (res?.rolledOver && res.member) {
       showToast(
         t('toastRolledOver', {
           name: res.member.name,
@@ -3042,25 +3100,6 @@ $('board-posts')?.addEventListener('click', async (e) => {
       showToast(err.message);
     }
   }
-});
-
-$('board-feed-filters')?.addEventListener('click', (e) => {
-  const fBtn = e.target.closest('[data-feed-filter]');
-  if (fBtn) {
-    state.feedFilter = fBtn.dataset.feedFilter || 'all';
-    renderBoard({ scrollToBottom: false });
-    return;
-  }
-  if (e.target.closest('#btn-hide-system')) {
-    state.hideSystemPosts = !state.hideSystemPosts;
-    renderBoard({ scrollToBottom: false });
-  }
-});
-
-$('btn-task-mode')?.addEventListener('click', () => {
-  state.dispatchAsTask = !state.dispatchAsTask;
-  renderComposerRouteHint();
-  $('composer-input')?.focus();
 });
 
 $('btn-history-close')?.addEventListener('click', () => {
@@ -3339,19 +3378,80 @@ document.addEventListener('click', (e) => {
 
 // ---- Tasks, Shared Memory, Links, Diff, Turns ----
 
-$('task-create-form').addEventListener('submit', async (e) => {
+$('btn-quest-options')?.addEventListener('click', () => {
+  const extra = $('quest-extra-fields');
+  if (!extra) return;
+  const open = extra.classList.toggle('hidden') === false;
+  if (open) renderQuestPickers();
+});
+
+$('quest-extra-fields')?.addEventListener('click', (e) => {
+  const aBtn = e.target.closest('[data-q-assignee]');
+  if (aBtn) {
+    const n = aBtn.dataset.qAssignee;
+    const idx = state.questDraftAssignees.indexOf(n);
+    if (idx === -1) state.questDraftAssignees.push(n);
+    else state.questDraftAssignees.splice(idx, 1);
+    renderQuestPickers();
+    return;
+  }
+  const rBtn = e.target.closest('[data-q-reviewer]');
+  if (rBtn) {
+    const n = rBtn.dataset.qReviewer;
+    const idx = state.questDraftReviewers.indexOf(n);
+    if (idx === -1) state.questDraftReviewers.push(n);
+    else state.questDraftReviewers.splice(idx, 1);
+    renderQuestPickers();
+  }
+});
+
+$('task-create-form')?.addEventListener('submit', async (e) => {
   e.preventDefault();
   const title = $('task-title-input').value.trim();
   if (!title) return;
+  const criteria = $('task-criteria-input')?.value.trim() || '';
   try {
-    await api('POST', '/api/tasks', { title });
+    await api('POST', '/api/tasks', {
+      title,
+      acceptanceCriteria: criteria,
+      assignees: state.questDraftAssignees.length ? [...state.questDraftAssignees] : undefined,
+      reviewers: state.questDraftReviewers.length ? [...state.questDraftReviewers] : undefined,
+    });
     $('task-title-input').value = '';
+    if ($('task-criteria-input')) $('task-criteria-input').value = '';
+    state.questDraftAssignees = [];
+    state.questDraftReviewers = [];
+    $('quest-extra-fields')?.classList.add('hidden');
+    renderQuestPickers();
   } catch (err) {
     showToast(err.message);
   }
 });
 
-$('tasks-list').addEventListener('click', async (e) => {
+$('tasks-list')?.addEventListener('click', async (e) => {
+  const approveBtn = e.target.closest('[data-task-approve]');
+  if (approveBtn) {
+    const id = Number(approveBtn.dataset.taskApprove);
+    try {
+      await api('POST', `/api/tasks/${id}/review`, { decision: 'approve' });
+      showToast(t('toastQuestApproved', { id }));
+    } catch (err) {
+      showToast(err.message);
+    }
+    return;
+  }
+  const rejectBtn = e.target.closest('[data-task-reject]');
+  if (rejectBtn) {
+    state.rejectingTaskId = Number(rejectBtn.dataset.taskReject);
+    renderTasks();
+    document.querySelector(`[data-reject-input="${state.rejectingTaskId}"]`)?.focus();
+    return;
+  }
+  if (e.target.closest('[data-reject-cancel]')) {
+    state.rejectingTaskId = null;
+    renderTasks();
+    return;
+  }
   const doneBtn = e.target.closest('[data-task-done]');
   if (doneBtn) {
     try {
@@ -3368,6 +3468,21 @@ $('tasks-list').addEventListener('click', async (e) => {
     } catch (err) {
       showToast(err.message);
     }
+  }
+});
+
+$('tasks-list')?.addEventListener('submit', async (e) => {
+  const form = e.target.closest('[data-reject-form]');
+  if (!form) return;
+  e.preventDefault();
+  const id = Number(form.dataset.rejectForm);
+  const note = form.querySelector('[data-reject-input]')?.value.trim() || '';
+  try {
+    await api('POST', `/api/tasks/${id}/review`, { decision: 'reject', note });
+    state.rejectingTaskId = null;
+    showToast(t('toastQuestRejected', { id }));
+  } catch (err) {
+    showToast(err.message);
   }
 });
 
@@ -3413,16 +3528,16 @@ $('btn-shared-save').addEventListener('click', async () => {
   }
 });
 
-$('link-create-form').addEventListener('submit', async (e) => {
+$('link-create-form')?.addEventListener('submit', async (e) => {
   e.preventDefault();
-  const projectPath = $('link-path-input').value.trim();
-  const alias = $('link-alias-input').value.trim() || null;
-  const mode = $('link-mode-select').value;
+  const projectPath = $('link-path-input')?.value.trim();
+  const alias = $('link-alias-input')?.value.trim() || null;
+  const mode = $('link-mode-select')?.value || 'ro';
   if (!projectPath) return;
   try {
     const res = await api('POST', '/api/links', { path: projectPath, alias, mode });
-    $('link-path-input').value = '';
-    $('link-alias-input').value = '';
+    if ($('link-path-input')) $('link-path-input').value = '';
+    if ($('link-alias-input')) $('link-alias-input').value = '';
     state.linkedProjects = res.links || [];
     renderLinks();
     showToast(t('toastLinked', { alias: res.link.alias, mode: res.link.mode.toUpperCase() }));
@@ -3431,7 +3546,7 @@ $('link-create-form').addEventListener('submit', async (e) => {
   }
 });
 
-$('links-list').addEventListener('click', async (e) => {
+$('links-list')?.addEventListener('click', async (e) => {
   const btn = e.target.closest('[data-unlink]');
   if (!btn) return;
   try {
@@ -3467,7 +3582,7 @@ $('btn-diff-prune').addEventListener('click', async () => {
     showToast(err.message);
   }
 });
-$('btn-turns-refresh').addEventListener('click', refreshTurns);
+$('btn-turns-refresh')?.addEventListener('click', refreshTurns);
 
 // ---- Add / Edit / Fork Modals ----
 

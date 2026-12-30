@@ -618,6 +618,7 @@ export class SwarmHub {
           contextWarnPct: body.contextWarnPct,
           contextRepeatCompactCount: body.contextRepeatCompactCount,
           contextRepeatCompactPct: body.contextRepeatCompactPct,
+          crossProjectAccess: body.crossProjectAccess,
           swarmName: body.swarmName,
           swarmGoal: body.swarmGoal,
           verifyCommand: body.verifyCommand,
@@ -1103,14 +1104,18 @@ export class SwarmHub {
       }
       if (method === 'POST') {
         const body = await readJsonBody(req);
-        const task = this.store.createTask({
+        const created = this.dispatcher.createQuest({
           title: body.title,
           description: body.description || '',
+          acceptanceCriteria: body.acceptanceCriteria || body.acceptance_criteria || '',
           owner: body.owner || null,
+          assignees: body.assignees || null,
+          reviewers: body.reviewers || null,
           dependsOn: body.dependsOn || body.depends_on || [],
           createdBy: identity.kind === 'member' ? identity.name : 'human',
+          wake: body.wake !== false,
         });
-        sendJson(res, 201, { task });
+        sendJson(res, 201, created);
         return;
       }
     }
@@ -1121,6 +1126,32 @@ export class SwarmHub {
       const claimer = identity.kind === 'member' ? identity.name : body.owner || 'human';
       const result = this.store.claimTask(Number(taskClaimMatch[1]), claimer);
       sendJson(res, result.claimed ? 200 : 409, result);
+      return;
+    }
+
+    const taskSubmitMatch = /^\/api\/tasks\/(\d+)\/submit$/.exec(pathname);
+    if (taskSubmitMatch && method === 'POST') {
+      const body = await readJsonBody(req);
+      const by = identity.kind === 'member' ? identity.name : body.by || 'human';
+      const result = await this.dispatcher.submitQuest(Number(taskSubmitMatch[1]), {
+        by,
+        summary: body.summary || body.result || '',
+        skipVerify: Boolean(body.skipVerify || body.skip_verify),
+      });
+      sendJson(res, result.ok ? 200 : 422, result);
+      return;
+    }
+
+    const taskReviewMatch = /^\/api\/tasks\/(\d+)\/review$/.exec(pathname);
+    if (taskReviewMatch && method === 'POST') {
+      const body = await readJsonBody(req);
+      const reviewer = identity.kind === 'member' ? identity.name : body.reviewer || 'human';
+      const result = this.dispatcher.reviewQuest(Number(taskReviewMatch[1]), {
+        reviewer,
+        decision: body.decision || 'approve',
+        note: body.note || '',
+      });
+      sendJson(res, 200, result);
       return;
     }
 
