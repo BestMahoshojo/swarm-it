@@ -28,6 +28,9 @@ const state = {
   composerScope: { mode: 'public', targets: [], sticky: false, blind: false },
   scopePopoverOpen: false,
   boardViewerFilter: 'all', // 'all' | 'public' | 'member:<name>'
+  feedFilter: 'all', // 'all' | 'work'
+  hideSystemPosts: false,
+  dispatchAsTask: false,
   suggestedModels: { agy: [], codex: [] },
   git: { isGitRepo: false, hasCommits: false, currentBranch: null },
   activities: {},
@@ -851,7 +854,17 @@ function renderBoardTopStrip() {
     warnPill.classList.add('hidden');
   }
 
-  strip.classList.toggle('hidden', !showViewerBar && inheritWriters.length < 2);
+  const filterBar = $('board-feed-filters');
+  const showFilterBar = state.posts.length > 0;
+  if (filterBar) {
+    filterBar.classList.toggle('hidden', !showFilterBar);
+    filterBar.querySelectorAll('[data-feed-filter]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.feedFilter === state.feedFilter);
+    });
+    $('btn-hide-system')?.classList.toggle('active', state.hideSystemPosts);
+  }
+
+  strip.classList.toggle('hidden', !showFilterBar && !showViewerBar && inheritWriters.length < 2);
 }
 
 function shortPolicyLabel(engine, policyId) {
@@ -947,10 +960,18 @@ function extractDraftMentions(text) {
 
 function renderComposerRouteHint() {
   const routeHint = $('composer-route-hint');
+  const taskBtn = $('btn-task-mode');
+  if (taskBtn) {
+    taskBtn.classList.toggle('active', state.dispatchAsTask);
+  }
   if (!routeHint || !state.swarm) return;
   const { mode, targets, blind } = state.composerScope;
   if (blind) {
     routeHint.textContent = t('routeBlindHint');
+    return;
+  }
+  if (state.dispatchAsTask) {
+    routeHint.textContent = t('routeTaskHint');
     return;
   }
   const draft = $('composer-input')?.value || '';
@@ -1024,12 +1045,15 @@ function renderRoster() {
     const ctxPct = liveCtx?.pct ?? (ctxSize > 0 ? Math.min(100, Math.round((ctxUsed / ctxSize) * 100)) : null);
     const compactCount = Math.max(Number(liveCtx?.compactCount || 0), Number(m.compactCount || 0));
     const ctxPolicy = state.swarm?.contextOverflowPolicy || 'warn';
-    const warnPct = state.contextThresholds?.warnPct ?? 75;
-    const repeatCompacts = state.contextThresholds?.repeatCompactCount ?? 2;
-    const repeatPct = state.contextThresholds?.repeatCompactPct ?? 60;
+    const warnPct = state.swarm?.contextWarnPct ?? state.contextThresholds?.warnPct ?? 75;
+    const repeatCompacts =
+      state.swarm?.contextRepeatCompactCount ?? state.contextThresholds?.repeatCompactCount ?? 2;
+    const repeatPct =
+      state.swarm?.contextRepeatCompactPct ?? state.contextThresholds?.repeatCompactPct ?? 60;
     const isRepeatAlert = compactCount >= repeatCompacts && ctxPct != null && ctxPct >= repeatPct;
     const isHighAlert = ctxPct != null && ctxPct >= warnPct;
     const showCtxAlert = m.status !== 'killed' && ctxPolicy !== 'off' && (isRepeatAlert || isHighAlert);
+    const historyList = Array.isArray(m.sessionHistory) ? m.sessionHistory : [];
 
     const isLeader = leaderId === m.name;
     const vis = getMemberVisual(m);
@@ -1081,7 +1105,7 @@ function renderRoster() {
            <span>${escapeHtml(ctxAlertText)}${ctxPolicy === 'allow-self-fork' ? escapeHtml(t('ctxAlertSelfForkHint')) : ''}</span>
            <div class="member-ctx-alert-actions">
              <button type="button" class="btn btn-secondary btn-xs" data-act="compact" data-name="${escapeHtml(m.name)}">${escapeHtml(t('btnCompactNow'))}</button>
-             <button type="button" class="btn btn-primary btn-xs" data-act="fresh-fork" data-name="${escapeHtml(m.name)}">${escapeHtml(t('btnFreshForkNow'))}</button>
+             <button type="button" class="btn btn-primary btn-xs" data-act="rollover" data-name="${escapeHtml(m.name)}">${escapeHtml(t('btnFreshForkNow'))}</button>
            </div>
          </div>`
       : '';
@@ -1100,6 +1124,11 @@ function renderRoster() {
       </div>
       <div class="member-meta">
         ${metaParts.map((part) => `<span>${escapeHtml(part)}</span>`).join('<span>·</span>')}
+        ${
+          historyList.length > 0
+            ? `<span>·</span><button type="button" class="meta-link-btn" data-act="history" data-name="${escapeHtml(m.name)}">${escapeHtml(t('ctxHistoryPill', { n: historyList.length }))}</button>`
+            : ''
+        }
       </div>
       ${ctxBarHtml}
       ${ctxAlertHtml}
@@ -1365,11 +1394,19 @@ function renderDeliveryCardHtml(post) {
       ? t('deliveryCrossReview', { name: `${reviewerCandidate.name}(${engineLabel(reviewerCandidate.engine)})` })
       : t('deliveryCrossReviewGeneric');
 
+  const linkedTaskHtml =
+    d.taskId != null
+      ? `<span class="pill pill-xs ${d.taskCompleted ? 'pill-ok' : 'pill-muted'}" title="${escapeHtml(d.taskTitle || '')}">${escapeHtml(
+          t('deliveryLinkedTask', { id: d.taskId })
+        )}${d.taskCompleted ? ' ✓' : ''}</span>`
+      : '';
+
   return `
     <div class="delivery-card">
       <div class="delivery-head">
         <div class="delivery-head-left">
           <span class="delivery-branch" title="${escapeHtml(d.branch || 'worktree')}">${escapeHtml(d.branch || 'worktree')}</span>
+          ${linkedTaskHtml}
           <span class="muted tiny">${escapeHtml(t('deliveryFilesCount', { n: d.fileCount || files.length }))}</span>
           <span class="diff-add">+${Number(d.additions || 0)}</span>
           <span class="diff-del">-${Number(d.deletions || 0)}</span>
@@ -1426,9 +1463,21 @@ function renderBlindPromptBarHtml(post) {
 function renderBoard({ scrollToBottom = false } = {}) {
   renderBoardTopStrip();
   const visiblePosts = state.posts.filter((p) => {
-    if (state.boardViewerFilter === 'public') return (p.visibility || 'public') === 'public';
+    if (state.boardViewerFilter === 'public' && (p.visibility || 'public') !== 'public') return false;
     if (state.boardViewerFilter.startsWith('member:')) {
-      return canClientViewerSeePost(state.boardViewerFilter.slice(7), p);
+      if (!canClientViewerSeePost(state.boardViewerFilter.slice(7), p)) return false;
+    }
+    const isSys = p.authorEngine === 'system' || p.kind === 'system' || p.kind === 'brief';
+    if (state.hideSystemPosts && isSys) return false;
+    if (state.feedFilter === 'work') {
+      const hasWorkArtifact = Boolean(
+        p.meta?.delivery ||
+          p.meta?.blind ||
+          p.topic === 'cross-review' ||
+          p.topic === 'blind-critique' ||
+          p.topic === 'task'
+      );
+      if (!hasWorkArtifact) return false;
     }
     return true;
   });
@@ -1508,6 +1557,10 @@ function renderBoard({ scrollToBottom = false } = {}) {
             ${renderAttachmentsHtml(p.attachments)}
             ${blindBar}
             <div class="bubble-foot">
+              <div class="bubble-hover-actions">
+                <button type="button" class="bubble-act-btn" data-promote-task="${p.id}">${escapeHtml(t('actPromoteTask'))}</button>
+                <button type="button" class="bubble-act-btn" data-promote-memory="${p.id}">${escapeHtml(t('actPromoteMemory'))}</button>
+              </div>
               <span class="bubble-time">${escapeHtml(timeShort)}</span>
             </div>
           </div>
@@ -1540,6 +1593,10 @@ function renderBoard({ scrollToBottom = false } = {}) {
           ${renderAttachmentsHtml(p.attachments)}
           ${deliveryHtml}
           <div class="bubble-foot">
+            <div class="bubble-hover-actions">
+              <button type="button" class="bubble-act-btn" data-promote-task="${p.id}">${escapeHtml(t('actPromoteTask'))}</button>
+              <button type="button" class="bubble-act-btn" data-promote-memory="${p.id}">${escapeHtml(t('actPromoteMemory'))}</button>
+            </div>
             <span class="bubble-time">${escapeHtml(timeShort)}</span>
           </div>
         </div>
@@ -1871,6 +1928,17 @@ function upsertMember(member) {
   if (idx === -1) state.members.push(member);
   else state.members[idx] = member;
   if (member.status !== 'active') delete state.activities[member.name];
+  if (!member.contextSize && !member.contextUsed) {
+    delete state.contextUsages[member.name];
+  } else if (state.contextUsages[member.name]) {
+    state.contextUsages[member.name] = {
+      ...state.contextUsages[member.name],
+      used: member.contextUsed,
+      size: member.contextSize,
+      pct: member.contextPct,
+      compactCount: member.compactCount,
+    };
+  }
   renderRoster();
 }
 
@@ -2125,6 +2193,21 @@ function openSettingsModal() {
   if ($('cfg-context-policy')) {
     $('cfg-context-policy').value = state.swarm.contextOverflowPolicy || 'warn';
   }
+  if ($('cfg-ctx-warn-pct')) {
+    $('cfg-ctx-warn-pct').value = String(
+      state.swarm.contextWarnPct ?? state.contextThresholds?.warnPct ?? 75
+    );
+  }
+  if ($('cfg-ctx-repeat-count')) {
+    $('cfg-ctx-repeat-count').value = String(
+      state.swarm.contextRepeatCompactCount ?? state.contextThresholds?.repeatCompactCount ?? 2
+    );
+  }
+  if ($('cfg-ctx-repeat-pct')) {
+    $('cfg-ctx-repeat-pct').value = String(
+      state.swarm.contextRepeatCompactPct ?? state.contextThresholds?.repeatCompactPct ?? 60
+    );
+  }
   if ($('cfg-verify-cmd')) {
     $('cfg-verify-cmd').value = state.swarm.verifyCommand || '';
   }
@@ -2154,12 +2237,22 @@ $('settings-form').addEventListener('submit', async (e) => {
       maxMembers: Number($('cfg-max-members').value),
       turnTimeoutSec: Number($('cfg-timeout').value),
       contextOverflowPolicy: $('cfg-context-policy')?.value || 'warn',
+      contextWarnPct: Number($('cfg-ctx-warn-pct')?.value || 75),
+      contextRepeatCompactCount: Number($('cfg-ctx-repeat-count')?.value || 2),
+      contextRepeatCompactPct: Number($('cfg-ctx-repeat-pct')?.value || 60),
       verifyCommand: $('cfg-verify-cmd')?.value.trim() || '',
       swarmGoal: $('cfg-goal').value.trim(),
       isolateCodexMemories: $('cfg-isolate-mem').checked,
       resetBudget: $('cfg-reset-budget').checked,
     });
     state.swarm = res.swarm;
+    if (state.swarm) {
+      state.contextThresholds = {
+        warnPct: state.swarm.contextWarnPct ?? 75,
+        repeatCompactCount: state.swarm.contextRepeatCompactCount ?? 2,
+        repeatCompactPct: state.swarm.contextRepeatCompactPct ?? 60,
+      };
+    }
     if (Array.isArray(res.runningProjects)) state.runningProjects = res.runningProjects;
     renderRoster();
     closeSettingsModal();
@@ -2669,11 +2762,39 @@ $('composer').addEventListener('submit', async (e) => {
   }
 
   try {
+    let createdTask = null;
+    if (state.dispatchAsTask && !body.startsWith('/')) {
+      const mentions = extractDraftMentions(body);
+      const owner =
+        mentions.find((m) => m !== 'all') ||
+        (mode === 'only' && targets.length === 1 ? targets[0] : null) ||
+        state.swarm?.leaderMemberId ||
+        null;
+      const firstLine = body
+        .split('\n')
+        .map((l) => l.trim())
+        .find(Boolean) || body;
+      const title = firstLine.replace(/^(@[\p{L}\p{N}_-]+\s*)+/u, '').trim().slice(0, 90) || firstLine.slice(0, 90);
+      const tRes = await api('POST', '/api/tasks', {
+        title,
+        description: body,
+        owner,
+      });
+      createdTask = tRes?.task || null;
+      if (createdTask) {
+        payload.topic = 'task';
+        payload.body = `**[Task #${createdTask.id}]** ${body}`;
+      }
+    }
+
     const res = await api('POST', '/api/board', payload);
     input.value = '';
     const submitted = new Set(attIds);
     state.pendingAttachments = state.pendingAttachments.filter((a) => !submitted.has(a.id));
     renderPendingAttachments();
+    if (state.dispatchAsTask) {
+      state.dispatchAsTask = false;
+    }
     if (mode !== 'public' && !sticky) {
       state.composerScope = { mode: 'public', targets: [], sticky: false, blind: false };
       renderTopbar();
@@ -2683,7 +2804,16 @@ $('composer').addEventListener('submit', async (e) => {
     } else {
       renderComposerRouteHint();
     }
-    if (res?.compacted) {
+    if (createdTask) {
+      showToast(t('toastPromotedTask', { id: createdTask.id }));
+    } else if (res?.rolledOver && res.member) {
+      showToast(
+        t('toastRolledOver', {
+          name: res.member.name,
+          n: (res.member.sessionHistory || []).length,
+        })
+      );
+    } else if (res?.compacted) {
       const summary = (res.results || [])
         .map((r) => (r.ok ? `@${r.member} ✓` : `@${r.member} (${r.error})`))
         .join(' · ');
@@ -2867,6 +2997,79 @@ $('board-posts')?.addEventListener('click', async (e) => {
       showToast(err.message);
       critiqueBtn.disabled = false;
     }
+    return;
+  }
+
+  const promoteTaskBtn = e.target.closest('[data-promote-task]');
+  if (promoteTaskBtn) {
+    const postId = Number(promoteTaskBtn.dataset.promoteTask);
+    const post = state.posts.find((x) => x.id === postId);
+    if (!post) return;
+    const rawLine =
+      String(post.body || '')
+        .split('\n')
+        .map((l) => l.replace(/^[#>*\-\d.\s]+/, '').trim())
+        .find(Boolean) || `Follow-up from post #${post.id}`;
+    const title = rawLine.slice(0, 96);
+    const owner = post.authorEngine !== 'human' && post.authorEngine !== 'system' ? post.author : null;
+    try {
+      const res = await api('POST', '/api/tasks', {
+        title,
+        description: `From @${post.author}:\n${post.body}`,
+        owner,
+      });
+      if (res?.task) {
+        showToast(t('toastPromotedTask', { id: res.task.id }));
+        document.querySelector('.tab[data-tab="tasks"]')?.click();
+      }
+    } catch (err) {
+      showToast(err.message);
+    }
+    return;
+  }
+
+  const promoteMemBtn = e.target.closest('[data-promote-memory]');
+  if (promoteMemBtn) {
+    const postId = Number(promoteMemBtn.dataset.promoteMemory);
+    const post = state.posts.find((x) => x.id === postId);
+    if (!post) return;
+    const snippet = String(post.body || '').trim().slice(0, 1200);
+    const entry = `### Decision from @${post.author} (${fmtTimeShort(post.createdAt)})\n${snippet}`;
+    try {
+      await api('PUT', '/api/memory/shared', { mode: 'append', content: entry });
+      showToast(t('toastPromotedMemory'));
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+});
+
+$('board-feed-filters')?.addEventListener('click', (e) => {
+  const fBtn = e.target.closest('[data-feed-filter]');
+  if (fBtn) {
+    state.feedFilter = fBtn.dataset.feedFilter || 'all';
+    renderBoard({ scrollToBottom: false });
+    return;
+  }
+  if (e.target.closest('#btn-hide-system')) {
+    state.hideSystemPosts = !state.hideSystemPosts;
+    renderBoard({ scrollToBottom: false });
+  }
+});
+
+$('btn-task-mode')?.addEventListener('click', () => {
+  state.dispatchAsTask = !state.dispatchAsTask;
+  renderComposerRouteHint();
+  $('composer-input')?.focus();
+});
+
+$('btn-history-close')?.addEventListener('click', () => {
+  $('history-modal-backdrop')?.classList.add('hidden');
+});
+
+$('history-modal-backdrop')?.addEventListener('click', (e) => {
+  if (e.target === $('history-modal-backdrop')) {
+    $('history-modal-backdrop').classList.add('hidden');
   }
 });
 
@@ -2894,7 +3097,7 @@ document.addEventListener('click', (e) => {
 });
 
 $('composer-input').addEventListener('keydown', (e) => {
-  if (e.isComposing) return;
+  if (e.isComposing || e.keyCode === 229) return;
   const menu = $('slash-menu');
   const menuOpen = menu && !menu.classList.contains('hidden');
   if (menuOpen) {
@@ -2923,7 +3126,7 @@ $('composer-input').addEventListener('keydown', (e) => {
       return;
     }
   }
-  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+  if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault();
     $('composer').requestSubmit();
   }
@@ -3034,21 +3237,54 @@ $('roster-list').addEventListener('click', async (e) => {
       $('f-name').focus();
       return;
     }
-    if (act === 'fresh-fork') {
-      const res = await api('POST', `/api/members/${encodeURIComponent(name)}/fork`, {
-        freshSession: true,
-        lang: state.lang,
-        wakeImmediately: true,
+    if (act === 'rollover') {
+      const res = await api('POST', `/api/members/${encodeURIComponent(name)}/rollover`, {
+        wake: false,
       });
       if (res?.member) {
         showToast(
-          t('toastForked', {
-            src: name,
-            dst: res.member.name,
-            mode: t('freshForkLabel'),
+          t('toastRolledOver', {
+            name: res.member.name,
+            n: (res.member.sessionHistory || []).length,
           })
         );
       }
+      return;
+    }
+    if (act === 'history') {
+      const member = state.members.find((m) => m.name === name);
+      const hist = Array.isArray(member?.sessionHistory) ? member.sessionHistory : [];
+      $('history-modal-title').textContent = t('historyModalTitle', { name, n: hist.length });
+      const bodyEl = $('history-modal-body');
+      if (!hist.length) {
+        bodyEl.innerHTML = `<p class="muted small">${escapeHtml(t('historyEmpty'))}</p>`;
+      } else {
+        bodyEl.innerHTML = [...hist]
+          .reverse()
+          .map(
+            (h, idx) => `
+            <div class="history-item">
+              <div class="history-item-head">
+                <strong>#${hist.length - idx} · ${escapeHtml(h.model || member.model)}</strong>
+                <span class="muted tiny">${escapeHtml(fmtTime(h.archivedAt))}</span>
+              </div>
+              <div class="muted tiny">
+                ${escapeHtml(
+                  t('historyPeakCtx', {
+                    pct: h.contextPct ?? 0,
+                    n: h.compactCount ?? 0,
+                    turns: h.totalTurns ?? 0,
+                  })
+                )}
+                ${h.sessionId ? ` · <code>${escapeHtml(String(h.sessionId).slice(0, 14))}</code>` : ''}
+              </div>
+              ${h.summary ? `<div class="history-summary">${escapeHtml(h.summary)}</div>` : ''}
+            </div>
+          `
+          )
+          .join('');
+      }
+      $('history-modal-backdrop').classList.remove('hidden');
       return;
     }
     if (act === 'compact') {

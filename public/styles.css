@@ -3537,3 +3537,142 @@ body.welcome-page {
     width: 120px;
   }
 }
+
+/* ---- Session Rollover, History, Feed Filters & Bubble-to-Artifact Actions ---- */
+
+.form-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.meta-link-btn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--gemini);
+  font-size: inherit;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.meta-link-btn:hover {
+  text-decoration: underline;
+}
+
+.history-item {
+  padding: 10px 12px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 10px;
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.history-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.history-summary {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  line-height: 1.45;
+}
+
+.board-strip-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.feed-filter-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+}
+
+.feed-filter-btn {
+  height: 22px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  font-family: var(--sans);
+  cursor: pointer;
+}
+
+.feed-filter-btn:hover {
+  color: var(--text);
+}
+
+.feed-filter-btn.active {
+  background: var(--bg-elevated);
+  color: var(--text);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+.task-mode-pill.active {
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(16, 185, 129, 0.36);
+  color: #059669;
+}
+
+[data-theme='dark'] .task-mode-pill.active {
+  background: rgba(52, 211, 153, 0.16);
+  border-color: rgba(52, 211, 153, 0.4);
+  color: #6ee7b7;
+}
+
+.bubble-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.bubble-hover-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: auto;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+
+.post-card:hover .bubble-hover-actions,
+.post-card:focus-within .bubble-hover-actions {
+  opacity: 1;
+}
+
+.bubble-act-btn {
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-family: var(--sans);
+  padding: 1px 7px;
+  border-radius: 999px;
+  cursor: pointer;
+  line-height: 1.5;
+}
+
+.bubble-act-btn:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text);
+  border-color: var(--border-subtle);
+}

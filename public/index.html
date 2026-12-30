@@ -282,9 +282,16 @@
           <!-- Center Panel: Spacious Editorial Canvas + Floating Composer -->
           <section class="panel panel-board">
             <div id="board-top-strip" class="board-top-strip hidden">
-              <div id="board-viewer-wrap" class="board-viewer-wrap hidden">
-                <select id="board-viewer-select" class="board-viewer-select" aria-label="View perspective"></select>
-                <span id="board-viewer-note" class="tiny muted"></span>
+              <div class="board-strip-left">
+                <div id="board-feed-filters" class="feed-filter-group">
+                  <button type="button" class="feed-filter-btn active" data-feed-filter="all" data-i18n="filterAll">All</button>
+                  <button type="button" class="feed-filter-btn" data-feed-filter="work" data-i18n="filterWork">Deliverables</button>
+                  <button type="button" class="feed-filter-btn" id="btn-hide-system" data-i18n="filterHideSys">Hide System</button>
+                </div>
+                <div id="board-viewer-wrap" class="board-viewer-wrap hidden">
+                  <select id="board-viewer-select" class="board-viewer-select" aria-label="View perspective"></select>
+                  <span id="board-viewer-note" class="tiny muted"></span>
+                </div>
               </div>
               <div id="inherit-warn-pill" class="inherit-warn-pill hidden"></div>
             </div>
@@ -356,6 +363,15 @@
                         ×
                       </button>
                     </div>
+                    <button
+                      id="btn-task-mode"
+                      type="button"
+                      class="scope-pill task-mode-pill"
+                      data-i18n-title="taskModeTitle"
+                      title="Dispatch as a tracked Task on the Shared Task Board"
+                    >
+                      <span data-i18n="taskModeLabel">Task</span>
+                    </button>
                     <span id="composer-route-hint" class="tiny muted"></span>
                   </div>
                   <button
@@ -612,10 +628,25 @@
             <span data-i18n="fieldContextPolicy">Context Exhaustion / Repeated Compaction</span>
             <select id="cfg-context-policy">
               <option value="warn" data-i18n="optCtxWarn">Warn on member card (Recommended)</option>
-              <option value="allow-self-fork" data-i18n="optCtxSelfFork">Warn &amp; allow model to self-fork fresh session</option>
+              <option value="allow-self-fork" data-i18n="optCtxSelfFork">Warn &amp; allow in-place session rollover</option>
               <option value="off" data-i18n="optCtxOff">Off</option>
             </select>
           </label>
+
+          <div class="form-grid-3">
+            <label>
+              <span data-i18n="fieldCtxWarnPct">Warn at (%)</span>
+              <input id="cfg-ctx-warn-pct" type="number" min="30" max="99" required />
+            </label>
+            <label>
+              <span data-i18n="fieldCtxRepeatCount">Compacts ≥</span>
+              <input id="cfg-ctx-repeat-count" type="number" min="1" max="20" required />
+            </label>
+            <label>
+              <span data-i18n="fieldCtxRepeatPct">Then warn (%)</span>
+              <input id="cfg-ctx-repeat-pct" type="number" min="20" max="99" required />
+            </label>
+          </div>
 
           <label>
             <span data-i18n="fieldVerifyCmd">Verification Command (Optional)</span>
@@ -865,6 +896,17 @@
             <button type="submit" class="btn btn-primary" data-i18n="btnForkSession">Fork Session</button>
           </div>
         </form>
+      </div>
+    </div>
+
+    <!-- Modal: Archived Session History -->
+    <div id="history-modal-backdrop" class="modal-backdrop hidden">
+      <div class="modal">
+        <div class="modal-header">
+          <h3 id="history-modal-title">Archived Sessions</h3>
+          <button id="btn-history-close" type="button" class="btn btn-ghost btn-xs">✕</button>
+        </div>
+        <div id="history-modal-body" class="modal-body"></div>
       </div>
     </div>
 

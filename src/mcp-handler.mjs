@@ -134,7 +134,35 @@ export const SWARM_MCP_TOOLS = [
           default: false,
           description: 'Set true to start with a brand-new clean context window instead of cloning a nearly full session.',
         },
+        replace: {
+          type: 'boolean',
+          default: false,
+          description: 'Set true to roll over the source member in-place (archive old session and keep same name/role/worktree) instead of adding a new member.',
+        },
         wake: { type: 'boolean', default: true },
+      },
+    },
+  },
+  {
+    name: 'member_rollover',
+    description:
+      'Archive a member session into history and replace it in-place with a fresh clean context window (preserving exact name, role, Leader status, and worktree/branch). Preferred over spawning a duplicate when context is degraded.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        member: {
+          type: 'string',
+          description: 'Target member name to roll over (defaults to yourself).',
+        },
+        summary: {
+          type: 'string',
+          description: 'Concise handoff summary of current progress, active files, and next step for the fresh session.',
+        },
+        wake: {
+          type: 'boolean',
+          default: false,
+          description: 'Set true to immediately wake the fresh session to continue remaining work.',
+        },
       },
     },
   },
@@ -681,6 +709,16 @@ export async function handleHubMcpRpc({ rpc, identity, store, dispatcher }) {
         break;
 
       case 'member_fork':
+        if (args.replace) {
+          data = await dispatcher.rolloverMember(args.source_member || actorName, {
+            summary: args.brief || '',
+            reason: 'In-place rollover via member_fork(replace=true)',
+            actor: actorName,
+            wakeImmediately: Boolean(args.wake),
+            wakeFromHuman: identity.kind === 'human',
+          });
+          break;
+        }
         data = await dispatcher.forkMember({
           sourceName: args.source_member,
           name: args.name,
@@ -695,6 +733,22 @@ export async function handleHubMcpRpc({ rpc, identity, store, dispatcher }) {
           wakeFromHuman: identity.kind === 'human',
         });
         break;
+
+      case 'member_rollover': {
+        const target = args.member || (identity.kind === 'member' ? identity.name : null);
+        if (!target) throw new Error('Parameter "member" is required when calling member_rollover as human.');
+        data = await dispatcher.rolloverMember(target, {
+          summary: args.summary || '',
+          reason:
+            identity.kind === 'member' && String(target).replace(/^@+/, '').toLowerCase() === actorName
+              ? 'Self-rollover on context pressure'
+              : `Rollover requested by ${actorName}`,
+          actor: actorName,
+          wakeImmediately: Boolean(args.wake),
+          wakeFromHuman: identity.kind === 'human',
+        });
+        break;
+      }
 
       case 'member_update':
         data = {

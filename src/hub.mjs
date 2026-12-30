@@ -357,11 +357,12 @@ export class SwarmHub {
           { label: v.label, description: v.description, count: v.members.length, leader: v.leader },
         ])
       );
+      const swarm = this.store.getSwarmState();
       sendJson(res, 200, {
         url: this.url,
         launcherUrl: getRunningLauncher()?.url || null,
         latestEventId: this.store.getLatestEventId(),
-        swarm: this.store.getSwarmState(),
+        swarm,
         members,
         posts,
         turns,
@@ -377,9 +378,9 @@ export class SwarmHub {
         avatarColors: MEMBER_AVATAR_COLORS,
         realisticNames: { zh: REALISTIC_MEMBER_NAMES_ZH, en: REALISTIC_MEMBER_NAMES_EN },
         contextThresholds: {
-          warnPct: CONTEXT_WARN_PCT,
-          repeatCompactCount: CONTEXT_REPEAT_COMPACT_COUNT,
-          repeatCompactPct: CONTEXT_REPEAT_COMPACT_PCT,
+          warnPct: swarm.contextWarnPct ?? CONTEXT_WARN_PCT,
+          repeatCompactCount: swarm.contextRepeatCompactCount ?? CONTEXT_REPEAT_COMPACT_COUNT,
+          repeatCompactPct: swarm.contextRepeatCompactPct ?? CONTEXT_REPEAT_COMPACT_PCT,
         },
         slashCommands: this.dispatcher.getNativeCommands(),
         presets,
@@ -614,6 +615,9 @@ export class SwarmHub {
           resetBudget: Boolean(body.resetBudget),
           approvalMode: body.approvalMode,
           contextOverflowPolicy: body.contextOverflowPolicy,
+          contextWarnPct: body.contextWarnPct,
+          contextRepeatCompactCount: body.contextRepeatCompactCount,
+          contextRepeatCompactPct: body.contextRepeatCompactPct,
           swarmName: body.swarmName,
           swarmGoal: body.swarmGoal,
           verifyCommand: body.verifyCommand,
@@ -793,6 +797,25 @@ export class SwarmHub {
             wakeFromHuman: true,
           });
           sendJson(res, 201, { forked: true, ...resFork });
+          return;
+        }
+
+        if (/^\/rollover(?:\s|$)/i.test(text)) {
+          const tokens = text.replace(/^\/rollover\b/i, '').trim().split(/\s+/).filter(Boolean);
+          const rawTarget = tokens[0]?.replace(/^@+/, '').toLowerCase();
+          if (!rawTarget || !knownNames.has(rawTarget)) {
+            sendJson(res, 400, { error: 'Usage: /rollover @member [handoff summary...]' });
+            return;
+          }
+          const summary = tokens.slice(1).join(' ').trim();
+          const resRoll = await this.dispatcher.rolloverMember(rawTarget, {
+            summary,
+            reason: 'Manual /rollover command',
+            actor: 'human',
+            wakeImmediately: Boolean(summary),
+            wakeFromHuman: true,
+          });
+          sendJson(res, 200, { rolledOver: true, ...resRoll });
           return;
         }
 
@@ -992,6 +1015,18 @@ export class SwarmHub {
             wakeFromHuman: identity.kind === 'human',
           });
           sendJson(res, 201, result);
+          return;
+        }
+
+        if (action === 'rollover') {
+          const result = await this.dispatcher.rolloverMember(targetName, {
+            summary: body.summary || '',
+            reason: body.reason || 'In-place session rollover',
+            actor: identity.kind === 'member' ? identity.name : 'human',
+            wakeImmediately: Boolean(body.wake || body.wakeImmediately),
+            wakeFromHuman: identity.kind === 'human',
+          });
+          sendJson(res, 200, { rolledOver: true, ...result });
           return;
         }
 

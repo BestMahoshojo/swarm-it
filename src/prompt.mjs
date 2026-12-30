@@ -92,7 +92,7 @@ export function buildSystemInstructions({ member, swarmState, linkedProjects = [
         `- \`board_post({ to?, body, topic?, visibility?, visible_to?, hidden_from? })\` / \`board_read({ since_id? })\`: choose who reads (\`public\`, \`human_only\`, \`only\` + \`visible_to\`, or \`except\` + \`hidden_from\`) and who wakes (\`to: []\` wakes nobody even if names appear in prose; \`to: ["name"]\` wakes specific targets).`,
         `- \`memory_read()\` / \`memory_write({ mode?, content, expected_rev? })\`: read/write the team's **Shared Project Memory** (agreed decisions, architecture contracts, verified facts).`,
         `- \`task_list()\`, \`task_create({ title, description?, owner?, depends_on? })\`, \`task_claim({ task_id })\`, \`task_update({ task_id, status, result? })\`: coordinate non-overlapping tasks atomically.`,
-        `- \`member_list()\`, \`member_add(...)\`, \`member_fork({ source_member, name, ... })\`, \`member_update({ name, new_name?, role?, brief?, readonly?, model?, effort? })\`, \`member_remove({ name })\`, \`leader_set({ member? })\`: inspect roster, invite/fork/retire teammates, rename handles, switch role identities, or adjust leadership.`,
+        `- \`member_list()\`, \`member_add(...)\`, \`member_fork({ source_member, name, ... })\`, \`member_rollover({ member?, summary, wake? })\`, \`member_update({ name, new_name?, role?, brief?, readonly?, model?, effort? })\`, \`member_remove({ name })\`, \`leader_set({ member? })\`: inspect roster, invite/fork/rollover/retire teammates, rename handles, switch role identities, or adjust leadership.`,
         `- \`project_list()\`, \`project_read(...)\`, \`project_write(...)\`: access explicitly authorized linked projects (only those granted \`ro\` or \`rw\` by the human).`,
       ]
     : [
@@ -139,14 +139,17 @@ function formatContextHealthNotice(member, swarmState) {
   const pct = member?.contextPct;
   const compacts = Number(member?.compactCount || 0);
   if (pct == null) return '';
-  const repeatedHigh = compacts >= CONTEXT_REPEAT_COMPACT_COUNT && pct >= CONTEXT_REPEAT_COMPACT_PCT;
-  const singleHigh = pct >= CONTEXT_WARN_PCT;
+  const warnPct = Number(swarmState?.contextWarnPct ?? CONTEXT_WARN_PCT);
+  const repeatCount = Number(swarmState?.contextRepeatCompactCount ?? CONTEXT_REPEAT_COMPACT_COUNT);
+  const repeatPct = Number(swarmState?.contextRepeatCompactPct ?? CONTEXT_REPEAT_COMPACT_PCT);
+  const repeatedHigh = compacts >= repeatCount && pct >= repeatPct;
+  const singleHigh = pct >= warnPct;
   if (!repeatedHigh && !singleHigh) return '';
 
   if (policy === 'allow-self-fork') {
-    return `Context Health Notice: Your context usage is **${pct}%** (compacted ${compacts}×). Project policy \`allow-self-fork\` authorizes you to hand off cleanly when degraded: persist settled facts to Shared Memory (\`memory_write\`), spawn a fresh-context successor via \`member_fork({ source_member: "${member.name}", fresh_session: true, brief: "..." })\`, and hand off concisely via \`board_post\`.`;
+    return `Context Health Notice: Your context usage is **${pct}%** (compacted ${compacts}×). Project policy authorizes **in-place session rollover** when degraded: persist settled facts to Shared Memory (\`memory_write\`), then call \`member_rollover({ summary: "<concise handoff notes>" })\` to archive this session and seamlessly continue in a fresh context window keeping your exact name, role, leadership, and worktree.`;
   }
-  return `Context Health Notice: Your context usage is **${pct}%** (compacted ${compacts}×). Keep replies concise and persist critical conclusions in Shared Memory (\`memory_write\`) so the human can compact or fork cleanly.`;
+  return `Context Health Notice: Your context usage is **${pct}%** (compacted ${compacts}×). Keep replies concise and persist critical conclusions in Shared Memory (\`memory_write\`) so the human can compact or roll over your session cleanly.`;
 }
 
 function formatBlindRoundNotice(blindRound) {
@@ -202,6 +205,9 @@ export function buildTurnPrompt({
       `# Swarm Turn — @${member.name}`,
       swarmState.swarmGoal ? `**Project Goal:** ${swarmState.swarmGoal}` : '',
       leadershipLine(member, swarmState.leaderMemberId),
+      member.handoffSummary
+        ? `\n## Session Handoff From Previous Context (Archived #${(member.sessionHistory || []).length})\n${member.handoffSummary}`
+        : '',
       ``,
       `## Active Team Roster`,
       formatRoster(roster, swarmState.leaderMemberId),

@@ -3,6 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
+  CONTEXT_REPEAT_COMPACT_COUNT,
+  CONTEXT_REPEAT_COMPACT_PCT,
+  CONTEXT_WARN_PCT,
   DEFAULT_EFFORTS,
   DEFAULT_MAX_AUTO_DISPATCHES,
   DEFAULT_MAX_MEMBERS,
@@ -137,6 +140,8 @@ export class SwarmStore {
         context_used INTEGER NOT NULL DEFAULT 0,
         context_size INTEGER NOT NULL DEFAULT 0,
         compact_count INTEGER NOT NULL DEFAULT 0,
+        session_history_json TEXT NOT NULL DEFAULT '[]',
+        handoff_summary TEXT,
         current_activity TEXT,
         last_error TEXT,
         created_at TEXT NOT NULL,
@@ -289,6 +294,12 @@ export class SwarmStore {
     if (!memberCols.has('compact_count')) {
       this.db.exec('ALTER TABLE members ADD COLUMN compact_count INTEGER NOT NULL DEFAULT 0');
     }
+    if (!memberCols.has('session_history_json')) {
+      this.db.exec("ALTER TABLE members ADD COLUMN session_history_json TEXT NOT NULL DEFAULT '[]'");
+    }
+    if (!memberCols.has('handoff_summary')) {
+      this.db.exec('ALTER TABLE members ADD COLUMN handoff_summary TEXT');
+    }
     const postCols = new Set(
       this.db
         .prepare('PRAGMA table_info(posts)')
@@ -342,6 +353,9 @@ export class SwarmStore {
           ? options.contextOverflowPolicy
           : 'warn',
       ],
+      ['context_warn_pct', String(options.contextWarnPct ?? CONTEXT_WARN_PCT)],
+      ['context_repeat_compact_count', String(options.contextRepeatCompactCount ?? CONTEXT_REPEAT_COMPACT_COUNT)],
+      ['context_repeat_compact_pct', String(options.contextRepeatCompactPct ?? CONTEXT_REPEAT_COMPACT_PCT)],
       ['runtime_mode', options.runtimeMode || 'persistent'],
       ['isolate_codex_memories', options.isolateCodexMemories === true ? '1' : '0'],
       ['paused', '0'],
@@ -479,6 +493,13 @@ export class SwarmStore {
       leaderMemberId: leaderId,
       approvalMode: this.getMeta('approval_mode', 'native'),
       contextOverflowPolicy: this.getMeta('context_overflow_policy', 'warn'),
+      contextWarnPct: Number(this.getMeta('context_warn_pct', String(CONTEXT_WARN_PCT))),
+      contextRepeatCompactCount: Number(
+        this.getMeta('context_repeat_compact_count', String(CONTEXT_REPEAT_COMPACT_COUNT))
+      ),
+      contextRepeatCompactPct: Number(
+        this.getMeta('context_repeat_compact_pct', String(CONTEXT_REPEAT_COMPACT_PCT))
+      ),
       runtimeMode: this.getMeta('runtime_mode', 'persistent'),
       isolateCodexMemories: this.getMeta('isolate_codex_memories', '0') === '1',
       paused: this.getMeta('paused') === '1',
@@ -540,6 +561,9 @@ export class SwarmStore {
     resetBudget,
     approvalMode,
     contextOverflowPolicy,
+    contextWarnPct,
+    contextRepeatCompactCount,
+    contextRepeatCompactPct,
     swarmName,
     swarmGoal,
     verifyCommand,
@@ -587,6 +611,27 @@ export class SwarmStore {
       }
       if (contextOverflowPolicy !== undefined) {
         this.setMeta('context_overflow_policy', contextOverflowPolicy);
+      }
+      if (contextWarnPct !== undefined) {
+        const n = Number(contextWarnPct);
+        if (!Number.isInteger(n) || n < 30 || n > 99) {
+          throw new Error('contextWarnPct must be an integer between 30 and 99.');
+        }
+        this.setMeta('context_warn_pct', String(n));
+      }
+      if (contextRepeatCompactCount !== undefined) {
+        const n = Number(contextRepeatCompactCount);
+        if (!Number.isInteger(n) || n < 1 || n > 20) {
+          throw new Error('contextRepeatCompactCount must be an integer between 1 and 20.');
+        }
+        this.setMeta('context_repeat_compact_count', String(n));
+      }
+      if (contextRepeatCompactPct !== undefined) {
+        const n = Number(contextRepeatCompactPct);
+        if (!Number.isInteger(n) || n < 20 || n > 99) {
+          throw new Error('contextRepeatCompactPct must be an integer between 20 and 99.');
+        }
+        this.setMeta('context_repeat_compact_pct', String(n));
       }
       if (typeof swarmName === 'string' && swarmName.trim()) {
         this.setMeta('swarm_name', swarmName.trim().slice(0, 80));
@@ -650,6 +695,8 @@ export class SwarmStore {
           ? Math.min(100, Math.round((Number(row.context_used || 0) / Number(row.context_size || 0)) * 100))
           : null,
       compactCount: Number(row.compact_count || 0),
+      sessionHistory: safeJsonParse(row.session_history_json || '[]', []),
+      handoffSummary: row.handoff_summary || null,
       currentActivity: row.current_activity || null,
       lastError: row.last_error || null,
       createdAt: row.created_at,
@@ -952,6 +999,97 @@ export class SwarmStore {
     const current = this.getMember(cleanName);
     if (!current) return null;
     return this.updateMember(cleanName, { compactCount: current.compactCount + 1 });
+  }
+
+  /**
+   * Archive the member's current native session into `session_history_json` and reset
+   * to a fresh clean context window in-place (preserving name, role, Leader, worktree & branch).
+   */
+  rolloverMemberSession(
+    name,
+    {
+      summary = '',
+      reason = 'Context rollover',
+      actor = 'human',
+      wakeImmediately = false,
+      wakeFromHuman = true,
+      announce = true,
+    } = {}
+  ) {
+    const cleanName = String(name || '').replace(/^@+/, '').toLowerCase();
+    const current = this.getMember(cleanName);
+    if (!current) throw new Error(`Member "@${cleanName}" not found.`);
+    if (current.status === 'killed') throw new Error(`Cannot rollover killed member "@${cleanName}".`);
+
+    const ts = nowIso();
+    const cleanSummary = String(summary || '').trim().slice(0, 4000);
+    const snapshot = {
+      archivedAt: ts,
+      sessionId: current.sessionId || null,
+      engine: current.engine,
+      model: current.model,
+      contextUsed: current.contextUsed,
+      contextSize: current.contextSize,
+      contextPct: current.contextPct,
+      compactCount: current.compactCount,
+      totalTurns: current.totalTurns,
+      reason: String(reason || 'Context rollover').slice(0, 200),
+      actor: String(actor || 'human'),
+      summary: cleanSummary || null,
+    };
+    const nextHistory = [...(Array.isArray(current.sessionHistory) ? current.sessionHistory : []), snapshot].slice(-20);
+
+    let updated = null;
+    const events = [];
+    this._transaction(() => {
+      this.db
+        .prepare(
+          `UPDATE members
+           SET session_id = NULL,
+               context_used = 0,
+               context_size = 0,
+               compact_count = 0,
+               session_history_json = ?,
+               handoff_summary = ?,
+               last_error = NULL,
+               pending_wake = CASE WHEN ? = 1 THEN 1 ELSE pending_wake END,
+               wake_reason = CASE WHEN ? = 1 THEN ? ELSE wake_reason END,
+               wake_from_human = CASE WHEN ? = 1 THEN ? ELSE wake_from_human END,
+               updated_at = ?
+           WHERE name = ?`
+        )
+        .run(
+          JSON.stringify(nextHistory),
+          cleanSummary || null,
+          wakeImmediately ? 1 : 0,
+          wakeImmediately ? 1 : 0,
+          `Fresh session rollover by ${actor}`,
+          wakeImmediately ? 1 : 0,
+          wakeFromHuman ? 1 : 0,
+          ts,
+          cleanName
+        );
+      updated = this.getMember(cleanName);
+      events.push(this._recordEvent('member.updated', updated));
+      if (announce) {
+        const prevStats =
+          snapshot.contextPct != null
+            ? ` (prev: ${snapshot.contextPct}% ctx, ${snapshot.compactCount}× compacted)`
+            : '';
+        const body = cleanSummary
+          ? `Rolled over @${cleanName} to a fresh clean session in-place${prevStats}. Previous session archived (#${nextHistory.length}). Handoff: ${cleanSummary.slice(0, 240)}`
+          : `Rolled over @${cleanName} to a fresh clean session in-place${prevStats}. Previous session archived (#${nextHistory.length}); role, worktree & leadership preserved.`;
+        const res = this.db
+          .prepare(
+            `INSERT INTO posts (author, author_engine, mentions_json, topic, body, kind, created_at)
+             VALUES ('system', 'system', '[]', 'rollover', ?, 'system', ?)`
+          )
+          .run(body, ts);
+        events.push(this._recordEvent('post.created', this.getPost(Number(res.lastInsertRowid))));
+      }
+    });
+    for (const ev of events) this._notify(ev);
+    return { member: updated, archived: snapshot };
   }
 
   renameMember(oldName, newName) {
@@ -2047,6 +2185,8 @@ export class SwarmStore {
     claimedUpToPostId,
     sharedRevSeen,
     sessionId,
+    clearSessionAfterRollover = false,
+    consumedHandoff = false,
     ok,
     reply = '',
     fallbackMentions = [],
@@ -2172,7 +2312,8 @@ export class SwarmStore {
         .prepare(
           `UPDATE members
            SET status = ?,
-               session_id = COALESCE(?, session_id),
+               session_id = CASE WHEN ? = 1 THEN NULL ELSE COALESCE(?, session_id) END,
+               handoff_summary = CASE WHEN ? = 1 THEN NULL ELSE handoff_summary END,
                last_seen_post_id = ?,
                last_seen_shared_rev = CASE WHEN ? > last_seen_shared_rev THEN ? ELSE last_seen_shared_rev END,
                total_turns = total_turns + 1,
@@ -2185,7 +2326,9 @@ export class SwarmStore {
         )
         .run(
           nextMemberStatus,
+          clearSessionAfterRollover ? 1 : 0,
           sessionId || null,
+          consumedHandoff ? 1 : 0,
           nextSeenPostId,
           ok ? Number(sharedRevSeen || 0) : 0,
           ok ? Number(sharedRevSeen || 0) : 0,

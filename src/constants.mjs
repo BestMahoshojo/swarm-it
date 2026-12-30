@@ -28,24 +28,34 @@ export const CONTEXT_REPEAT_COMPACT_PCT = 60;
 
 export const REALISTIC_MEMBER_NAMES_ZH = [
   // 星辰与宇宙
-  '天狼星', '织女星', '参宿四', '北落师门', '猎户座', '仙女座', '半人马', '卡西尼', '旅行者',
-  // 书籍、电影与艺术作品
-  '沙丘', '索拉里斯', '银翼杀手', '星际穿越', '盗梦空间', '银河漫游', '百年孤独', '星月夜', '巴别塔',
-  // 经典角色与先贤
-  '福尔摩斯', '唐吉诃德', '莫比乌斯', '普罗米修斯', '阿西莫夫', '图灵', '达芬奇', '瓦力', '龙猫', '风之谷',
-  // 技术与哲学幽默映射
-  '薛定谔的猫', '橡皮鸭', '奥卡姆剃刀', '拉普拉斯妖', '缸中之脑', '忒修斯之船', '巴甫洛夫', '图灵机',
+  '天狼星', '织女星', '参宿四', '北落师门', '猎户座', '仙女座', '半人马', '卡西尼', '旅行者', '哈勃',
+  // 科幻、文学、影视与艺术
+  '三体', '面壁者', '罗辑', '章北海', '沙丘', '索拉里斯', '银翼杀手', '星际穿越', '盗梦空间',
+  '银河漫游', '百年孤独', '星月夜', '巴别塔', '黑客帝国', '尼奥', '异形', '疯狂麦克斯',
+  '福尔摩斯', '唐吉诃德', '莫比乌斯', '普罗米修斯', '阿西莫夫', '图灵', '达芬奇',
+  // 游戏与动漫角色
+  '格拉多斯', '塞尔达', '林克', '黑神话', '空洞骑士', '艾尔登', '杰洛特', '奎托斯',
+  '瓦力', '龙猫', '千寻', '风之谷', '幽灵公主', '初号机', '高达', '路飞', '索隆',
+  '柯南', '皮卡丘', '马里奥', '史莱姆', '派蒙', '银狼', '卡夫卡', '赛博朋克',
+  // 模型别称与互联网/技术哲学梗
+  '哈基米', '双子星', '克总', '大聪明', '茶皮提', '橡皮鸭', '薛定谔的猫', '奥卡姆剃刀',
+  '拉普拉斯妖', '缸中之脑', '忒修斯之船', '图灵机', '炼丹师', '赛博打工人', '卷王', '硅基生物',
 ];
 
 export const REALISTIC_MEMBER_NAMES_EN = [
   // Stars & Cosmos
   'sirius', 'vega', 'altair', 'rigel', 'polaris', 'antares', 'orion', 'lyra', 'cassini', 'voyager',
   // Books, Film & Art
-  'solaris', 'dune', 'blade-runner', 'interstellar', 'babel', 'starry-night', 'odyssey', 'neuromancer', 'foundation', 'inception',
-  // Iconic Characters & Minds
-  'holmes', 'quixote', 'mobius', 'prometheus', 'asimov', 'turing', 'davinci', 'walle', 'totoro', 'hal9000',
-  // Witty Tech & Philosophy
-  'rubber-duck', 'ockham', 'laplace', 'schrodinger', 'marvin', 'theseus',
+  'solaris', 'dune', 'blade-runner', 'interstellar', 'babel', 'starry-night', 'odyssey', 'neuromancer',
+  'foundation', 'inception', 'matrix', 'neo', 'wallfacer', 'holmes', 'quixote', 'mobius', 'prometheus',
+  'asimov', 'turing', 'davinci', 'hal9000', 'marvin',
+  // Games & Anime
+  'glados', 'wheatley', 'zelda', 'link', 'geralt', 'kratos', 'hollow-knight', 'elden', 'walle',
+  'totoro', 'chihiro', 'eva01', 'gundam', 'luffy', 'zoro', 'conan', 'pikachu', 'mario', 'slime',
+  'paimon', 'silver-wolf', 'kafka', 'kirby', 'samus',
+  // AI Nicknames, Dev Memes & Philosophy
+  'hakimi', 'gemini-twin', 'claude-boss', 'rubber-duck', 'ockham', 'laplace', 'schrodinger',
+  'theseus', 'clippy', 'token-goblin', 'alchemist', 'silicon-cat',
 ];
 
 export function pickRandomMemberName(existingNames = [], { lang = 'zh' } = {}) {

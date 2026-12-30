@@ -39,6 +39,7 @@ export class SwarmDispatcher {
     });
     this.activeTurns = new Map(); // memberName -> { turnId, controller, promise, member }
     this.transitioningMembers = new Set(); // members mid-engine-switch (blocked from dispatch)
+    this.pendingRollovers = new Set(); // members that self-rolled over mid-turn (close old runtime after turn finishes)
     this.pendingApprovals = new Map(); // approvalId -> { memberName, resolve }
     this.liveStreams = new Map(); // memberName -> { memberName, engine, text, thought, tool, updatedAt }
     this.contextUsages = new Map(); // memberName -> { used, size, pct }
@@ -92,6 +93,7 @@ export class SwarmDispatcher {
   getNativeCommands() {
     const base = [
       { name: 'compact', source: 'native', usage: '/compact [@member|@all]', description: 'Native context compaction (Codex / AGY)', descriptionZh: '调用原生上下文压缩（Codex / AGY）' },
+      { name: 'rollover', source: 'swarm', usage: '/rollover @member [summary]', description: 'Archive old session & start fresh context in-place', descriptionZh: '原位换新会话（保留角色/worktree，归档旧会话）' },
       { name: 'fork', source: 'native', usage: '/fork @source <new-name> [-w] [brief]', description: 'Native session fork (Codex / AGY)', descriptionZh: '原生分叉成员会话（Codex / AGY）' },
       { name: 'plan', source: 'native', usage: '/plan [@member] <task>', description: 'Native planning mode (AGY / Codex)', descriptionZh: '调用原 Agent 规划模式' },
       { name: 'review', source: 'codex', usage: '/review [@codex] [scope]', description: 'Native code review (Codex / AGY)', descriptionZh: '调用原 Agent 代码审查' },
@@ -395,6 +397,62 @@ export class SwarmDispatcher {
     return { ...added, nativeForked: Boolean(forkedSessionId) };
   }
 
+  /**
+   * Archive a member's current session into sessionHistory and switch it to a fresh clean
+   * context window IN-PLACE (keeping exact name, role, Leader status, nativePolicy & worktree).
+   * Handles both external/idle rollovers and safe mid-turn self-rollovers cleanly.
+   */
+  async rolloverMember(
+    name,
+    { summary = '', reason = 'Context rollover', actor = 'human', wakeImmediately = false, wakeFromHuman = true } = {}
+  ) {
+    const clean = String(name || '').replace(/^@+/, '').toLowerCase();
+    const current = this.store.getMember(clean);
+    if (!current) throw new Error(`Member "@${clean}" not found.`);
+    if (current.status === 'killed') throw new Error(`Cannot rollover killed member "@${clean}".`);
+
+    const isSelfMidTurn =
+      this.activeTurns.has(clean) &&
+      String(actor || '').replace(/^@+/, '').toLowerCase() === clean;
+
+    if (isSelfMidTurn) {
+      // Defer closing the old runtime process until the current MCP turn completes cleanly
+      this.pendingRollovers.add(clean);
+      this.contextUsages.delete(clean);
+      const res = this.store.rolloverMemberSession(clean, {
+        summary,
+        reason,
+        actor,
+        wakeImmediately: Boolean(wakeImmediately),
+        wakeFromHuman: Boolean(wakeFromHuman),
+        announce: true,
+      });
+      return { ...res, deferredUntilTurnEnd: true };
+    }
+
+    // External or idle rollover: abort any active turn and close old runtime session immediately
+    this.transitioningMembers.add(clean);
+    try {
+      this.abortMemberTurn(clean);
+      this._cancelPendingApprovalsForMember(clean);
+      await this.runtimeManager.closeMember(clean);
+      this.contextUsages.delete(clean);
+      const res = this.store.rolloverMemberSession(clean, {
+        summary,
+        reason,
+        actor,
+        wakeImmediately: Boolean(wakeImmediately),
+        wakeFromHuman: Boolean(wakeFromHuman),
+        announce: true,
+      });
+      if (wakeImmediately) this.schedule();
+      return { ...res, deferredUntilTurnEnd: false };
+    } finally {
+      this.transitioningMembers.delete(clean);
+      this.schedule();
+    }
+  }
+
   async updateMemberConfig(
     name,
     { newName, name: altNewName, displayName, avatarColor, engine, model, effort, role, brief, readonly, nativePolicy, lastError } = {}
@@ -667,22 +725,42 @@ export class SwarmDispatcher {
     if (!member) throw new Error(`Member "@${name}" not found.`);
     const merged = mergeMemberWorktree(this.store.paths.projectRoot, member);
     const mergedAt = new Date().toISOString();
+    let completedTaskId = null;
     if (postId != null) {
       const targetPost = this.store.getPost(postId);
       if (targetPost?.meta?.delivery) {
+        const linkedTaskId = targetPost.meta.delivery.taskId ?? null;
+        if (linkedTaskId != null) {
+          const linked = this.store.listTasks().find((t) => t.id === linkedTaskId);
+          if (linked && linked.status !== 'done') {
+            this.store.updateTask(linked.id, {
+              status: 'done',
+              result: `Merged branch ${merged.branchName} (${merged.commit || 'HEAD'})`,
+              actor: 'human',
+            });
+            completedTaskId = linked.id;
+          }
+        }
         this.store.updatePostMeta(postId, {
-          delivery: { ...targetPost.meta.delivery, merged: true, mergedAt },
+          delivery: {
+            ...targetPost.meta.delivery,
+            merged: true,
+            mergedAt,
+            taskCompleted: Boolean(completedTaskId),
+          },
         });
       }
     }
     this.store.addPost({
       author: 'system',
       authorEngine: 'system',
-      body: `Merged branch \`${merged.branchName}\` from @${member.name} into main workspace.`,
+      body: completedTaskId
+        ? `Merged branch \`${merged.branchName}\` from @${member.name} into main workspace and marked Task #${completedTaskId} done.`
+        : `Merged branch \`${merged.branchName}\` from @${member.name} into main workspace.`,
       topic: 'git',
       kind: 'system',
     });
-    return merged;
+    return { ...merged, completedTaskId };
   }
 
   async verifyMemberWorkspace(name, { command = null, postId = null } = {}) {
@@ -1117,7 +1195,7 @@ export class SwarmDispatcher {
       this.cancelApprovalByExternalId(member.name, externalRequestId);
 
     const onSessionOpen = (sid) => {
-      if (!sid || sid === member.sessionId) return;
+      if (!sid || sid === member.sessionId || this.pendingRollovers.has(member.name)) return;
       try {
         this.store.updateMember(member.name, { sessionId: sid });
       } catch {
@@ -1175,13 +1253,25 @@ export class SwarmDispatcher {
         ? parseMentionsFromText(result.reply, { knownNames, exclude: member.name })
         : [];
 
+    const rolledOverMidTurn = this.pendingRollovers.delete(member.name);
+    if (rolledOverMidTurn) {
+      try {
+        await this.runtimeManager.closeMember(member.name);
+      } catch {
+        // Ignore close error on rollover
+      }
+      this.contextUsages.delete(member.name);
+    }
+
     try {
       const completed = this.store.completeTurn({
         turnId,
         memberName: member.name,
         claimedUpToPostId,
         sharedRevSeen: sharedMemory.rev,
-        sessionId: result.sessionId || null,
+        sessionId: rolledOverMidTurn ? null : result.sessionId || null,
+        clearSessionAfterRollover: rolledOverMidTurn,
+        consumedHandoff: Boolean(isFirstTurn && member.handoffSummary && result.ok && !rolledOverMidTurn),
         ok: Boolean(result.ok),
         reply: result.reply || '',
         fallbackMentions,
@@ -1197,6 +1287,10 @@ export class SwarmDispatcher {
         if (wtSummary.hasChanges) {
           const targetPost = completed?.fallbackPost || this.store.getLatestPostForTurn(turnId);
           if (targetPost) {
+            const activeTask =
+              this.store
+                .listTasks()
+                .find((t) => t.owner === member.name && t.status === 'in_progress') || null;
             this.store.updatePostMeta(targetPost.id, {
               delivery: {
                 memberName: member.name,
@@ -1208,6 +1302,8 @@ export class SwarmDispatcher {
                 files: wtSummary.files.slice(0, 8),
                 commitsAhead: wtSummary.commitsAhead,
                 dirty: wtSummary.dirty,
+                taskId: activeTask?.id ?? null,
+                taskTitle: activeTask?.title ?? null,
                 verifyCommand: this.store.getSwarmState().verifyCommand || '',
                 verify: null,
                 merged: false,
