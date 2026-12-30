@@ -18,6 +18,8 @@ import {
   inspectGitRepo,
   mergeMemberWorktree,
   removeMemberWorktree,
+  runWorktreeVerification,
+  summarizeWorktreeChanges,
 } from './worktree.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -660,10 +662,19 @@ export class SwarmDispatcher {
     return { member: updated, worktreeResult };
   }
 
-  mergeMember(name) {
+  mergeMember(name, { postId = null } = {}) {
     const member = this.store.getMember(name);
     if (!member) throw new Error(`Member "@${name}" not found.`);
     const merged = mergeMemberWorktree(this.store.paths.projectRoot, member);
+    const mergedAt = new Date().toISOString();
+    if (postId != null) {
+      const targetPost = this.store.getPost(postId);
+      if (targetPost?.meta?.delivery) {
+        this.store.updatePostMeta(postId, {
+          delivery: { ...targetPost.meta.delivery, merged: true, mergedAt },
+        });
+      }
+    }
     this.store.addPost({
       author: 'system',
       authorEngine: 'system',
@@ -672,6 +683,119 @@ export class SwarmDispatcher {
       kind: 'system',
     });
     return merged;
+  }
+
+  async verifyMemberWorkspace(name, { command = null, postId = null } = {}) {
+    const member = this.store.getMember(name);
+    if (!member) throw new Error(`Member "@${name}" not found.`);
+    const swarmState = this.store.getSwarmState();
+    const cmd = String(command || swarmState.verifyCommand || '').trim();
+    if (!cmd) {
+      throw new Error('No verification command configured. Set one in Project Settings (⚙).');
+    }
+    const verify = await runWorktreeVerification(member.workspacePath, cmd);
+    let updatedPost = null;
+    if (postId != null) {
+      const existing = this.store.getPost(postId);
+      if (existing?.meta?.delivery) {
+        updatedPost = this.store.updatePostMeta(postId, {
+          delivery: { ...existing.meta.delivery, verify },
+        });
+      }
+    }
+    return { member: member.name, verify, post: updatedPost };
+  }
+
+  requestCrossEngineReview(name, { reviewer = null, postId = null } = {}) {
+    const author = this.store.getMember(name);
+    if (!author) throw new Error(`Member "@${name}" not found.`);
+    const alive = this.store
+      .listMembers({ includeKilled: false })
+      .filter((m) => m.name !== author.name && m.status !== 'paused');
+
+    let target = null;
+    if (reviewer) {
+      const cleanRev = String(reviewer).trim().replace(/^@+/, '').toLowerCase();
+      target = alive.find((m) => m.name === cleanRev);
+      if (!target) throw new Error(`Reviewer "@${cleanRev}" is not available or paused.`);
+    } else {
+      const otherEngine = alive.filter((m) => m.engine !== author.engine);
+      target =
+        otherEngine.find((m) => m.readonly) ||
+        otherEngine[0] ||
+        alive.find((m) => m.readonly) ||
+        alive[0] ||
+        null;
+      if (!target) {
+        throw new Error('No available teammate to perform cross-engine review.');
+      }
+    }
+
+    const summary = summarizeWorktreeChanges(author.workspacePath, author.baseCommit);
+    const filesText = (summary.files || [])
+      .slice(0, 8)
+      .map((f) => `- \`${f.path}\` (+${f.additions}/-${f.deletions})`)
+      .join('\n');
+    const reviewBody = [
+      `@${target.name} 请对 @${author.name}（${author.engine}）的分支 \`${summary.branch || author.branchName || 'worktree'}\` 进行独立只读代码审查（共 ${summary.fileCount} 个文件，+${summary.additions}/-${summary.deletions}）：`,
+      filesText || '- (查看工作区变更)',
+      `工作目录：\`${author.workspacePath}\`。请聚焦真实正确性、边界条件与安全隐患，给出简洁审查结论（若无阻断项直接确认，不需要回环讨论请传 \`to: []\`）。`,
+    ].join('\n');
+
+    const res = this.store.addPost({
+      author: 'human',
+      authorEngine: 'human',
+      mentions: [target.name],
+      body: reviewBody,
+      topic: 'cross-review',
+      kind: 'chat',
+      isHuman: true,
+    });
+    if (postId != null) {
+      const existing = this.store.getPost(postId);
+      if (existing?.meta?.delivery) {
+        this.store.updatePostMeta(postId, {
+          delivery: { ...existing.meta.delivery, reviewer: target.name, reviewPostId: res.post.id },
+        });
+      }
+    }
+    this.schedule();
+    return { reviewer: target.name, post: res.post, wokeMembers: res.wokeMembers };
+  }
+
+  triggerBlindCritique(roundId) {
+    let round = this.store.getBlindRound(roundId);
+    if (!round) throw new Error(`Blind round #${roundId} not found.`);
+    if (round.status !== 'revealed') {
+      round = this.store.revealBlindRound(roundId).round;
+    }
+    const participants = (round.participants || []).filter((pName) => {
+      const m = this.store.getMember(pName);
+      return m && m.status !== 'killed' && m.status !== 'paused';
+    });
+    if (participants.length < 2) {
+      throw new Error('At least 2 ready participants are needed for cross-critique.');
+    }
+    const body = [
+      `${participants.map((n) => `@${n}`).join(' ')} 双盲答案已全部揭示，请各用 **1 轮** 互相挑刺：`,
+      `1. 指出对方方案中 1~3 个最关键的硬伤、盲区或风险；`,
+      `2. 给出你认可对方优于自己的部分与整合建议；`,
+      `3. 本轮结束后交由人类拍板，发帖时请传 \`to: []\`（不要继续互相唤醒）。`,
+    ].join('\n');
+
+    const res = this.store.addPost({
+      author: 'human',
+      authorEngine: 'human',
+      mentions: participants,
+      visibility: round.targetVisibility,
+      visibilityTargets: round.targetVisibilityTargets,
+      body,
+      topic: 'blind-critique',
+      kind: 'chat',
+      isHuman: true,
+    });
+    this.schedule();
+    return { round, post: res.post, wokeMembers: res.wokeMembers };
   }
 
   abortMemberTurn(name) {
@@ -846,12 +970,33 @@ export class SwarmDispatcher {
       viewer: member.name,
     });
 
-    const replyScope = resolveTurnReplyScope({
-      memberName: member.name,
-      deltaPosts,
-      leaderMemberId: swarmState.leaderMemberId,
-    });
+    // Check if an unread triggering post belongs to an open Blind Independent Round for this member
+    let activeBlindRound = null;
+    for (let i = deltaPosts.length - 1; i >= 0; i -= 1) {
+      const rid = deltaPosts[i]?.meta?.blind?.roundId;
+      if (rid != null && deltaPosts[i]?.meta?.blind?.role === 'prompt') {
+        const br = this.store.getBlindRound(rid);
+        if (
+          br &&
+          br.status === 'open' &&
+          br.participants.includes(member.name) &&
+          !br.submitted.includes(member.name)
+        ) {
+          activeBlindRound = br;
+          break;
+        }
+      }
+    }
+
+    const replyScope = activeBlindRound
+      ? { visibility: 'only', visibilityTargets: [member.name] }
+      : resolveTurnReplyScope({
+          memberName: member.name,
+          deltaPosts,
+          leaderMemberId: swarmState.leaderMemberId,
+        });
     this.store.setTurnReplyScope(turnId, replyScope);
+    this.store.setTurnBlindRound(turnId, activeBlindRound ? activeBlindRound.id : null);
 
     const systemInstructions = buildSystemInstructions({
       member,
@@ -869,6 +1014,7 @@ export class SwarmDispatcher {
       deltaPosts,
       sharedMemory,
       replyScope,
+      blindRound: activeBlindRound,
       isFirstTurn,
       useMcpTools: isPersistent,
       inlineSystemInstructions: !isPersistent,
@@ -1030,7 +1176,7 @@ export class SwarmDispatcher {
         : [];
 
     try {
-      this.store.completeTurn({
+      const completed = this.store.completeTurn({
         turnId,
         memberName: member.name,
         claimedUpToPostId,
@@ -1044,6 +1190,32 @@ export class SwarmDispatcher {
         error: result.error || null,
         aborted: Boolean(result.aborted),
       });
+
+      // Attach inline Worktree Delivery Card if this isolated builder produced real workspace changes
+      if (result.ok && member.workspaceMode === 'worktree') {
+        const wtSummary = summarizeWorktreeChanges(member.workspacePath, member.baseCommit);
+        if (wtSummary.hasChanges) {
+          const targetPost = completed?.fallbackPost || this.store.getLatestPostForTurn(turnId);
+          if (targetPost) {
+            this.store.updatePostMeta(targetPost.id, {
+              delivery: {
+                memberName: member.name,
+                engine: member.engine,
+                branch: wtSummary.branch || member.branchName || null,
+                fileCount: wtSummary.fileCount,
+                additions: wtSummary.additions,
+                deletions: wtSummary.deletions,
+                files: wtSummary.files.slice(0, 8),
+                commitsAhead: wtSummary.commitsAhead,
+                dirty: wtSummary.dirty,
+                verifyCommand: this.store.getSwarmState().verifyCommand || '',
+                verify: null,
+                merged: false,
+              },
+            });
+          }
+        }
+      }
     } catch {
       // Hub may already be shutting down and closing SQLite.
     }

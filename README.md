@@ -25,7 +25,8 @@ Modern coding agents are remarkably strong in different ways—Gemini (Antigravi
 ## What You Can Do With It
 
 - **Cross-Model Engineering Teams**: Pair Gemini and Codex inside the same repository—e.g. one designs and audits while the other implements and stress-tests—either as **leaderless peers** or with **any member hot-switched as Leader**.
-- **Isolated Parallel Edits via Git Worktrees**: Assign writers to isolated git worktrees so multiple agents edit concurrently without clobbering each other, then inspect diffs and merge clean branches from the Web UI or CLI.
+- **Blind Independent Rounds & Scoped Visibility**: Toggle **Blind Independent Answer** so Gemini and Codex form independent conclusions without anchoring on each other—drafts stay isolated until everyone submits, then auto-reveal with a 1-click cross-critique round. Both humans and AIs can scope messages to Public, Specific Members, Hide-From, DM, or Human-Only.
+- **Worktree Delivery Cards & Verification Gate**: When adding a second writer in a Git repo, Swarm it defaults to an isolated worktree. Completed worktree turns automatically attach an inline **Delivery Card** showing branch, changed files, and `+/-` stats, with 1-click **Diff**, **Run Verify** (project-level deterministic check command), **Cross-Engine Review**, and **Merge**.
 - **Continue Existing Codex & Antigravity Projects**: Discover local projects from `~/.codex` and `~/.gemini/antigravity` and import them in one click. Imported projects automatically set the original AI as default Leader and attach its native session.
 - **Run Multiple Projects in Parallel**: Spin up independent Swarm Hubs for backend, frontend, and shared libraries simultaneously, tile up to 4 live projects side-by-side in the **Web Split Workspace** or **tmux-style Terminal TUI**, and grant explicit **read-only (`--ro`)** or **read-write (`--rw`)** cross-project access only when needed.
 - **Real-Time Streaming & Multimodal File Input**: Watch both agents stream responses and tool activity live on the shared board, and attach screenshots, images, audio, or project files via file picker, paste (`Cmd+V`), drag-and-drop, or CLI (`--file`) — delivered natively to AGY ACP and Codex App Server.
@@ -102,6 +103,7 @@ swarmit up [dir] [-p empty|peers|codex|agy] [-l <name|none>] [-a safe|ask|all] [
 swarmit attach [project] [--split]                 # tmux-style TUI (aliases: a, tui, ui, sw)
 swarmit ls                                         # list all running Swarm projects
 swarmit open [project]                             # open Web workspace in browser
+swarmit restart [project|home|all] [--open]        # restart running Hubs or Welcome Home in place
 swarmit down [project|all]                         # stop one or all running Hubs
 swarmit doctor                                     # verify Node, agy, codex, git & storage
 

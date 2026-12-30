@@ -220,7 +220,8 @@ const COMMAND_HELP = {
   rename: `swarmit rename <old-name> <new-name> — Rename an AI member handle (retains session & history)`,
   role: `swarmit role <member> "<new role>" [--brief "..."] [-ro] [--engine codex|agy] — Switch member role identity`,
   ls: `swarmit ls / ps — List all parallel running Swarm projects & live status`,
-  down: `swarmit down / kill [project|all] — Stop current, named, or ALL running Swarm Hubs`,
+  down: `swarmit down / kill [project|home|all] — Stop current, named, launcher, or ALL running Swarm Hubs (waits cleanly for exit)`,
+  restart: `swarmit restart [project|home|all] [--open] — Gracefully stop, wait for exit, and restart on the same port(s)`,
   link: `swarmit link <dir|project> [--ro|--rw] [--as <alias>] — Authorize cross-project access`,
   say: `swarmit say [@member] "<message>" [-P <project>] [--to a,b] [--stdin] — Post to board`,
   spawn: `swarmit spawn <name> <codex|agy> "<brief>" [-w] [-ro] [-m <model>] [-e <effort>]`,
@@ -261,6 +262,7 @@ Projects & Import (Default: Blank / No Leader · Imported: Original AI as Leader
   swarmit import [--from codex|agy] [dir|name] [--no-open|-A|-f]
   swarmit ls                       List all parallel running Swarm projects
   swarmit down [project|home|all]  Stop current, named, launcher, or all Swarms
+  swarmit restart [proj|home|all]  Gracefully restart project, launcher, or all Swarms
   swarmit open [project]           Open Web Dashboard (EN/中文 · Light/Dark · Split)
 
 Team, Roles & Settings (add -P <project> to target any parallel project):
@@ -502,6 +504,28 @@ async function cmdLs(flags) {
   }
 }
 
+function isPidLive(pid) {
+  const n = Number(pid || 0);
+  if (!Number.isInteger(n) || n <= 1) return false;
+  try {
+    process.kill(n, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function waitForPidExit(pid, timeoutMs = 6000) {
+  const n = Number(pid || 0);
+  if (!Number.isInteger(n) || n <= 1) return true;
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!isPidLive(n)) return true;
+    await new Promise((r) => setTimeout(r, 80));
+  }
+  return !isPidLive(n);
+}
+
 async function cmdDown(target, flags) {
   if (target === 'home' || target === 'launcher') {
     const launcher = getRunningLauncher();
@@ -509,7 +533,8 @@ async function cmdDown(target, flags) {
       console.log('Swarm it Welcome Launcher is not running.');
       return;
     }
-    await fetch(`${launcher.url}/api/shutdown`, { method: 'POST' });
+    await fetch(`${launcher.url}/api/shutdown`, { method: 'POST' }).catch(() => {});
+    await waitForPidExit(launcher.pid, 6000);
     console.log(`Stopped Welcome Launcher (${launcher.url}).`);
     return;
   }
@@ -520,9 +545,11 @@ async function cmdDown(target, flags) {
       console.log('No running Swarm it Hubs.');
       return;
     }
+    const pids = [];
     for (const p of running) {
       try {
         await new SwarmClient({ url: p.url }).shutdown();
+        if (p.pid) pids.push(p.pid);
         console.log(`Stopped ${p.name} (${p.url})`);
       } catch (err) {
         console.error(`Failed to stop ${p.name}: ${err.message}`);
@@ -530,15 +557,84 @@ async function cmdDown(target, flags) {
     }
     if (launcher) {
       await fetch(`${launcher.url}/api/shutdown`, { method: 'POST' }).catch(() => {});
+      if (launcher.pid) pids.push(launcher.pid);
       console.log(`Stopped Welcome Launcher (${launcher.url})`);
     }
+    await Promise.all(pids.map((pid) => waitForPidExit(pid, 6000)));
     return;
   }
+  const runningBefore = listRunningProjects();
   const client = target
     ? new SwarmClient({ project: target })
     : makeClient(flags);
+  const match = runningBefore.find((p) => p.url === client.url);
   await client.shutdown();
+  if (match?.pid) await waitForPidExit(match.pid, 6000);
   console.log(`Stopped Swarm it Hub (${client.url}).`);
+}
+
+async function cmdRestart(target, flags) {
+  const shouldOpen = Boolean(flags.open || flags.o);
+  if (target === 'home' || target === 'launcher') {
+    const prev = getRunningLauncher();
+    if (prev) {
+      await fetch(`${prev.url}/api/shutdown`, { method: 'POST' }).catch(() => {});
+      await waitForPidExit(prev.pid, 6000);
+    }
+    const launched = await spawnDetachedLauncher({
+      port: prev?.port || 4779,
+      defaultCwd: process.cwd(),
+    });
+    console.log(`◈ Restarted Welcome Home at ${launched.url} (pid ${launched.pid})`);
+    if (shouldOpen) openBrowser(launched.url);
+    return;
+  }
+
+  if (target === 'all' || flags.all) {
+    const running = listRunningProjects();
+    const prevLauncher = getRunningLauncher();
+    if (!running.length && !prevLauncher) {
+      console.log('No running Swarm it services to restart.');
+      return;
+    }
+    await cmdDown('all', { all: true });
+    if (prevLauncher) {
+      const l = await spawnDetachedLauncher({
+        port: prevLauncher.port || 4779,
+        defaultCwd: process.cwd(),
+      });
+      console.log(`◈ Restarted Welcome Home at ${l.url} (pid ${l.pid})`);
+    }
+    for (const p of running) {
+      const spawned = await spawnDetachedProjectHub({
+        projectPath: p.projectRoot,
+        port: p.port || 4780,
+        preset: 'empty',
+        approvalMode: null,
+      });
+      const proj = spawned.project || spawned;
+      console.log(`◈ Restarted ${proj.name} at ${proj.url} (pid ${proj.pid})`);
+    }
+    return;
+  }
+
+  const running = listRunningProjects();
+  const client = target ? new SwarmClient({ project: target }) : makeClient(flags);
+  const match = running.find((p) => p.url === client.url);
+  if (!match) {
+    throw new Error(`Could not resolve running project for "${target || 'current workspace'}".`);
+  }
+  await client.shutdown();
+  await waitForPidExit(match.pid, 6000);
+  const spawned = await spawnDetachedProjectHub({
+    projectPath: match.projectRoot,
+    port: match.port || 4780,
+    preset: 'empty',
+    approvalMode: null,
+  });
+  const proj = spawned.project || spawned;
+  console.log(`◈ Restarted ${proj.name} at ${proj.url} (pid ${proj.pid})`);
+  if (shouldOpen) openBrowser(proj.url);
 }
 
 async function cmdOpen(target, flags) {
@@ -1141,6 +1237,7 @@ async function main() {
   if (cmd === 'config' || cmd === 'set') return cmdConfig([sub, ...rest].filter(Boolean), flags);
   if (cmd === 'ls' || cmd === 'ps' || cmd === 'projects') return cmdLs(flags);
   if (cmd === 'down' || cmd === 'stop' || cmd === 'kill') return cmdDown(sub, flags);
+  if (cmd === 'restart') return cmdRestart(sub, flags);
   if (cmd === 'open') return cmdOpen(sub, flags);
   if (cmd === 'say') return cmdSay([sub, ...rest].filter(Boolean), flags);
   if (cmd === 'compact') return cmdCompact([sub, ...rest].filter(Boolean), flags);

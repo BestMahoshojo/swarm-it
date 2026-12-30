@@ -111,6 +111,7 @@ export function buildSystemInstructions({ member, swarmState, linkedProjects = [
     `You are **@${member.name}** (${member.role}) in project Swarm **${swarmState.swarmName}**.`,
     `- Engine: \`${member.engine}\` (\`${member.model}\`)`,
     `- Workspace: \`${member.workspacePath}\` (mode: \`${member.workspaceMode}\`${member.readonly ? ', READ-ONLY — do NOT modify project files' : ''})`,
+    swarmState.verifyCommand ? `- Project Verification Command: \`${swarmState.verifyCommand}\`` : '',
     `- ${leadershipLine(member, swarmState.leaderMemberId)}`,
     ``,
     `## Role & Ownership`,
@@ -148,6 +149,11 @@ function formatContextHealthNotice(member, swarmState) {
   return `Context Health Notice: Your context usage is **${pct}%** (compacted ${compacts}×). Keep replies concise and persist critical conclusions in Shared Memory (\`memory_write\`) so the human can compact or fork cleanly.`;
 }
 
+function formatBlindRoundNotice(blindRound) {
+  if (!blindRound || blindRound.status !== 'open') return '';
+  return `Blind Independent Round #${blindRound.id}: You are answering **independently** alongside teammates (${(blindRound.participants || []).map((m) => `@${m}`).join(', ')}). Your reply stays hidden from peers until everyone submits so no one anchors on another's answer. Pass \`to: []\` (do NOT wake teammates yet) and present your own independent analysis directly.`;
+}
+
 function formatReplyScopeNotice(replyScope) {
   if (!replyScope || replyScope.visibility === 'public') return '';
   const targets = (replyScope.visibilityTargets || []).map((m) => `@${m}`).join(', ');
@@ -172,12 +178,14 @@ export function buildTurnPrompt({
   deltaPosts,
   sharedMemory,
   replyScope = null,
+  blindRound = null,
   isFirstTurn,
   useMcpTools = true,
   inlineSystemInstructions = false,
 }) {
   const parts = [];
-  const scopeNotice = formatReplyScopeNotice(replyScope);
+  const blindNotice = formatBlindRoundNotice(blindRound);
+  const scopeNotice = blindNotice ? '' : formatReplyScopeNotice(replyScope);
   const contextNotice = formatContextHealthNotice(member, swarmState);
 
   if (inlineSystemInstructions && isFirstTurn) {
@@ -207,7 +215,9 @@ export function buildTurnPrompt({
       ``,
       `## Recent Board Posts`,
       formatPosts(deltaPosts),
+      blindNotice ? `\n${blindNotice}` : '',
       scopeNotice ? `\n${scopeNotice}` : '',
+      contextNotice ? `\n${contextNotice}` : '',
       ``,
       `Proceed with your turn as @${member.name}.`
     );
@@ -237,6 +247,7 @@ export function buildTurnPrompt({
     ``,
     `## New Board Posts Since Your Last Turn`,
     formatPosts(deltaPosts),
+    blindNotice ? `\n${blindNotice}` : '',
     scopeNotice ? `\n${scopeNotice}` : '',
     contextNotice ? `\n${contextNotice}` : '',
     ``,

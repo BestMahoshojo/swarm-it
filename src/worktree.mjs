@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { STATE_DIR_NAME, getStatePaths } from './constants.mjs';
@@ -159,6 +159,167 @@ export function getWorktreeStatusAndDiff(workspacePath, baseCommit = null) {
     diffStat,
     diff: diff.slice(0, 120_000),
   };
+}
+
+/**
+ * Compute a concise, structured summary of changes in a member's worktree
+ * (both committed changes since baseCommit and uncommitted/untracked files)
+ * for inline Delivery Cards in the chat stream.
+ */
+export function summarizeWorktreeChanges(workspacePath, baseCommit = null) {
+  if (!workspacePath || !fs.existsSync(workspacePath)) {
+    return { exists: false, hasChanges: false, fileCount: 0, additions: 0, deletions: 0, files: [] };
+  }
+  const info = inspectGitRepo(workspacePath);
+  if (!info.isGitRepo) {
+    return { exists: true, hasChanges: false, fileCount: 0, additions: 0, deletions: 0, files: [] };
+  }
+
+  const compareRef = baseCommit || 'HEAD';
+  let commitsAhead = 0;
+  if (baseCommit) {
+    try {
+      commitsAhead = Number(runGit(workspacePath, ['rev-list', '--count', `${baseCommit}..HEAD`]) || 0);
+    } catch {
+      commitsAhead = 0;
+    }
+  }
+
+  const fileMap = new Map();
+  let numstatRaw = '';
+  try {
+    numstatRaw = runGit(workspacePath, ['diff', '--numstat', compareRef]);
+  } catch {
+    try {
+      numstatRaw = runGit(workspacePath, ['diff', '--numstat']);
+    } catch {
+      numstatRaw = '';
+    }
+  }
+
+  for (const line of numstatRaw.split(/\r?\n/).filter(Boolean)) {
+    const parts = line.split('\t');
+    if (parts.length < 3) continue;
+    const add = parts[0] === '-' ? 0 : Number(parts[0]) || 0;
+    const del = parts[1] === '-' ? 0 : Number(parts[1]) || 0;
+    const filePath = parts.slice(2).join('\t').trim();
+    if (!filePath) continue;
+    fileMap.set(filePath, { path: filePath, status: 'M', additions: add, deletions: del });
+  }
+
+  const porcelain = runGit(workspacePath, ['status', '--porcelain']);
+  const dirty = porcelain.length > 0;
+  for (const line of porcelain.split(/\r?\n/).filter(Boolean)) {
+    const code = line.slice(0, 2);
+    const filePath = line.slice(3).trim();
+    if (!filePath) continue;
+    if (code === '??') {
+      let lineCount = 0;
+      try {
+        const full = path.join(workspacePath, filePath);
+        if (fs.existsSync(full) && fs.statSync(full).isFile()) {
+          const content = fs.readFileSync(full, 'utf8');
+          lineCount = content ? content.split(/\r?\n/).length : 0;
+        }
+      } catch {
+        lineCount = 0;
+      }
+      if (!fileMap.has(filePath)) {
+        fileMap.set(filePath, { path: filePath, status: 'A', additions: lineCount, deletions: 0 });
+      }
+    } else if (fileMap.has(filePath)) {
+      const existing = fileMap.get(filePath);
+      existing.status = code.trim() || existing.status;
+    } else {
+      fileMap.set(filePath, { path: filePath, status: code.trim() || 'M', additions: 0, deletions: 0 });
+    }
+  }
+
+  const files = [...fileMap.values()];
+  const additions = files.reduce((s, f) => s + (f.additions || 0), 0);
+  const deletions = files.reduce((s, f) => s + (f.deletions || 0), 0);
+  const hasChanges = files.length > 0 || commitsAhead > 0 || dirty;
+
+  return {
+    exists: true,
+    hasChanges,
+    branch: info.currentBranch,
+    dirty,
+    commitsAhead,
+    fileCount: files.length,
+    additions,
+    deletions,
+    files: files.slice(0, 12),
+  };
+}
+
+/**
+ * Run a deterministic project verification command (e.g. `npm test`, `pytest`)
+ * inside the target workspace/worktree and return structured pass/fail evidence.
+ */
+export function runWorktreeVerification(workspacePath, command, { timeoutMs = 120000 } = {}) {
+  const cmd = String(command || '').trim();
+  if (!cmd) throw new Error('No verification command configured.');
+  if (!workspacePath || !fs.existsSync(workspacePath)) {
+    throw new Error(`Workspace directory does not exist: ${workspacePath}`);
+  }
+
+  const started = Date.now();
+  return new Promise((resolve) => {
+    const isWin = process.platform === 'win32';
+    const child = spawn(isWin ? 'cmd' : '/bin/sh', isWin ? ['/c', cmd] : ['-lc', cmd], {
+      cwd: workspacePath,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env },
+    });
+
+    let output = '';
+    let timedOut = false;
+    const append = (chunk) => {
+      output += String(chunk || '');
+      if (output.length > 16000) output = output.slice(-16000);
+    };
+    child.stdout?.on('data', append);
+    child.stderr?.on('data', append);
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // Ignore
+      }
+      setTimeout(() => {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // Ignore
+        }
+      }, 1500).unref?.();
+    }, timeoutMs);
+    timer.unref?.();
+
+    const finish = (exitCode) => {
+      clearTimeout(timer);
+      const durationMs = Date.now() - started;
+      const tail = output.trim().slice(-2400);
+      resolve({
+        ok: !timedOut && exitCode === 0,
+        exitCode: exitCode ?? (timedOut ? 124 : 1),
+        durationMs,
+        command: cmd,
+        outputTail: tail,
+        timedOut,
+        ranAt: new Date().toISOString(),
+      });
+    };
+
+    child.on('error', (err) => {
+      append(`\n${err.message}`);
+      finish(1);
+    });
+    child.on('close', (code) => finish(code));
+  });
 }
 
 export function removeMemberWorktree(projectRoot, workspacePath, { force = false } = {}) {

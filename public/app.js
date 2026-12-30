@@ -23,7 +23,9 @@ const state = {
   slashSelectedIdx: 0,
   pendingDangerKey: null,
   pendingDangerTimer: null,
-  composerScope: { mode: 'public', targets: [], sticky: false },
+  pendingMergeKey: null,
+  pendingMergeTimer: null,
+  composerScope: { mode: 'public', targets: [], sticky: false, blind: false },
   scopePopoverOpen: false,
   boardViewerFilter: 'all', // 'all' | 'public' | 'member:<name>'
   suggestedModels: { agy: [], codex: [] },
@@ -707,30 +709,31 @@ function renderScopePill({ rerenderPopover = true } = {}) {
   const resetBtn = $('btn-scope-reset');
   if (!btn || !iconEl || !labelEl || !resetBtn) return;
 
-  const { mode, targets } = state.composerScope;
-  btn.className = `scope-pill mode-${mode}`;
+  const { mode, targets, blind } = state.composerScope;
+  btn.className = `scope-pill mode-${mode}${blind ? ' mode-blind' : ''}`;
+  const blindSuffix = blind ? t('scopeBlindSuffix') : '';
   if (mode === 'only') {
     iconEl.innerHTML = ICONS.lock;
     labelEl.textContent =
-      targets.length === 1
+      (targets.length === 1
         ? t('scopeOnlyOne', { name: targets[0] })
         : targets.length > 1
           ? t('scopeOnlyMany', { n: targets.length })
-          : t('scopeOnly');
+          : t('scopeOnly')) + blindSuffix;
     resetBtn.classList.remove('hidden');
   } else if (mode === 'except') {
     iconEl.innerHTML = ICONS.eyeOff;
     labelEl.textContent =
-      targets.length === 1
+      (targets.length === 1
         ? t('scopeExceptOne', { name: targets[0] })
         : targets.length > 1
           ? t('scopeExceptMany', { n: targets.length })
-          : t('scopeExcept');
+          : t('scopeExcept')) + blindSuffix;
     resetBtn.classList.remove('hidden');
   } else {
-    iconEl.innerHTML = ICONS.globe;
-    labelEl.textContent = t('scopePublic');
-    resetBtn.classList.add('hidden');
+    iconEl.innerHTML = blind ? ICONS.eyeOff : ICONS.globe;
+    labelEl.textContent = t('scopePublic') + blindSuffix;
+    resetBtn.classList.toggle('hidden', !blind);
   }
   if (rerenderPopover && state.scopePopoverOpen) renderScopePopover();
 }
@@ -744,7 +747,8 @@ function renderScopePopover() {
   }
   pruneComposerScope();
   const alive = state.members.filter((m) => m.status !== 'killed');
-  const { mode, targets, sticky } = state.composerScope;
+  const readyCount = alive.filter((m) => m.status !== 'paused').length;
+  const { mode, targets, sticky, blind } = state.composerScope;
   const targetSet = new Set(targets);
 
   const memberRows =
@@ -763,13 +767,31 @@ function renderScopePopover() {
                 <span class="pill pill-xs pill-${escapeHtml(m.engine)}">${escapeHtml(engineLabel(m.engine))}</span>
               </label>`
             )
-            .join('')}</div>
-           <div class="scope-footer-row">
-             <label class="scope-sticky-label">
-               <input type="checkbox" id="chk-scope-sticky" ${sticky ? 'checked' : ''} />
-               <span>${escapeHtml(t('scopeStickyLabel'))}</span>
-             </label>
-           </div>`;
+            .join('')}</div>`;
+
+  const stickyHtml =
+    mode !== 'public' && alive.length > 0
+      ? `<label class="scope-sticky-label">
+           <input type="checkbox" id="chk-scope-sticky" ${sticky ? 'checked' : ''} />
+           <span>${escapeHtml(t('scopeStickyLabel'))}</span>
+         </label>`
+      : '';
+
+  const blindHtml =
+    readyCount >= 2
+      ? `<label class="scope-sticky-label">
+           <input type="checkbox" id="chk-scope-blind" ${blind ? 'checked' : ''} />
+           <span>${escapeHtml(t('scopeBlindLabel'))}</span>
+         </label>`
+      : '';
+
+  const footerRows =
+    stickyHtml || blindHtml
+      ? `<div class="scope-footer-row" style="flex-direction:column;align-items:flex-start;gap:6px">
+           ${blindHtml}
+           ${stickyHtml}
+         </div>`
+      : '';
 
   pop.classList.remove('hidden');
   pop.innerHTML = `
@@ -779,6 +801,7 @@ function renderScopePopover() {
       <button type="button" class="scope-seg-btn${mode === 'except' ? ' active' : ''}" data-scope-mode="except">${escapeHtml(t('scopeExcept'))}</button>
     </div>
     ${memberRows}
+    ${footerRows}
   `;
 }
 
@@ -925,7 +948,11 @@ function extractDraftMentions(text) {
 function renderComposerRouteHint() {
   const routeHint = $('composer-route-hint');
   if (!routeHint || !state.swarm) return;
-  const { mode, targets } = state.composerScope;
+  const { mode, targets, blind } = state.composerScope;
+  if (blind) {
+    routeHint.textContent = t('routeBlindHint');
+    return;
+  }
   const draft = $('composer-input')?.value || '';
   const draftMentions = extractDraftMentions(draft);
   const leaderId = state.swarm.leaderMemberId || null;
@@ -1290,6 +1317,112 @@ async function uploadFiles(fileList) {
   }
 }
 
+function pickCrossEngineReviewerCandidate(authorName, authorEngine) {
+  const alive = state.members.filter((m) => m.status !== 'killed' && m.status !== 'paused' && m.name !== authorName);
+  const other = alive.filter((m) => m.engine !== authorEngine);
+  return other.find((m) => m.readonly) || other[0] || alive.find((m) => m.readonly) || alive[0] || null;
+}
+
+function renderDeliveryCardHtml(post) {
+  const d = post?.meta?.delivery;
+  if (!d) return '';
+  const files = Array.isArray(d.files) ? d.files : [];
+  const reviewerCandidate = pickCrossEngineReviewerCandidate(d.memberName, d.engine);
+  const mergeKey = `merge:${post.id}`;
+  const isConfirmMerge = state.pendingMergeKey === mergeKey;
+
+  let statusPill = '';
+  if (d.merged) {
+    statusPill = `<span class="pill pill-xs pill-ok">✓ ${escapeHtml(t('deliveryMerged'))}</span>`;
+  } else if (d.verify) {
+    const sec = (Number(d.verify.durationMs || 0) / 1000).toFixed(1);
+    statusPill = d.verify.ok
+      ? `<span class="pill pill-xs pill-ok">✓ ${escapeHtml(t('deliveryVerifiedPass', { sec }))}</span>`
+      : `<span class="pill pill-xs pill-danger">✕ ${escapeHtml(t('deliveryVerifiedFail', { code: d.verify.exitCode }))}</span>`;
+  }
+
+  const filesHtml = files.length
+    ? `<div class="delivery-files">${files
+        .slice(0, 5)
+        .map(
+          (f) =>
+            `<div class="delivery-file-row">
+               <span class="delivery-file-path" title="${escapeHtml(f.path)}">${escapeHtml(f.path)}</span>
+               <span><span class="diff-add">+${Number(f.additions || 0)}</span> <span class="diff-del">-${Number(f.deletions || 0)}</span></span>
+             </div>`
+        )
+        .join('')}</div>`
+    : '';
+
+  const failOutputHtml =
+    d.verify && !d.verify.ok && d.verify.outputTail
+      ? `<details><summary class="tiny muted" style="cursor:pointer">${escapeHtml(t('deliveryFailOutput'))}</summary><pre class="delivery-output">${escapeHtml(d.verify.outputTail)}</pre></details>`
+      : '';
+
+  const reviewBtnLabel = d.reviewer
+    ? t('deliveryReviewedBy', { name: d.reviewer })
+    : reviewerCandidate
+      ? t('deliveryCrossReview', { name: `${reviewerCandidate.name}(${engineLabel(reviewerCandidate.engine)})` })
+      : t('deliveryCrossReviewGeneric');
+
+  return `
+    <div class="delivery-card">
+      <div class="delivery-head">
+        <div class="delivery-head-left">
+          <span class="delivery-branch" title="${escapeHtml(d.branch || 'worktree')}">${escapeHtml(d.branch || 'worktree')}</span>
+          <span class="muted tiny">${escapeHtml(t('deliveryFilesCount', { n: d.fileCount || files.length }))}</span>
+          <span class="diff-add">+${Number(d.additions || 0)}</span>
+          <span class="diff-del">-${Number(d.deletions || 0)}</span>
+        </div>
+        ${statusPill}
+      </div>
+      ${filesHtml}
+      ${failOutputHtml}
+      <div class="delivery-actions">
+        <button type="button" class="btn btn-secondary btn-xs" data-delivery-diff="${escapeHtml(d.memberName)}">${escapeHtml(t('deliveryViewDiff'))}</button>
+        <button type="button" class="btn btn-secondary btn-xs" data-delivery-verify="${escapeHtml(d.memberName)}" data-post-id="${post.id}">${escapeHtml(t('deliveryRunVerify'))}</button>
+        ${
+          reviewerCandidate
+            ? `<button type="button" class="btn btn-secondary btn-xs" data-delivery-review="${escapeHtml(d.memberName)}" data-post-id="${post.id}">${escapeHtml(reviewBtnLabel)}</button>`
+            : ''
+        }
+        ${
+          !d.merged
+            ? `<button type="button" class="btn btn-primary btn-xs${isConfirmMerge ? ' confirming' : ''}" data-delivery-merge="${escapeHtml(d.memberName)}" data-post-id="${post.id}">${escapeHtml(
+                isConfirmMerge ? t('deliveryConfirmMerge') : t('deliveryMergeBtn')
+              )}</button>`
+            : ''
+        }
+      </div>
+    </div>
+  `;
+}
+
+function renderBlindPromptBarHtml(post) {
+  const b = post?.meta?.blind;
+  if (!b || b.role !== 'prompt') return '';
+  const total = Array.isArray(b.participants) ? b.participants.length : 0;
+  const done = Array.isArray(b.submitted) ? b.submitted.length : 0;
+  if (b.status === 'open') {
+    return `
+      <div class="blind-status-bar">
+        <span class="blind-status-label">
+          <span class="pill pill-xs pill-blind-open">${escapeHtml(t('blindOpenStatus', { done, total }))}</span>
+        </span>
+        <button type="button" class="btn btn-secondary btn-xs" data-blind-reveal="${b.roundId}">${escapeHtml(t('btnBlindReveal'))}</button>
+      </div>
+    `;
+  }
+  return `
+    <div class="blind-status-bar">
+      <span class="blind-status-label">
+        <span class="pill pill-xs pill-blind-revealed">✓ ${escapeHtml(t('blindRevealedStatus', { done, total }))}</span>
+      </span>
+      <button type="button" class="btn btn-secondary btn-xs" data-blind-critique="${b.roundId}">${escapeHtml(t('btnBlindCritique'))}</button>
+    </div>
+  `;
+}
+
 function renderBoard({ scrollToBottom = false } = {}) {
   renderBoardTopStrip();
   const visiblePosts = state.posts.filter((p) => {
@@ -1324,22 +1457,28 @@ function renderBoard({ scrollToBottom = false } = {}) {
     const vis = p.visibility || 'public';
     const visTargets = Array.isArray(p.visibilityTargets) ? p.visibilityTargets : [];
     const visClass = vis === 'only' ? ' vis-only' : vis === 'except' ? ' vis-except' : '';
+    const blindSub = p.meta?.blind?.role === 'submission' ? p.meta.blind : null;
     const isAiHumanOnly =
+      !blindSub &&
       p.authorEngine !== 'human' &&
       vis === 'only' &&
       visTargets.length === 1 &&
       visTargets[0] === String(p.author || '').toLowerCase();
-    const visBadge = isAiHumanOnly
-      ? `<span class="pill pill-xs pill-vis-only">${escapeHtml(t('scopeBadgeHumanOnly'))}</span>`
-      : vis === 'only' && visTargets.length
-        ? `<span class="pill pill-xs pill-vis-only">${escapeHtml(
-            t('scopeBadgeOnly', { targets: visTargets.map((x) => `@${x}`).join(', ') })
-          )}</span>`
-        : vis === 'except' && visTargets.length
-          ? `<span class="pill pill-xs pill-vis-except">${escapeHtml(
-              t('scopeBadgeExcept', { targets: visTargets.map((x) => `@${x}`).join(', ') })
+    const visBadge = blindSub
+      ? blindSub.status === 'open'
+        ? `<span class="pill pill-xs pill-blind-open">${escapeHtml(t('blindSubOpen'))}</span>`
+        : `<span class="pill pill-xs pill-blind-revealed">${escapeHtml(t('blindSubRevealed'))}</span>`
+      : isAiHumanOnly
+        ? `<span class="pill pill-xs pill-vis-only">${escapeHtml(t('scopeBadgeHumanOnly'))}</span>`
+        : vis === 'only' && visTargets.length
+          ? `<span class="pill pill-xs pill-vis-only">${escapeHtml(
+              t('scopeBadgeOnly', { targets: visTargets.map((x) => `@${x}`).join(', ') })
             )}</span>`
-          : '';
+          : vis === 'except' && visTargets.length
+            ? `<span class="pill pill-xs pill-vis-except">${escapeHtml(
+                t('scopeBadgeExcept', { targets: visTargets.map((x) => `@${x}`).join(', ') })
+              )}</span>`
+            : '';
     const timeShort = fmtTimeShort(p.createdAt);
     const isHumanPost = p.authorEngine === 'human';
     const isSystemPost = p.authorEngine === 'system' || p.kind === 'system' || p.kind === 'brief';
@@ -1360,12 +1499,14 @@ function renderBoard({ scrollToBottom = false } = {}) {
     if (isHumanPost) {
       const row = document.createElement('div');
       row.className = 'msg-row msg-human';
+      const blindBar = renderBlindPromptBarHtml(p);
       row.innerHTML = `
         <article class="post-card engine-human kind-${escapeHtml(p.kind)}${visClass}">
           ${visBadge ? `<div class="bubble-scope-row">${visBadge}</div>` : ''}
           <div class="bubble-body-wrap">
             <div class="markdown-body">${renderMarkdown(p.body)}</div>
             ${renderAttachmentsHtml(p.attachments)}
+            ${blindBar}
             <div class="bubble-foot">
               <span class="bubble-time">${escapeHtml(timeShort)}</span>
             </div>
@@ -1381,6 +1522,7 @@ function renderBoard({ scrollToBottom = false } = {}) {
       leaderId === p.author
         ? `${t('leaderBadge')} · ${engineLabel(p.authorEngine)}`
         : engineLabel(p.authorEngine);
+    const deliveryHtml = renderDeliveryCardHtml(p);
     const row = document.createElement('div');
     row.className = `msg-row msg-ai ${memberVis.colorClass}`;
     row.innerHTML = `
@@ -1396,6 +1538,7 @@ function renderBoard({ scrollToBottom = false } = {}) {
         <div class="bubble-body-wrap">
           <div class="markdown-body">${renderMarkdown(p.body)}</div>
           ${renderAttachmentsHtml(p.attachments)}
+          ${deliveryHtml}
           <div class="bubble-foot">
             <span class="bubble-time">${escapeHtml(timeShort)}</span>
           </div>
@@ -1814,6 +1957,15 @@ function connectSse() {
       renderBoard();
     }
   });
+  es.addEventListener('post.updated', (e) => {
+    trackId(e);
+    const post = JSON.parse(e.data);
+    const idx = state.posts.findIndex((p) => p.id === post.id);
+    if (idx !== -1) {
+      state.posts[idx] = post;
+      renderBoard({ scrollToBottom: false });
+    }
+  });
   es.addEventListener('task.updated', (e) => {
     trackId(e);
     upsertTask(JSON.parse(e.data));
@@ -1973,6 +2125,9 @@ function openSettingsModal() {
   if ($('cfg-context-policy')) {
     $('cfg-context-policy').value = state.swarm.contextOverflowPolicy || 'warn';
   }
+  if ($('cfg-verify-cmd')) {
+    $('cfg-verify-cmd').value = state.swarm.verifyCommand || '';
+  }
   $('cfg-goal').value = state.swarm.swarmGoal || '';
   $('cfg-isolate-mem').checked = Boolean(state.swarm.isolateCodexMemories);
   $('cfg-reset-budget').checked = false;
@@ -1999,6 +2154,7 @@ $('settings-form').addEventListener('submit', async (e) => {
       maxMembers: Number($('cfg-max-members').value),
       turnTimeoutSec: Number($('cfg-timeout').value),
       contextOverflowPolicy: $('cfg-context-policy')?.value || 'warn',
+      verifyCommand: $('cfg-verify-cmd')?.value.trim() || '',
       swarmGoal: $('cfg-goal').value.trim(),
       isolateCodexMemories: $('cfg-isolate-mem').checked,
       resetBudget: $('cfg-reset-budget').checked,
@@ -2494,7 +2650,7 @@ $('composer').addEventListener('submit', async (e) => {
   const attIds = state.pendingAttachments.map((a) => a.id);
   if (!body && attIds.length === 0) return;
 
-  const { mode, targets, sticky } = state.composerScope;
+  const { mode, targets, sticky, blind } = state.composerScope;
   if ((mode === 'only' || mode === 'except') && targets.length === 0) {
     state.scopePopoverOpen = true;
     renderScopePopover();
@@ -2510,6 +2666,9 @@ $('composer').addEventListener('submit', async (e) => {
     payload.visibility = 'except';
     payload.hiddenFrom = [...targets];
   }
+  if (blind) {
+    payload.blind = true;
+  }
 
   try {
     const res = await api('POST', '/api/board', payload);
@@ -2518,7 +2677,10 @@ $('composer').addEventListener('submit', async (e) => {
     state.pendingAttachments = state.pendingAttachments.filter((a) => !submitted.has(a.id));
     renderPendingAttachments();
     if (mode !== 'public' && !sticky) {
-      state.composerScope = { mode: 'public', targets: [], sticky: false };
+      state.composerScope = { mode: 'public', targets: [], sticky: false, blind: false };
+      renderTopbar();
+    } else if (blind) {
+      state.composerScope.blind = false;
       renderTopbar();
     } else {
       renderComposerRouteHint();
@@ -2552,7 +2714,7 @@ $('btn-scope')?.addEventListener('click', (e) => {
 
 $('btn-scope-reset')?.addEventListener('click', (e) => {
   e.stopPropagation();
-  state.composerScope = { mode: 'public', targets: [], sticky: false };
+  state.composerScope = { mode: 'public', targets: [], sticky: false, blind: false };
   state.scopePopoverOpen = false;
   renderScopePopover();
   renderTopbar();
@@ -2564,14 +2726,14 @@ $('scope-popover')?.addEventListener('click', (e) => {
   if (modeBtn) {
     const nextMode = modeBtn.dataset.scopeMode;
     if (nextMode === 'public') {
-      state.composerScope = { mode: 'public', targets: [], sticky: false };
-      state.scopePopoverOpen = false;
+      state.composerScope = { mode: 'public', targets: [], sticky: false, blind: state.composerScope.blind };
     } else {
       state.composerScope = {
         mode: nextMode,
         targets: [...state.composerScope.targets],
         // DM/private group defaults sticky; hide-from defaults one-shot to prevent accidental long-term hiding
         sticky: nextMode === 'only',
+        blind: state.composerScope.blind,
       };
     }
     renderScopePopover();
@@ -2593,6 +2755,120 @@ $('scope-popover')?.addEventListener('change', (e) => {
   }
   if (e.target?.id === 'chk-scope-sticky') {
     state.composerScope.sticky = Boolean(e.target.checked);
+    return;
+  }
+  if (e.target?.id === 'chk-scope-blind') {
+    state.composerScope.blind = Boolean(e.target.checked);
+    renderScopePill({ rerenderPopover: false });
+    renderComposerRouteHint();
+  }
+});
+
+// Delivery Card & Blind Round inline actions inside the chat board
+$('board-posts')?.addEventListener('click', async (e) => {
+  const diffBtn = e.target.closest('[data-delivery-diff]');
+  if (diffBtn) {
+    const name = diffBtn.dataset.deliveryDiff;
+    state.selectedDiffMember = name;
+    if ($('diff-member-select')) $('diff-member-select').value = name;
+    switchTab('diff');
+    return;
+  }
+
+  const verifyBtn = e.target.closest('[data-delivery-verify]');
+  if (verifyBtn) {
+    const name = verifyBtn.dataset.deliveryVerify;
+    const postId = Number(verifyBtn.dataset.postId || 0) || null;
+    if (!state.swarm?.verifyCommand) {
+      showToast(t('deliveryNeedVerifyCmd'));
+      openSettingsModal();
+      $('cfg-verify-cmd')?.focus();
+      return;
+    }
+    const orig = verifyBtn.textContent;
+    verifyBtn.disabled = true;
+    verifyBtn.textContent = t('deliveryVerifying');
+    try {
+      const res = await api('POST', `/api/members/${encodeURIComponent(name)}/verify`, { postId });
+      const v = res.verify;
+      const sec = (Number(v?.durationMs || 0) / 1000).toFixed(1);
+      showToast(v?.ok ? t('toastVerifyPass', { sec }) : t('toastVerifyFail', { code: v?.exitCode ?? 1 }));
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      verifyBtn.disabled = false;
+      verifyBtn.textContent = orig;
+    }
+    return;
+  }
+
+  const reviewBtn = e.target.closest('[data-delivery-review]');
+  if (reviewBtn) {
+    const name = reviewBtn.dataset.deliveryReview;
+    const postId = Number(reviewBtn.dataset.postId || 0) || null;
+    reviewBtn.disabled = true;
+    try {
+      const res = await api('POST', `/api/members/${encodeURIComponent(name)}/cross-review`, { postId });
+      showToast(t('toastCrossReviewSent', { name: res.reviewer }));
+    } catch (err) {
+      showToast(err.message);
+      reviewBtn.disabled = false;
+    }
+    return;
+  }
+
+  const mergeBtn = e.target.closest('[data-delivery-merge]');
+  if (mergeBtn) {
+    const name = mergeBtn.dataset.deliveryMerge;
+    const postId = Number(mergeBtn.dataset.postId || 0) || null;
+    const key = `merge:${postId}`;
+    if (state.pendingMergeKey !== key) {
+      state.pendingMergeKey = key;
+      clearTimeout(state.pendingMergeTimer);
+      state.pendingMergeTimer = setTimeout(() => {
+        state.pendingMergeKey = null;
+        renderBoard({ scrollToBottom: false });
+      }, 3500);
+      renderBoard({ scrollToBottom: false });
+      return;
+    }
+    clearTimeout(state.pendingMergeTimer);
+    state.pendingMergeKey = null;
+    try {
+      const res = await api('POST', `/api/members/${encodeURIComponent(name)}/merge`, { postId });
+      showToast(t('toastMerged', { branch: res.branchName }));
+    } catch (err) {
+      showToast(err.message);
+      renderBoard({ scrollToBottom: false });
+    }
+    return;
+  }
+
+  const revealBtn = e.target.closest('[data-blind-reveal]');
+  if (revealBtn) {
+    const roundId = Number(revealBtn.dataset.blindReveal);
+    revealBtn.disabled = true;
+    try {
+      await api('POST', `/api/blind/${roundId}/reveal`, {});
+      showToast(t('toastBlindRevealed'));
+    } catch (err) {
+      showToast(err.message);
+      revealBtn.disabled = false;
+    }
+    return;
+  }
+
+  const critiqueBtn = e.target.closest('[data-blind-critique]');
+  if (critiqueBtn) {
+    const roundId = Number(critiqueBtn.dataset.blindCritique);
+    critiqueBtn.disabled = true;
+    try {
+      const res = await api('POST', `/api/blind/${roundId}/critique`, {});
+      showToast(t('toastBlindCritique', { n: (res.wokeMembers || []).length }));
+    } catch (err) {
+      showToast(err.message);
+      critiqueBtn.disabled = false;
+    }
   }
 });
 
@@ -2967,12 +3243,24 @@ function openModal() {
   const nextColor = MEMBER_COLORS.find((c) => !used.has(c)) || MEMBER_COLORS[0];
   renderColorSwatches('m-color-swatches', nextColor);
   updateModelSuggestions();
+  // Smart default: when a Git repo already has >=1 writable member, pre-select `worktree` to avoid file collisions
+  const canWt = state.git.isGitRepo && state.git.hasCommits;
+  const hasWritable = state.members.some((m) => m.status !== 'killed' && !m.readonly);
+  if ($('m-workspace')) {
+    $('m-workspace').value = canWt && hasWritable && !$('m-readonly')?.checked ? 'worktree' : 'inherit';
+  }
   $('modal-backdrop').classList.remove('hidden');
   $('m-name').focus();
 }
 function closeModal() {
   $('modal-backdrop').classList.add('hidden');
 }
+
+$('m-readonly')?.addEventListener('change', (e) => {
+  if (e.target.checked && $('m-workspace')) {
+    $('m-workspace').value = 'inherit';
+  }
+});
 
 document.addEventListener('click', (e) => {
   const sw = e.target.closest('[data-pick-color]');

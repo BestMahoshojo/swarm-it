@@ -344,6 +344,7 @@ export class SwarmHub {
       const turns = this.store.listTurns({ limit: 80 });
       const tasks = this.store.listTasks();
       const pendingApprovals = this.store.listApprovals({ pendingOnly: true });
+      const blindRounds = this.store.listBlindRounds({ limit: 30 });
       const sharedMemory = this.store.getSharedMemory();
       const linkedProjects = this.store.listLinkedProjects();
       const runningProjects = listRunningProjects();
@@ -364,6 +365,7 @@ export class SwarmHub {
         turns,
         tasks,
         pendingApprovals,
+        blindRounds,
         sharedMemory,
         linkedProjects,
         runningProjects,
@@ -587,6 +589,7 @@ export class SwarmHub {
           contextOverflowPolicy: body.contextOverflowPolicy,
           swarmName: body.swarmName,
           swarmGoal: body.swarmGoal,
+          verifyCommand: body.verifyCommand,
           isolateCodexMemories: body.isolateCodexMemories,
         });
       }
@@ -841,7 +844,7 @@ export class SwarmHub {
           ? identity.member.engine
           : 'human';
 
-      const { post, wokeMembers } = this.store.addPost({
+      const { post, wokeMembers, blindRound } = this.store.addPost({
         author,
         authorEngine,
         mentions,
@@ -850,6 +853,7 @@ export class SwarmHub {
         visibleTo: body.visibleTo ?? body.visible_to ?? null,
         hiddenFrom: body.hiddenFrom ?? body.hidden_from ?? null,
         visibilityTargets: body.visibilityTargets ?? null,
+        blind: isHumanPost && Boolean(body.blind),
         body: text,
         topic: body.topic || null,
         turnId,
@@ -858,7 +862,7 @@ export class SwarmHub {
       });
 
       this.dispatcher.schedule();
-      sendJson(res, 201, { post, wokeMembers });
+      sendJson(res, 201, { post, wokeMembers, blindRound: blindRound || null });
       return;
     }
 
@@ -907,8 +911,26 @@ export class SwarmHub {
       return;
     }
 
+    // Blind Independent Round actions: /api/blind/:id/reveal | /api/blind/:id/critique
+    const blindActionMatch = /^\/api\/blind\/(\d+)\/(reveal|critique)$/.exec(pathname);
+    if (blindActionMatch && method === 'POST') {
+      this._requireHuman(identity);
+      const roundId = Number(blindActionMatch[1]);
+      const action = blindActionMatch[2];
+      if (action === 'reveal') {
+        const resReveal = this.store.revealBlindRound(roundId);
+        sendJson(res, 200, resReveal);
+        return;
+      }
+      if (action === 'critique') {
+        const resCrit = this.dispatcher.triggerBlindCritique(roundId);
+        sendJson(res, 201, resCrit);
+        return;
+      }
+    }
+
     // Member actions: /api/members/:name/:action
-    const memberActionMatch = /^\/api\/members\/([^/]+)\/([a-z]+)$/.exec(pathname);
+    const memberActionMatch = /^\/api\/members\/([^/]+)\/([a-z-]+)$/.exec(pathname);
     if (memberActionMatch) {
       const targetName = decodeURIComponent(memberActionMatch[1]);
       const action = memberActionMatch[2];
@@ -985,8 +1007,26 @@ export class SwarmHub {
           return;
         }
         if (action === 'merge') {
-          const result = this.dispatcher.mergeMember(targetName);
+          const result = this.dispatcher.mergeMember(targetName, {
+            postId: body.postId != null ? Number(body.postId) : null,
+          });
           sendJson(res, 200, result);
+          return;
+        }
+        if (action === 'verify') {
+          const result = await this.dispatcher.verifyMemberWorkspace(targetName, {
+            command: body.command || null,
+            postId: body.postId != null ? Number(body.postId) : null,
+          });
+          sendJson(res, 200, result);
+          return;
+        }
+        if (action === 'cross-review') {
+          const result = this.dispatcher.requestCrossEngineReview(targetName, {
+            reviewer: body.reviewer || null,
+            postId: body.postId != null ? Number(body.postId) : null,
+          });
+          sendJson(res, 201, result);
           return;
         }
       }
