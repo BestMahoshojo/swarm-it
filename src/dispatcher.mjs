@@ -69,7 +69,22 @@ export class SwarmDispatcher {
   }
 
   getContextUsages() {
-    return Object.fromEntries(this.contextUsages.entries());
+    const out = {};
+    for (const m of this.store.listMembers({ includeKilled: false })) {
+      if (m.contextSize > 0) {
+        out[m.name] = {
+          memberName: m.name,
+          used: m.contextUsed,
+          size: m.contextSize,
+          pct: m.contextPct,
+          compactCount: m.compactCount,
+        };
+      }
+    }
+    for (const [k, v] of this.contextUsages.entries()) {
+      out[k] = v;
+    }
+    return out;
   }
 
   getNativeCommands() {
@@ -122,8 +137,10 @@ export class SwarmDispatcher {
     const used = Number(usage?.used || 0);
     const size = Number(usage?.size || 0);
     if (size <= 0) return;
-    const pct = Math.min(100, Math.round((used / size) * 100));
-    const entry = { memberName, used, size, pct };
+    const saved = this.store.recordMemberContextUsage(memberName, { used, size });
+    const pct = saved?.pct ?? Math.min(100, Math.round((used / size) * 100));
+    const compactCount = saved?.compactCount ?? 0;
+    const entry = { memberName, used, size, pct, compactCount };
     this.contextUsages.set(memberName, entry);
     for (const fn of this._contextListeners) {
       try {
@@ -186,6 +203,7 @@ export class SwarmDispatcher {
 
   provisionAndAddMember({
     name,
+    lang = 'zh',
     displayName = null,
     avatarColor = null,
     engine = 'agy',
@@ -204,7 +222,7 @@ export class SwarmDispatcher {
     wakeFromHuman = false,
     postBrief = true,
   }) {
-    const cleanName = this.store.validateNewMember({ name, engine, workspaceMode });
+    const cleanName = this.store.validateNewMember({ name, engine, workspaceMode, lang });
     let workspacePath = this.store.paths.projectRoot;
     let branchName = null;
     let baseCommit = null;
@@ -253,12 +271,14 @@ export class SwarmDispatcher {
   async forkMember({
     sourceName,
     name,
+    lang = 'zh',
     role,
     brief,
     workspaceMode = 'inherit',
     model,
     effort,
     readonly,
+    freshSession = false,
     createdBy = 'human',
     wakeImmediately = true,
     wakeFromHuman = true,
@@ -270,6 +290,7 @@ export class SwarmDispatcher {
       name,
       engine: source.engine,
       workspaceMode,
+      lang,
     });
 
     let workspacePath = this.store.paths.projectRoot;
@@ -315,7 +336,7 @@ export class SwarmDispatcher {
     const liveRuntime = this.runtimeManager.getRuntime(source.name);
     const effectiveSourceSessionId =
       source.sessionId || liveRuntime?.sessionId || liveRuntime?.threadId || null;
-    if (effectiveSourceSessionId) {
+    if (!freshSession && effectiveSourceSessionId) {
       try {
         forkedSessionId = await this.runtimeManager.forkNativeSession({
           sourceMember: { ...source, sessionId: effectiveSourceSessionId },
@@ -417,6 +438,10 @@ export class SwarmDispatcher {
         await this.runtimeManager.closeMember(clean);
         patch.engine = engine;
         patch.sessionId = null;
+        patch.contextUsed = 0;
+        patch.contextSize = 0;
+        patch.compactCount = 0;
+        this.contextUsages.delete(clean);
         if (patch.model === undefined) {
           patch.model = DEFAULT_MODELS[engine] || DEFAULT_MODELS.agy;
         }
@@ -544,6 +569,7 @@ export class SwarmDispatcher {
               ...req,
             }),
         });
+        this.store.incrementMemberCompactCount(member.name);
         results.push({ member: member.name, ok: true, ...res });
       } catch (err) {
         results.push({ member: member.name, ok: false, error: err.message });

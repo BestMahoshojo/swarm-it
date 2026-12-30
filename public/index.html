@@ -609,6 +609,15 @@
           </label>
 
           <label>
+            <span data-i18n="fieldContextPolicy">Context Exhaustion / Repeated Compaction</span>
+            <select id="cfg-context-policy">
+              <option value="warn" data-i18n="optCtxWarn">Warn on member card (Recommended)</option>
+              <option value="allow-self-fork" data-i18n="optCtxSelfFork">Warn &amp; allow model to self-fork fresh session</option>
+              <option value="off" data-i18n="optCtxOff">Off</option>
+            </select>
+          </label>
+
+          <label>
             <span data-i18n="fieldSwarmGoal">Swarm Goal / Project Objective</span>
             <textarea
               id="cfg-goal"
@@ -649,7 +658,10 @@
           <div class="form-grid">
             <label>
               <span data-i18n="fieldName">Member Name</span>
-              <input id="m-name" required data-i18n-placeholder="namePlaceholder" placeholder="e.g. codex-lead, 前端Gemini" maxlength="32" />
+              <div style="display:flex;gap:6px">
+                <input id="m-name" style="flex:1;min-width:0" data-i18n-placeholder="namePlaceholder" placeholder="Leave blank for auto name" maxlength="32" />
+                <button type="button" id="btn-random-name" class="btn btn-secondary btn-xs" data-i18n="btnRandomName">Random</button>
+              </div>
             </label>
             <label>
               <span data-i18n="fieldEngine">Engine</span>

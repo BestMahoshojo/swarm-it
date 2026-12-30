@@ -19,7 +19,7 @@ export const SWARM_MCP_TOOLS = [
   {
     name: 'board_post',
     description:
-      'Post a message to this project’s shared Swarm message board and wake @mentioned teammates. Supports public, private (only), or hidden-from (except) visibility; omits inherit current private turn scope.',
+      'Post a message to the Swarm board with full audience and wakeup control. Visibility options: "public" (all), "human_only" (private to human only), "only" + visible_to (single target or subset), "except" + hidden_from (hide from specific members). Pass `to: []` explicitly when no teammate needs to wake up next.',
     inputSchema: {
       type: 'object',
       required: ['body'],
@@ -28,25 +28,25 @@ export const SWARM_MCP_TOOLS = [
           type: 'array',
           items: { type: 'string' },
           description:
-            'Optional list of teammate names to wake (e.g. ["gemini-dev", "codex-dev"] or ["all"]).',
+            'Exact teammate names to wake (e.g. ["林舟"], ["all"], or [] to wake nobody even if names appear in text). Omit to infer from @mentions in body.',
         },
         body: { type: 'string', description: 'Concise message body (Markdown supported).' },
         topic: { type: 'string', description: 'Optional short topic tag.' },
         visibility: {
           type: 'string',
-          enum: ['public', 'only', 'except'],
+          enum: ['public', 'only', 'except', 'human_only'],
           description:
-            'Optional audience visibility ("public", "only" for private DM/group, "except" to hide from specific members). Omit to inherit active turn scope.',
+            'Audience visibility: "public" (everyone), "human_only" (only the human sees this), "only" (only visible_to + human), "except" (everyone except hidden_from). Omit to inherit active private turn scope.',
         },
         visible_to: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Member handles allowed to see this post (implies visibility="only"). Human always sees all.',
+          description: 'Member names allowed to read this post (implies visibility="only"; pass ["human"] for human-only).',
         },
         hidden_from: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Member handles hidden from seeing this post (implies visibility="except").',
+          description: 'Member names hidden from reading this post (implies visibility="except").',
         },
       },
     },
@@ -100,9 +100,9 @@ export const SWARM_MCP_TOOLS = [
       'Dynamically spawn and invite a new Gemini (agy) or GPT (codex) specialist into this project Swarm.',
     inputSchema: {
       type: 'object',
-      required: ['name', 'engine', 'brief'],
+      required: ['engine', 'brief'],
       properties: {
-        name: { type: 'string', description: 'Short lowercase handle (e.g. "test-writer").' },
+        name: { type: 'string', description: 'Optional teammate name (English/CJK). Leave empty to auto-assign a realistic name.' },
         engine: { type: 'string', enum: ['agy', 'codex'] },
         model: { type: 'string', description: 'Optional model override.' },
         effort: { type: 'string', description: 'Optional reasoning effort.' },
@@ -117,18 +117,23 @@ export const SWARM_MCP_TOOLS = [
   {
     name: 'member_fork',
     description:
-      'Fork an existing teammate (native AGY session/fork or Codex thread/fork) into a new specialist inheriting its full conversation context.',
+      'Fork an existing teammate (native AGY session/fork or Codex thread/fork, or a clean fresh_session handoff when context is nearly exhausted).',
     inputSchema: {
       type: 'object',
-      required: ['source_member', 'name'],
+      required: ['source_member'],
       properties: {
         source_member: { type: 'string', description: 'Existing teammate name to fork from.' },
-        name: { type: 'string', description: 'New teammate handle.' },
+        name: { type: 'string', description: 'Optional new teammate name; leave empty to auto-assign a realistic name.' },
         role: { type: 'string', description: 'Optional new role title.' },
         brief: { type: 'string', description: 'Optional assignment brief for the forked member.' },
         workspace: { type: 'string', enum: ['inherit', 'worktree'], default: 'inherit' },
         model: { type: 'string', description: 'Optional model override.' },
         effort: { type: 'string', description: 'Optional effort override.' },
+        fresh_session: {
+          type: 'boolean',
+          default: false,
+          description: 'Set true to start with a brand-new clean context window instead of cloning a nearly full session.',
+        },
         wake: { type: 'boolean', default: true },
       },
     },
@@ -598,15 +603,14 @@ export async function handleHubMcpRpc({ rpc, identity, store, dispatcher }) {
         const knownNames = new Set(
           store.listMembers({ includeKilled: false }).map((m) => m.name)
         );
-        const explicitTo = Array.isArray(args.to) ? args.to : [];
-        const parsedFromBody = parseMentionsFromText(args.body || '', {
-          knownNames,
-          exclude: identity.kind === 'member' ? identity.name : null,
-        });
-        const mentions =
-          explicitTo.length > 0
-            ? [...new Set([...explicitTo, ...parsedFromBody])]
-            : parsedFromBody;
+        // When `to` is explicitly provided as an array (even `[]`), trust it strictly so mentioning
+        // teammate names in prose never causes accidental ping-pong wakeups.
+        const mentions = Array.isArray(args.to)
+          ? args.to
+          : parseMentionsFromText(args.body || '', {
+              knownNames,
+              exclude: identity.kind === 'member' ? identity.name : null,
+            });
         const activeTurnId =
           identity.kind === 'member' ? dispatcher.getActiveTurnId(identity.name) : null;
 
@@ -685,6 +689,7 @@ export async function handleHubMcpRpc({ rpc, identity, store, dispatcher }) {
           workspaceMode: args.workspace || 'inherit',
           model: args.model,
           effort: args.effort,
+          freshSession: Boolean(args.fresh_session),
           createdBy: actorName,
           wakeImmediately: args.wake !== false,
           wakeFromHuman: identity.kind === 'human',

@@ -17,6 +17,8 @@ const state = {
   importFilter: 'all',
   rolePresets: [],
   nativePolicies: { agy: [], codex: [] },
+  realisticNames: { zh: ['林舟', '苏晴', '陈墨', '周野', '沈微', '顾远', '许安', '陆明'], en: ['alex', 'maya', 'liam', 'nora', 'owen', 'iris'] },
+  contextThresholds: { warnPct: 75, repeatCompactCount: 2, repeatCompactPct: 60 },
   slashCommands: [],
   slashSelectedIdx: 0,
   pendingDangerKey: null,
@@ -291,7 +293,8 @@ function fmtTimeShort(iso) {
 
 function fmtTokens(n) {
   if (!n) return '0';
-  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
+  if (n >= 1000000) return `${(n / 1000000).toFixed(1)}M`;
+  if (n >= 1000) return `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k`;
   return String(n);
 }
 
@@ -988,7 +991,19 @@ function renderRoster() {
 
   for (const m of state.members) {
     const liveActivity = state.activities[m.name] || m.currentActivity;
-    const ctxUsage = state.contextUsages[m.name];
+    const liveCtx = state.contextUsages[m.name];
+    const ctxUsed = liveCtx?.used ?? m.contextUsed ?? 0;
+    const ctxSize = liveCtx?.size ?? m.contextSize ?? 0;
+    const ctxPct = liveCtx?.pct ?? (ctxSize > 0 ? Math.min(100, Math.round((ctxUsed / ctxSize) * 100)) : null);
+    const compactCount = Math.max(Number(liveCtx?.compactCount || 0), Number(m.compactCount || 0));
+    const ctxPolicy = state.swarm?.contextOverflowPolicy || 'warn';
+    const warnPct = state.contextThresholds?.warnPct ?? 75;
+    const repeatCompacts = state.contextThresholds?.repeatCompactCount ?? 2;
+    const repeatPct = state.contextThresholds?.repeatCompactPct ?? 60;
+    const isRepeatAlert = compactCount >= repeatCompacts && ctxPct != null && ctxPct >= repeatPct;
+    const isHighAlert = ctxPct != null && ctxPct >= warnPct;
+    const showCtxAlert = m.status !== 'killed' && ctxPolicy !== 'off' && (isRepeatAlert || isHighAlert);
+
     const isLeader = leaderId === m.name;
     const vis = getMemberVisual(m);
     const policyTag = shortPolicyLabel(m.engine, m.nativePolicy);
@@ -1009,8 +1024,13 @@ function renderRoster() {
           ? t('statusPaused')
           : t('statusWaiting');
     const metaParts = [m.model];
-    if (ctxUsage?.pct != null) {
-      metaParts.push(t('ctxLabel', { pct: ctxUsage.pct }));
+    if (ctxPct != null && ctxSize > 0) {
+      metaParts.push(
+        t('ctxDetail', { pct: ctxPct, used: fmtTokens(ctxUsed), size: fmtTokens(ctxSize) })
+      );
+    }
+    if (compactCount > 0) {
+      metaParts.push(t('ctxCompacts', { n: compactCount }));
     }
     if (m.workspaceMode === 'worktree') {
       metaParts.push('worktree');
@@ -1021,10 +1041,23 @@ function renderRoster() {
     if (policyTag) {
       metaParts.push(policyTag);
     }
-    const ctxTooltip =
-      ctxUsage?.used != null && ctxUsage?.size
-        ? `${fmtTokens(ctxUsage.used)} / ${fmtTokens(ctxUsage.size)} (${ctxUsage.pct}%)`
+    const ctxBarClass = ctxPct != null && ctxPct >= 85 ? 'danger' : ctxPct != null && ctxPct >= 65 ? 'warn' : '';
+    const ctxBarHtml =
+      ctxPct != null && ctxSize > 0
+        ? `<div class="ctx-bar" title="${escapeHtml(`${fmtTokens(ctxUsed)} / ${fmtTokens(ctxSize)} (${ctxPct}%)`)}"><div class="ctx-fill ${ctxBarClass}" style="width:${Math.max(2, Math.min(100, ctxPct))}%"></div></div>`
         : '';
+    const ctxAlertText = isRepeatAlert
+      ? t('ctxAlertRepeat', { n: compactCount, pct: ctxPct })
+      : t('ctxAlertHigh', { pct: ctxPct });
+    const ctxAlertHtml = showCtxAlert
+      ? `<div class="member-ctx-alert${isRepeatAlert || ctxPct >= 85 ? ' danger' : ''}">
+           <span>${escapeHtml(ctxAlertText)}${ctxPolicy === 'allow-self-fork' ? escapeHtml(t('ctxAlertSelfForkHint')) : ''}</span>
+           <div class="member-ctx-alert-actions">
+             <button type="button" class="btn btn-secondary btn-xs" data-act="compact" data-name="${escapeHtml(m.name)}">${escapeHtml(t('btnCompactNow'))}</button>
+             <button type="button" class="btn btn-primary btn-xs" data-act="fresh-fork" data-name="${escapeHtml(m.name)}">${escapeHtml(t('btnFreshForkNow'))}</button>
+           </div>
+         </div>`
+      : '';
     const card = document.createElement('div');
     card.className = `member-card status-${m.status} ${vis.colorClass}`;
     card.innerHTML = `
@@ -1038,9 +1071,11 @@ function renderRoster() {
         </div>
         <span class="pill pill-xs pill-${escapeHtml(m.engine)}">${escapeHtml(engineLabel(m.engine))}</span>
       </div>
-      <div class="member-meta" title="${escapeHtml(ctxTooltip)}">
+      <div class="member-meta">
         ${metaParts.map((part) => `<span>${escapeHtml(part)}</span>`).join('<span>·</span>')}
       </div>
+      ${ctxBarHtml}
+      ${ctxAlertHtml}
       <div class="member-role-line">${escapeHtml(m.role)}${m.forkedFrom ? ` · ${escapeHtml(t('forkedFrom', { src: m.forkedFrom }))}` : ''}</div>
       ${m.status === 'active' && liveActivity ? `<div class="member-activity">${escapeHtml(liveActivity)}</div>` : ''}
       ${m.pendingWake && m.status !== 'active' ? `<div class="muted tiny">${escapeHtml(t('queuedPrefix', { reason: m.wakeReason || 'pending' }))}</div>` : ''}
@@ -1289,8 +1324,14 @@ function renderBoard({ scrollToBottom = false } = {}) {
     const vis = p.visibility || 'public';
     const visTargets = Array.isArray(p.visibilityTargets) ? p.visibilityTargets : [];
     const visClass = vis === 'only' ? ' vis-only' : vis === 'except' ? ' vis-except' : '';
-    const visBadge =
-      vis === 'only' && visTargets.length
+    const isAiHumanOnly =
+      p.authorEngine !== 'human' &&
+      vis === 'only' &&
+      visTargets.length === 1 &&
+      visTargets[0] === String(p.author || '').toLowerCase();
+    const visBadge = isAiHumanOnly
+      ? `<span class="pill pill-xs pill-vis-only">${escapeHtml(t('scopeBadgeHumanOnly'))}</span>`
+      : vis === 'only' && visTargets.length
         ? `<span class="pill pill-xs pill-vis-only">${escapeHtml(
             t('scopeBadgeOnly', { targets: visTargets.map((x) => `@${x}`).join(', ') })
           )}</span>`
@@ -1663,6 +1704,8 @@ async function bootstrap() {
   state.liveStreams = data.liveStreams || {};
   state.contextUsages = data.contextUsages || {};
   state.nativePolicies = data.nativePolicies || { agy: [], codex: [] };
+  if (data.realisticNames) state.realisticNames = data.realisticNames;
+  if (data.contextThresholds) state.contextThresholds = data.contextThresholds;
   state.slashCommands = data.slashCommands || [];
   state.rolePresets = data.rolePresets || [];
   state.suggestedModels = data.suggestedModels || { agy: [], codex: [] };
@@ -1927,6 +1970,9 @@ function openSettingsModal() {
   $('cfg-max-turns').value = String(state.swarm.maxAutoDispatches ?? 12);
   $('cfg-max-members').value = String(state.swarm.maxMembers ?? 8);
   $('cfg-timeout').value = String(state.swarm.turnTimeoutSec ?? 600);
+  if ($('cfg-context-policy')) {
+    $('cfg-context-policy').value = state.swarm.contextOverflowPolicy || 'warn';
+  }
   $('cfg-goal').value = state.swarm.swarmGoal || '';
   $('cfg-isolate-mem').checked = Boolean(state.swarm.isolateCodexMemories);
   $('cfg-reset-budget').checked = false;
@@ -1952,6 +1998,7 @@ $('settings-form').addEventListener('submit', async (e) => {
       maxAutoDispatches: Number($('cfg-max-turns').value),
       maxMembers: Number($('cfg-max-members').value),
       turnTimeoutSec: Number($('cfg-timeout').value),
+      contextOverflowPolicy: $('cfg-context-policy')?.value || 'warn',
       swarmGoal: $('cfg-goal').value.trim(),
       isolateCodexMemories: $('cfg-isolate-mem').checked,
       resetBudget: $('cfg-reset-budget').checked,
@@ -2713,6 +2760,23 @@ $('roster-list').addEventListener('click', async (e) => {
       $('f-name').focus();
       return;
     }
+    if (act === 'fresh-fork') {
+      const res = await api('POST', `/api/members/${encodeURIComponent(name)}/fork`, {
+        freshSession: true,
+        lang: state.lang,
+        wakeImmediately: true,
+      });
+      if (res?.member) {
+        showToast(
+          t('toastForked', {
+            src: name,
+            dst: res.member.name,
+            mode: t('freshForkLabel'),
+          })
+        );
+      }
+      return;
+    }
     if (act === 'compact') {
       const res = await api('POST', `/api/members/${encodeURIComponent(name)}/compact`, {});
       const r = res?.result;
@@ -2925,13 +2989,27 @@ $('btn-modal-close').addEventListener('click', closeModal);
 $('btn-modal-cancel').addEventListener('click', closeModal);
 $('m-engine').addEventListener('change', updateModelSuggestions);
 
+$('btn-random-name')?.addEventListener('click', () => {
+  const taken = new Set(state.members.map((m) => m.name.toLowerCase()));
+  const cur = ($('m-name')?.value || '').trim().toLowerCase();
+  if (cur) taken.add(cur);
+  const pool = state.realisticNames?.[state.lang] || state.realisticNames?.zh || ['林舟', '苏晴', '陈墨'];
+  const avail = pool.filter((n) => !taken.has(n.toLowerCase()));
+  const pick = avail.length ? avail[Math.floor(Math.random() * avail.length)] : pool[0];
+  if ($('m-name')) {
+    $('m-name').value = pick;
+    $('m-name').focus();
+  }
+});
+
 $('add-member-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const errEl = $('modal-error');
   errEl.classList.add('hidden');
   try {
     await api('POST', '/api/members', {
-      name: $('m-name').value.trim(),
+      name: $('m-name').value.trim() || undefined,
+      lang: state.lang,
       avatarColor: $('m-avatar-color')?.value || null,
       engine: $('m-engine').value,
       model: $('m-model').value.trim() || undefined,

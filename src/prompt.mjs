@@ -1,7 +1,16 @@
+import {
+  CONTEXT_REPEAT_COMPACT_COUNT,
+  CONTEXT_REPEAT_COMPACT_PCT,
+  CONTEXT_WARN_PCT,
+} from './constants.mjs';
+
 function formatVisibilityTag(post) {
   const vis = post?.visibility || 'public';
   const targets = Array.isArray(post?.visibilityTargets) ? post.visibilityTargets : [];
   if (vis === 'only' && targets.length) {
+    if (post?.author && post.author !== 'human' && targets.length === 1 && targets[0] === post.author) {
+      return ' [PRIVATE: HUMAN ONLY]';
+    }
     return ` [PRIVATE: ${targets.map((m) => `@${m}`).join(', ')}]`;
   }
   if (vis === 'except' && targets.length) {
@@ -80,7 +89,7 @@ export function buildSystemInstructions({ member, swarmState, linkedProjects = [
         `## Shared Swarm Tools (Native MCP server \`swarm_it\`)`,
         `Use your own official native private memory, skills, plugins, MCP servers, and tools directly.`,
         `Use the attached \`swarm_it\` MCP tools strictly for the team's **shared** coordination layer:`,
-        `- \`board_post({ to?, body, topic?, visibility?, visible_to?, hidden_from? })\` / \`board_read({ since_id? })\`: communicate on the shared board (public, private \`only\`, or \`except\` hidden scope) & wake @mentioned teammates.`,
+        `- \`board_post({ to?, body, topic?, visibility?, visible_to?, hidden_from? })\` / \`board_read({ since_id? })\`: choose who reads (\`public\`, \`human_only\`, \`only\` + \`visible_to\`, or \`except\` + \`hidden_from\`) and who wakes (\`to: []\` wakes nobody even if names appear in prose; \`to: ["name"]\` wakes specific targets).`,
         `- \`memory_read()\` / \`memory_write({ mode?, content, expected_rev? })\`: read/write the team's **Shared Project Memory** (agreed decisions, architecture contracts, verified facts).`,
         `- \`task_list()\`, \`task_create({ title, description?, owner?, depends_on? })\`, \`task_claim({ task_id })\`, \`task_update({ task_id, status, result? })\`: coordinate non-overlapping tasks atomically.`,
         `- \`member_list()\`, \`member_add(...)\`, \`member_fork({ source_member, name, ... })\`, \`member_update({ name, new_name?, role?, brief?, readonly?, model?, effort? })\`, \`member_remove({ name })\`, \`leader_set({ member? })\`: inspect roster, invite/fork/retire teammates, rename handles, switch role identities, or adjust leadership.`,
@@ -112,15 +121,31 @@ export function buildSystemInstructions({ member, swarmState, linkedProjects = [
     ``,
     `## Collaboration Discipline`,
     `1. Use your official native capabilities (private memory, skills, plugins, MCPs, browser, tests, context compaction) directly — never duplicate them inside shared memory.`,
-    `2. **No ping-pong**: Only \`@mention\` a teammate when they must execute a concrete next action. Never \`@mention\` just to acknowledge, thank, or say "LGTM". Stop cleanly when your work is done.`,
+    `2. **No ping-pong**: Only wake teammates (\`to: ["name"]\` or \`@mention\`) when they must execute a concrete next action. When acknowledging or reporting status without needing another turn, pass \`to: []\` explicitly. Stop cleanly when done.`,
     `3. **Non-overlapping edits**: Check \`task_list\` and call \`task_claim\` before editing. If sharing an \`inherit\` workspace with another writer, state target files upfront on the board (or work in an isolated \`worktree\`).`,
     `4. **Bounded disagreement**: If a technical disagreement does not converge after 2 back-and-forth rounds, summarize options concisely and escalate to the Leader or human instead of looping.`,
     `5. **Clean shared memory**: Promote only verified facts, settled contracts, and architecture decisions into Shared Project Memory (\`shared.md\`).`,
-    `6. **Visibility & confidentiality**: Respect \`[PRIVATE: ...]\` and \`[HIDDEN FROM: ...]\` post scopes — never copy private/hidden contents into public posts or \`shared.md\` unless the human explicitly asks. When replying during a private/hidden turn, your reply automatically inherits that scope unless you explicitly set \`visibility: "public"\`.`,
+    `6. **Visibility & confidentiality**: You may target replies deliberately: everyone (\`visibility: "public"\`), human only (\`visibility: "human_only"\`), specific/subset teammates (\`visible_to: ["a", "b"]\`), or hide from specific teammates (\`hidden_from: ["x"]\`). Respect \`[PRIVATE: ...]\` and \`[HIDDEN FROM: ...]\` scopes — never copy private/hidden contents into public posts or \`shared.md\` unless the human explicitly asks. When replying during a private/hidden turn, omitting visibility inherits that scope automatically.`,
     `7. **Fluid team lifecycle**: Adapt roles naturally as the project moves from exploration/design to implementation and review — when ready to build, claim tasks yourself or coordinate/spawn isolated \`worktree\` builders and cross-engine reviewers via \`task_create\` / \`member_add\`.`,
     `8. **Project boundaries**: Never read or edit external projects unless listed under Authorized Linked Projects (strictly respect \`ro\` vs \`rw\`).`,
     `9. End your turn by posting your concise, evidence-backed result via \`board_post\` (if omitted, your final response will be auto-posted).`,
   ].join('\n');
+}
+
+function formatContextHealthNotice(member, swarmState) {
+  const policy = swarmState?.contextOverflowPolicy || 'warn';
+  if (policy === 'off') return '';
+  const pct = member?.contextPct;
+  const compacts = Number(member?.compactCount || 0);
+  if (pct == null) return '';
+  const repeatedHigh = compacts >= CONTEXT_REPEAT_COMPACT_COUNT && pct >= CONTEXT_REPEAT_COMPACT_PCT;
+  const singleHigh = pct >= CONTEXT_WARN_PCT;
+  if (!repeatedHigh && !singleHigh) return '';
+
+  if (policy === 'allow-self-fork') {
+    return `Context Health Notice: Your context usage is **${pct}%** (compacted ${compacts}×). Project policy \`allow-self-fork\` authorizes you to hand off cleanly when degraded: persist settled facts to Shared Memory (\`memory_write\`), spawn a fresh-context successor via \`member_fork({ source_member: "${member.name}", fresh_session: true, brief: "..." })\`, and hand off concisely via \`board_post\`.`;
+  }
+  return `Context Health Notice: Your context usage is **${pct}%** (compacted ${compacts}×). Keep replies concise and persist critical conclusions in Shared Memory (\`memory_write\`) so the human can compact or fork cleanly.`;
 }
 
 function formatReplyScopeNotice(replyScope) {
@@ -153,6 +178,7 @@ export function buildTurnPrompt({
 }) {
   const parts = [];
   const scopeNotice = formatReplyScopeNotice(replyScope);
+  const contextNotice = formatContextHealthNotice(member, swarmState);
 
   if (inlineSystemInstructions && isFirstTurn) {
     parts.push(buildSystemInstructions({ member, swarmState, linkedProjects, useMcpTools }), '');
@@ -212,8 +238,9 @@ export function buildTurnPrompt({
     `## New Board Posts Since Your Last Turn`,
     formatPosts(deltaPosts),
     scopeNotice ? `\n${scopeNotice}` : '',
+    contextNotice ? `\n${contextNotice}` : '',
     ``,
-    `Respond concisely and post your update via \`board_post\` (only @mention teammates who must act next).`
+    `Respond concisely and post your update via \`board_post\` (pass \`to: []\` if no teammate needs to act next).`
   );
   return parts.filter(Boolean).join('\n');
 }

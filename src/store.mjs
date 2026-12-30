@@ -10,6 +10,7 @@ import {
   DEFAULT_TURN_TIMEOUT_SEC,
   VALID_APPROVAL_MODES,
   VALID_AVATAR_COLORS,
+  VALID_CONTEXT_OVERFLOW_POLICIES,
   VALID_ENGINES,
   VALID_LINK_MODES,
   VALID_TASK_STATUSES,
@@ -20,6 +21,7 @@ import {
   normalizeNativePolicy,
   normalizeVisibility,
   pickAutoAvatarColor,
+  pickRandomMemberName,
 } from './constants.mjs';
 
 const INITIAL_SHARED_MEMORY = `# Shared Project Memory\n\nRecord agreed architecture decisions, interfaces, constraints, and verified facts here.\n`;
@@ -132,6 +134,9 @@ export class SwarmStore {
         total_turns INTEGER NOT NULL DEFAULT 0,
         total_input_tokens INTEGER NOT NULL DEFAULT 0,
         total_output_tokens INTEGER NOT NULL DEFAULT 0,
+        context_used INTEGER NOT NULL DEFAULT 0,
+        context_size INTEGER NOT NULL DEFAULT 0,
+        compact_count INTEGER NOT NULL DEFAULT 0,
         current_activity TEXT,
         last_error TEXT,
         created_at TEXT NOT NULL,
@@ -261,6 +266,15 @@ export class SwarmStore {
     if (!memberCols.has('avatar_color')) {
       this.db.exec('ALTER TABLE members ADD COLUMN avatar_color TEXT');
     }
+    if (!memberCols.has('context_used')) {
+      this.db.exec('ALTER TABLE members ADD COLUMN context_used INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!memberCols.has('context_size')) {
+      this.db.exec('ALTER TABLE members ADD COLUMN context_size INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!memberCols.has('compact_count')) {
+      this.db.exec('ALTER TABLE members ADD COLUMN compact_count INTEGER NOT NULL DEFAULT 0');
+    }
     const postCols = new Set(
       this.db
         .prepare('PRAGMA table_info(posts)')
@@ -301,6 +315,12 @@ export class SwarmStore {
       ['swarm_goal', options.swarmGoal || ''],
       ['leader_member_id', options.leaderMemberId || ''],
       ['approval_mode', approvalMode],
+      [
+        'context_overflow_policy',
+        VALID_CONTEXT_OVERFLOW_POLICIES.has(options.contextOverflowPolicy)
+          ? options.contextOverflowPolicy
+          : 'warn',
+      ],
       ['runtime_mode', options.runtimeMode || 'persistent'],
       ['isolate_codex_memories', options.isolateCodexMemories === true ? '1' : '0'],
       ['paused', '0'],
@@ -436,6 +456,7 @@ export class SwarmStore {
       projectRoot: this.paths.projectRoot,
       leaderMemberId: leaderId,
       approvalMode: this.getMeta('approval_mode', 'native'),
+      contextOverflowPolicy: this.getMeta('context_overflow_policy', 'warn'),
       runtimeMode: this.getMeta('runtime_mode', 'persistent'),
       isolateCodexMemories: this.getMeta('isolate_codex_memories', '0') === '1',
       paused: this.getMeta('paused') === '1',
@@ -496,12 +517,18 @@ export class SwarmStore {
     turnTimeoutSec,
     resetBudget,
     approvalMode,
+    contextOverflowPolicy,
     swarmName,
     swarmGoal,
     isolateCodexMemories,
   } = {}) {
     if (approvalMode !== undefined && !VALID_APPROVAL_MODES.has(approvalMode)) {
       throw new Error(`Invalid approvalMode "${approvalMode}". Use: native, auto-safe, ask-human, auto-all.`);
+    }
+    if (contextOverflowPolicy !== undefined && !VALID_CONTEXT_OVERFLOW_POLICIES.has(contextOverflowPolicy)) {
+      throw new Error(
+        `Invalid contextOverflowPolicy "${contextOverflowPolicy}". Use: warn, allow-self-fork, off.`
+      );
     }
     const ev = this._transaction(() => {
       if (typeof paused === 'boolean') {
@@ -534,6 +561,9 @@ export class SwarmStore {
       }
       if (approvalMode !== undefined) {
         this.setMeta('approval_mode', approvalMode);
+      }
+      if (contextOverflowPolicy !== undefined) {
+        this.setMeta('context_overflow_policy', contextOverflowPolicy);
       }
       if (typeof swarmName === 'string' && swarmName.trim()) {
         this.setMeta('swarm_name', swarmName.trim().slice(0, 80));
@@ -587,6 +617,13 @@ export class SwarmStore {
       totalTurns: Number(row.total_turns || 0),
       totalInputTokens: Number(row.total_input_tokens || 0),
       totalOutputTokens: Number(row.total_output_tokens || 0),
+      contextUsed: Number(row.context_used || 0),
+      contextSize: Number(row.context_size || 0),
+      contextPct:
+        Number(row.context_size || 0) > 0
+          ? Math.min(100, Math.round((Number(row.context_used || 0) / Number(row.context_size || 0)) * 100))
+          : null,
+      compactCount: Number(row.compact_count || 0),
       currentActivity: row.current_activity || null,
       lastError: row.last_error || null,
       createdAt: row.created_at,
@@ -615,8 +652,11 @@ export class SwarmStore {
     return this._mapMemberRow(row, { includeToken: true });
   }
 
-  validateNewMember({ name, engine = 'agy', workspaceMode = 'inherit' }) {
-    const cleanName = normalizeMemberName(name);
+  validateNewMember({ name, engine = 'agy', workspaceMode = 'inherit', lang = 'zh' }) {
+    const raw = String(name || '').trim();
+    const existingNames = this.db.prepare('SELECT name FROM members').all().map((r) => r.name);
+    const chosen = raw || pickRandomMemberName(existingNames, { lang });
+    const cleanName = normalizeMemberName(chosen);
     if (!VALID_ENGINES.has(engine)) {
       throw new Error(`Unsupported engine "${engine}". Expected one of: agy, codex.`);
     }
@@ -641,6 +681,7 @@ export class SwarmStore {
 
   addMember({
     name,
+    lang = 'zh',
     displayName = null,
     avatarColor = null,
     engine = 'agy',
@@ -662,7 +703,7 @@ export class SwarmStore {
     wakeFromHuman = false,
     postBrief = false,
   }) {
-    const cleanName = this.validateNewMember({ name, engine, workspaceMode });
+    const cleanName = this.validateNewMember({ name, engine, workspaceMode, lang });
     const resolvedModel = model || DEFAULT_MODELS[engine] || DEFAULT_MODELS.agy;
     const resolvedEffort = effort || DEFAULT_EFFORTS[engine] || 'medium';
     const resolvedPolicy = normalizeNativePolicy(nativePolicy, engine);
@@ -780,6 +821,9 @@ export class SwarmStore {
       wakeFromHuman: 'wake_from_human',
       currentActivity: 'current_activity',
       lastError: 'last_error',
+      contextUsed: 'context_used',
+      contextSize: 'context_size',
+      compactCount: 'compact_count',
     };
 
     if (patch.displayName !== undefined) {
@@ -840,6 +884,48 @@ export class SwarmStore {
     });
     for (const ev of events) this._notify(ev);
     return updated;
+  }
+
+  recordMemberContextUsage(name, { used = 0, size = 0 } = {}) {
+    const cleanName = String(name || '').replace(/^@+/, '').toLowerCase();
+    const numUsed = Math.max(0, Math.round(Number(used) || 0));
+    const numSize = Math.max(0, Math.round(Number(size) || 0));
+    if (numSize <= 0) return null;
+
+    const current = this.getMember(cleanName);
+    if (!current) return null;
+
+    // Detect official native auto-compaction: sharp drop (>35%) from an already high (>=45%) context window
+    const prevPct = current.contextSize > 0 ? current.contextUsed / current.contextSize : 0;
+    const autoCompacted =
+      current.contextUsed > 0 && prevPct >= 0.45 && numUsed > 0 && numUsed < current.contextUsed * 0.65;
+    const nextCompactCount = autoCompacted ? current.compactCount + 1 : current.compactCount;
+    const nextPct = Math.min(100, Math.round((numUsed / numSize) * 100));
+    const pctChanged = current.contextPct !== nextPct || autoCompacted || current.contextSize !== numSize;
+
+    const ts = nowIso();
+    let updated = null;
+    let ev = null;
+    this._transaction(() => {
+      this.db
+        .prepare(
+          'UPDATE members SET context_used = ?, context_size = ?, compact_count = ?, updated_at = ? WHERE name = ?'
+        )
+        .run(numUsed, numSize, nextCompactCount, ts, cleanName);
+      updated = this.getMember(cleanName);
+      if (pctChanged) {
+        ev = this._recordEvent('member.updated', updated);
+      }
+    });
+    if (ev) this._notify(ev);
+    return { member: updated, autoCompacted, compactCount: nextCompactCount, pct: nextPct };
+  }
+
+  incrementMemberCompactCount(name) {
+    const cleanName = String(name || '').replace(/^@+/, '').toLowerCase();
+    const current = this.getMember(cleanName);
+    if (!current) return null;
+    return this.updateMember(cleanName, { compactCount: current.compactCount + 1 });
   }
 
   renameMember(oldName, newName) {
@@ -903,6 +989,48 @@ export class SwarmStore {
 
     for (const ev of events) this._notify(ev);
     return updated;
+  }
+
+  recordMemberContextUsage(name, { used = 0, size = 0 } = {}) {
+    const cleanName = String(name || '').replace(/^@+/, '').toLowerCase();
+    const numUsed = Math.max(0, Math.round(Number(used) || 0));
+    const numSize = Math.max(0, Math.round(Number(size) || 0));
+    if (numSize <= 0) return null;
+
+    const current = this.getMember(cleanName);
+    if (!current) return null;
+
+    // Detect official native auto-compaction: sharp drop (>35%) from an already high (>=45%) context window
+    const prevPct = current.contextSize > 0 ? current.contextUsed / current.contextSize : 0;
+    const autoCompacted =
+      current.contextUsed > 0 && prevPct >= 0.45 && numUsed > 0 && numUsed < current.contextUsed * 0.65;
+    const nextCompactCount = autoCompacted ? current.compactCount + 1 : current.compactCount;
+    const nextPct = Math.min(100, Math.round((numUsed / numSize) * 100));
+    const pctChanged = current.contextPct !== nextPct || autoCompacted || current.contextSize !== numSize;
+
+    const ts = nowIso();
+    let updated = null;
+    let ev = null;
+    this._transaction(() => {
+      this.db
+        .prepare(
+          'UPDATE members SET context_used = ?, context_size = ?, compact_count = ?, updated_at = ? WHERE name = ?'
+        )
+        .run(numUsed, numSize, nextCompactCount, ts, cleanName);
+      updated = this.getMember(cleanName);
+      if (pctChanged) {
+        ev = this._recordEvent('member.updated', updated);
+      }
+    });
+    if (ev) this._notify(ev);
+    return { member: updated, autoCompacted, compactCount: nextCompactCount, pct: nextPct };
+  }
+
+  incrementMemberCompactCount(name) {
+    const cleanName = String(name || '').replace(/^@+/, '').toLowerCase();
+    const current = this.getMember(cleanName);
+    if (!current) return null;
+    return this.updateMember(cleanName, { compactCount: current.compactCount + 1 });
   }
 
   // ---- Shared Task Board (atomic claim for peer & leader teams) ----

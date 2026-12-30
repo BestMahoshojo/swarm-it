@@ -3,8 +3,13 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  CONTEXT_REPEAT_COMPACT_COUNT,
+  CONTEXT_REPEAT_COMPACT_PCT,
+  CONTEXT_WARN_PCT,
   MEMBER_AVATAR_COLORS,
   NATIVE_POLICIES,
+  REALISTIC_MEMBER_NAMES_EN,
+  REALISTIC_MEMBER_NAMES_ZH,
   ROLE_PRESETS,
   SUGGESTED_MODELS,
   TEAM_PRESETS,
@@ -366,6 +371,12 @@ export class SwarmHub {
         contextUsages: this.dispatcher.getContextUsages(),
         nativePolicies: NATIVE_POLICIES,
         avatarColors: MEMBER_AVATAR_COLORS,
+        realisticNames: { zh: REALISTIC_MEMBER_NAMES_ZH, en: REALISTIC_MEMBER_NAMES_EN },
+        contextThresholds: {
+          warnPct: CONTEXT_WARN_PCT,
+          repeatCompactCount: CONTEXT_REPEAT_COMPACT_COUNT,
+          repeatCompactPct: CONTEXT_REPEAT_COMPACT_PCT,
+        },
         slashCommands: this.dispatcher.getNativeCommands(),
         presets,
         rolePresets: ROLE_PRESETS,
@@ -573,6 +584,7 @@ export class SwarmHub {
           turnTimeoutSec: body.turnTimeoutSec,
           resetBudget: Boolean(body.resetBudget),
           approvalMode: body.approvalMode,
+          contextOverflowPolicy: body.contextOverflowPolicy,
           swarmName: body.swarmName,
           swarmGoal: body.swarmGoal,
           isolateCodexMemories: body.isolateCodexMemories,
@@ -865,6 +877,7 @@ export class SwarmHub {
       const body = await readJsonBody(req);
       const { member, post } = this.dispatcher.provisionAndAddMember({
         name: body.name,
+        lang: body.lang || 'zh',
         displayName: body.displayName ?? null,
         avatarColor: body.avatarColor ?? null,
         engine: body.engine || 'agy',
@@ -917,12 +930,14 @@ export class SwarmHub {
           const result = await this.dispatcher.forkMember({
             sourceName: targetName,
             name: body.name,
+            lang: body.lang || 'zh',
             role: body.role,
             brief: body.brief,
             workspaceMode: body.workspace || body.workspaceMode || 'inherit',
             model: body.model,
             effort: body.effort,
             readonly: body.readonly,
+            freshSession: Boolean(body.freshSession || body.fresh_session),
             createdBy: identity.kind === 'member' ? identity.name : 'human',
             wakeImmediately: body.wake !== false && body.wakeImmediately !== false,
             wakeFromHuman: identity.kind === 'human',

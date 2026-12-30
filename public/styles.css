@@ -2878,3 +2878,62 @@ body.welcome-page {
   background: rgba(251, 191, 36, 0.16);
   color: #fcd34d;
 }
+
+/* ---- Member Context Meter & Overflow Alert ---- */
+
+.ctx-bar {
+  height: 3px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  overflow: hidden;
+  margin: 3px 0 2px 13px;
+}
+
+.ctx-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--muted);
+  opacity: 0.65;
+  transition: width 0.25s ease;
+}
+
+.ctx-fill.warn {
+  background: var(--human);
+  opacity: 0.9;
+}
+
+.ctx-fill.danger {
+  background: var(--danger);
+  opacity: 0.95;
+}
+
+.member-ctx-alert {
+  margin: 4px 0 2px 13px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: rgba(217, 119, 6, 0.1);
+  border: 1px solid rgba(217, 119, 6, 0.24);
+  color: #b45309;
+  font-size: 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+[data-theme='dark'] .member-ctx-alert {
+  background: rgba(251, 191, 36, 0.12);
+  border-color: rgba(251, 191, 36, 0.28);
+  color: #fcd34d;
+}
+
+.member-ctx-alert.danger {
+  background: var(--danger-bg);
+  border-color: rgba(220, 38, 38, 0.25);
+  color: var(--danger);
+}
+
+.member-ctx-alert-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}

@@ -20,6 +20,44 @@ export const VALID_ENGINES = new Set(['agy', 'codex', 'mock']);
 export const VALID_WORKSPACES = new Set(['inherit', 'worktree']);
 export const VALID_APPROVAL_MODES = new Set(['native', 'auto-safe', 'ask-human', 'auto-all']);
 export const VALID_RUNTIME_MODES = new Set(['persistent', 'batch']);
+export const VALID_CONTEXT_OVERFLOW_POLICIES = new Set(['warn', 'allow-self-fork', 'off']);
+
+export const CONTEXT_WARN_PCT = 75;
+export const CONTEXT_REPEAT_COMPACT_COUNT = 2;
+export const CONTEXT_REPEAT_COMPACT_PCT = 60;
+
+export const REALISTIC_MEMBER_NAMES_ZH = [
+  '林舟', '苏晴', '陈墨', '周野', '沈微',
+  '顾远', '许安', '陆明', '江川', '唐宁',
+  '宋禾', '谢语', '白露', '方知', '严澈',
+  '程风', '叶青', '韩叙', '温言', '夏至',
+];
+
+export const REALISTIC_MEMBER_NAMES_EN = [
+  'alex', 'maya', 'liam', 'nora', 'owen', 'iris', 'leo', 'vera',
+  'claire', 'ethan', 'chloe', 'miles', 'ruby', 'felix', 'grace', 'noah',
+];
+
+export function pickRandomMemberName(existingNames = [], { lang = 'zh' } = {}) {
+  const taken = new Set(
+    (existingNames || []).map((n) => String(n || '').trim().replace(/^@+/, '').toLowerCase())
+  );
+  const pool = lang === 'en' ? REALISTIC_MEMBER_NAMES_EN : REALISTIC_MEMBER_NAMES_ZH;
+  const available = pool.filter((n) => !taken.has(n.toLowerCase()));
+  if (available.length > 0) {
+    return available[Math.floor(Math.random() * available.length)];
+  }
+  const fallbackPool = lang === 'en' ? REALISTIC_MEMBER_NAMES_ZH : REALISTIC_MEMBER_NAMES_EN;
+  const fallbackAvail = fallbackPool.filter((n) => !taken.has(n.toLowerCase()));
+  if (fallbackAvail.length > 0) {
+    return fallbackAvail[Math.floor(Math.random() * fallbackAvail.length)];
+  }
+  for (let i = 2; i < 1000; i += 1) {
+    const candidate = `${pool[0]}${i}`;
+    if (!taken.has(candidate.toLowerCase())) return candidate;
+  }
+  return `member-${Date.now().toString(36).slice(-4)}`;
+}
 
 /**
  * Per-member native security/approval policies mapped 1:1 to each official agent runtime.
@@ -418,7 +456,7 @@ export function parseMentionsFromText(text, { knownNames = null, exclude = null 
   return [...found];
 }
 
-export const POST_VISIBILITIES = ['public', 'only', 'except'];
+export const POST_VISIBILITIES = ['public', 'only', 'except', 'human_only'];
 export const VALID_POST_VISIBILITIES = new Set(POST_VISIBILITIES);
 
 function parseTargetList(raw) {
@@ -438,9 +476,23 @@ function parseTargetList(raw) {
   return out;
 }
 
+function rawListMentionsHuman(raw) {
+  const arr = Array.isArray(raw)
+    ? raw
+    : typeof raw === 'string' && raw.trim()
+      ? raw.split(',')
+      : [];
+  return arr.some((item) => {
+    const n = String(item || '').trim().replace(/^@+/, '').toLowerCase();
+    return n === 'human' || n === 'user' || n === '用户';
+  });
+}
+
 /**
- * Normalize and validate post visibility (`public` | `only` | `except`).
- * Fail-closed: never silently downgrades `only` or `except` to `public` if targets are empty/invalid.
+ * Normalize and validate post visibility (`public` | `only` | `except` | `human_only`).
+ * Fail-closed: never silently downgrades `only`, `except`, or `human_only` to `public`.
+ * For AI authors, `visibility: 'human_only'` or `visibleTo: ['human']` maps canonically to
+ * `{ visibility: 'only', visibilityTargets: [author] }` (visible ONLY to that AI and the human).
  */
 export function normalizeVisibility({
   visibility = null,
@@ -452,7 +504,8 @@ export function normalizeVisibility({
 } = {}) {
   const parsedVisibleTo = parseTargetList(visibleTo);
   const parsedHiddenFrom = parseTargetList(hiddenFrom);
-  if (parsedVisibleTo.length > 0 && parsedHiddenFrom.length > 0) {
+  const wantsHumanTarget = rawListMentionsHuman(visibleTo);
+  if ((parsedVisibleTo.length > 0 || wantsHumanTarget) && parsedHiddenFrom.length > 0) {
     throw new Error('Specify either visible_to ("only") or hidden_from ("except"), not both.');
   }
 
@@ -460,9 +513,11 @@ export function normalizeVisibility({
     ? String(visibility).trim().toLowerCase()
     : parsedVisibleTo.length > 0
       ? 'only'
-      : parsedHiddenFrom.length > 0
-        ? 'except'
-        : 'public';
+      : wantsHumanTarget
+        ? 'human_only'
+        : parsedHiddenFrom.length > 0
+          ? 'except'
+          : 'public';
 
   if (!VALID_POST_VISIBILITIES.has(mode)) {
     throw new Error(`Invalid visibility "${visibility}". Expected one of: ${POST_VISIBILITIES.join(', ')}.`);
@@ -470,6 +525,18 @@ export function normalizeVisibility({
 
   if (mode === 'public') {
     return { visibility: 'public', visibilityTargets: [] };
+  }
+
+  const authorLower =
+    author && author !== 'human' && author !== 'system'
+      ? String(author).trim().replace(/^@+/, '').toLowerCase()
+      : null;
+
+  if (mode === 'human_only') {
+    if (!authorLower) {
+      throw new Error('Visibility "human_only" can only be used by AI members replying privately to the human.');
+    }
+    return { visibility: 'only', visibilityTargets: [authorLower] };
   }
 
   let rawTargets = parseTargetList(
@@ -486,11 +553,6 @@ export function normalizeVisibility({
       throw new Error(`Unknown visibility target member(s): ${unknown.map((n) => `@${n}`).join(', ')}.`);
     }
   }
-
-  const authorLower =
-    author && author !== 'human' && author !== 'system'
-      ? String(author).trim().replace(/^@+/, '').toLowerCase()
-      : null;
 
   if (mode === 'only') {
     // Keep AI-to-AI private channels symmetric by including the member author in targets

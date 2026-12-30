@@ -305,6 +305,82 @@ test('end-to-end visibility isolation across prompt, auto_reply, MCP board_read/
     });
     assert.equal(hub.store.getMember('gemini-dev').lastError, null);
     assert.equal(hub.store.getMember('gemini-dev').status, 'waiting');
+
+    // 6. Auto realistic entity names when user or AI omits `name`
+    const autoAdd = await callMcp(hub.url, lead.token, 'member_add', {
+      engine: 'agy',
+      brief: 'Auto-named specialist',
+      wake: false,
+    });
+    assert.equal(autoAdd.isError, false);
+    assert.ok(autoAdd.data.member.name && !/^agent-?\d+$/i.test(autoAdd.data.member.name));
+
+    // 7. All 5 AI reply scopes (`human_only`, `visible_to: ['human']`, subset, hidden) + explicit `to: []` prevents prose ping-pong
+    const beforeDevTurns = hub.store.getMember('gemini-dev').totalTurns;
+    const humanOnlyPost = await callMcp(hub.url, lead.token, 'board_post', {
+      visibility: 'human_only',
+      to: [],
+      body: '只给用户看：@gemini-dev 名字在正文里也不应该唤醒或让对方看到',
+    });
+    assert.equal(humanOnlyPost.isError, false);
+    assert.equal(humanOnlyPost.data.post.visibility, 'only');
+    assert.deepEqual(humanOnlyPost.data.post.visibilityTargets, ['codex-lead']);
+    assert.deepEqual(humanOnlyPost.data.wokeMembers, []);
+
+    const viaHumanAlias = await callMcp(hub.url, rev.token, 'board_post', {
+      visible_to: ['human'],
+      to: [],
+      body: '通过 visible_to:["human"] 仅向用户汇报',
+    });
+    assert.equal(viaHumanAlias.isError, false);
+    assert.deepEqual(viaHumanAlias.data.post.visibilityTargets, ['gemini-rev']);
+
+    const devAfterHumanOnly = await callMcp(hub.url, dev.token, 'board_read', { since_id: 0, limit: 100 });
+    const devText = devAfterHumanOnly.data.posts.map((p) => p.body).join('\n');
+    assert.doesNotMatch(devText, /只给用户看/);
+    assert.doesNotMatch(devText, /仅向用户汇报/);
+
+    // Explicit `to: []` in a PUBLIC post prevents accidental ping-pong even when mentioning @gemini-dev in prose
+    const publicNoWake = await callMcp(hub.url, lead.token, 'board_post', {
+      visibility: 'public',
+      to: [],
+      body: '公屏同步说明：刚才提到了 @gemini-dev 但不需要对方回复。',
+    });
+    assert.equal(publicNoWake.isError, false);
+    assert.deepEqual(publicNoWake.data.wokeMembers, []);
+    assert.equal(hub.store.getMember('gemini-dev').totalTurns, beforeDevTurns);
+
+    // 8. Persistent context metrics + auto-compaction detection + contextOverflowPolicy=allow-self-fork + fresh_session fork
+    hub.dispatcher._emitContextUsage('codex-lead', { used: 800000, size: 1000000 });
+    assert.equal(hub.store.getMember('codex-lead').contextPct, 80);
+    assert.equal(hub.store.getMember('codex-lead').compactCount, 0);
+    // Sharp drop from 80% -> 30% automatically counts as a native compaction
+    hub.dispatcher._emitContextUsage('codex-lead', { used: 300000, size: 1000000 });
+    assert.equal(hub.store.getMember('codex-lead').compactCount, 1);
+    hub.dispatcher._emitContextUsage('codex-lead', { used: 820000, size: 1000000 });
+    hub.dispatcher._emitContextUsage('codex-lead', { used: 280000, size: 1000000 });
+    assert.equal(hub.store.getMember('codex-lead').compactCount, 2);
+    hub.dispatcher._emitContextUsage('codex-lead', { used: 680000, size: 1000000 });
+
+    const setPol = await fetch(`${hub.url}/api/swarm`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ contextOverflowPolicy: 'allow-self-fork' }),
+    });
+    assert.equal(setPol.status, 200);
+    assert.equal((await setPol.json()).swarm.contextOverflowPolicy, 'allow-self-fork');
+
+    // Fresh-session fork creates clean 0% context successor with realistic auto-name
+    const freshFork = await callMcp(hub.url, lead.token, 'member_fork', {
+      source_member: 'codex-lead',
+      fresh_session: true,
+      wake: false,
+    });
+    assert.equal(freshFork.isError, false);
+    assert.equal(freshFork.data.nativeForked, false);
+    assert.equal(freshFork.data.member.contextUsed, 0);
+    assert.equal(freshFork.data.member.compactCount, 0);
+    assert.ok(freshFork.data.member.name && freshFork.data.member.name !== 'codex-lead');
   } finally {
     await hub.stop();
     if (prevHome === undefined) delete process.env.SWARM_IT_HOME;
