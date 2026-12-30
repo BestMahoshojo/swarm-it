@@ -1,9 +1,10 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 let activePickerPromise = null;
+let warmMacHelper = null;
 
 function runExecFile(bin, args, timeoutMs = 180000) {
   return new Promise((resolve, reject) => {
@@ -21,6 +22,204 @@ function runExecFile(bin, args, timeoutMs = 180000) {
 
 function escapeAppleScriptString(str) {
   return String(str || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+const PERSISTENT_MAC_JXA = [
+  "ObjC.import('AppKit');",
+  "ObjC.import('Foundation');",
+  'const app = $.NSApplication.sharedApplication;',
+  'app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);',
+  'const panel = $.NSOpenPanel.openPanel;',
+  'panel.canChooseDirectories = true;',
+  'panel.canChooseFiles = false;',
+  'panel.canCreateDirectories = true;',
+  'panel.allowsMultipleSelection = false;',
+  'const stdin = $.NSFileHandle.fileHandleWithStandardInput;',
+  'const stdout = $.NSFileHandle.fileHandleWithStandardOutput;',
+  'function send(obj) {',
+  '  const line = JSON.stringify(obj) + "\\n";',
+  '  stdout.writeData($(line).dataUsingEncoding($.NSUTF8StringEncoding));',
+  '}',
+  'send({ ready: true });',
+  'let buf = "";',
+  'while (true) {',
+  '  const data = stdin.availableData;',
+  '  if (!data || Number(data.length) === 0) break;',
+  '  const chunk = ObjC.unwrap($.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding));',
+  '  if (!chunk) continue;',
+  '  buf += chunk;',
+  '  let nl;',
+  '  while ((nl = buf.indexOf("\\n")) !== -1) {',
+  '    const line = buf.slice(0, nl).trim();',
+  '    buf = buf.slice(nl + 1);',
+  '    if (!line) continue;',
+  '    let req;',
+  '    try { req = JSON.parse(line); } catch { continue; }',
+  '    if (req.quit) break;',
+  '    try {',
+  '      if (req.prompt) panel.message = $(String(req.prompt));',
+  '      if (req.defaultPath) panel.directoryURL = $.NSURL.fileURLWithPath($(String(req.defaultPath)));',
+  '      app.activateIgnoringOtherApps(true);',
+  '      panel.orderFrontRegardless();',
+  '      const resp = Number(panel.runModal);',
+  '      panel.orderOut(null);',
+  '      if (resp === 1 && panel.URL) {',
+  '        send({ ok: true, cancelled: false, path: ObjC.unwrap(panel.URL.path) });',
+  '      } else {',
+  '        send({ ok: true, cancelled: true, path: null });',
+  '      }',
+  '    } catch (e) {',
+  '      try { panel.orderOut(null); } catch {}',
+  '      send({ ok: false, error: String(e) });',
+  '    }',
+  '  }',
+  '}',
+].join('\n');
+
+function ensureWarmMacHelper() {
+  if (process.platform !== 'darwin') return null;
+  if (warmMacHelper && !warmMacHelper.dead) return warmMacHelper;
+
+  const child = spawn('osascript', ['-l', 'JavaScript', '-e', PERSISTENT_MAC_JXA], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  child.unref?.();
+
+  let resolveReady;
+  let rejectReady;
+  const readyPromise = new Promise((res, rej) => {
+    resolveReady = res;
+    rejectReady = rej;
+  });
+
+  const helper = {
+    child,
+    dead: false,
+    ready: false,
+    readyPromise,
+    pending: null,
+    buf: '',
+  };
+  warmMacHelper = helper;
+
+  const failHelper = (reason) => {
+    if (helper.dead) return;
+    helper.dead = true;
+    if (warmMacHelper === helper) warmMacHelper = null;
+    if (!helper.ready) rejectReady?.(new Error(reason));
+    if (helper.pending) {
+      const p = helper.pending;
+      helper.pending = null;
+      clearTimeout(p.timer);
+      p.reject(new Error(reason));
+    }
+  };
+
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (chunk) => {
+    helper.buf += chunk;
+    let nl;
+    while ((nl = helper.buf.indexOf('\n')) !== -1) {
+      const line = helper.buf.slice(0, nl).trim();
+      helper.buf = helper.buf.slice(nl + 1);
+      if (!line) continue;
+      let msg;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (msg.ready) {
+        helper.ready = true;
+        resolveReady?.();
+        continue;
+      }
+      if (helper.pending) {
+        const p = helper.pending;
+        helper.pending = null;
+        clearTimeout(p.timer);
+        if (msg.ok) {
+          p.resolve({
+            cancelled: Boolean(msg.cancelled),
+            path: msg.path ? path.resolve(String(msg.path)) : null,
+          });
+        } else {
+          p.reject(new Error(msg.error || 'NSOpenPanel failed'));
+        }
+      }
+    }
+  });
+
+  child.on('error', (err) => failHelper(err.message || 'Helper error'));
+  child.on('exit', () => failHelper('Helper exited'));
+
+  return helper;
+}
+
+/**
+ * Pre-warm macOS NSOpenPanel XPC connection in background (Accessory policy: no Dock icon, ~0% CPU)
+ * so subsequent folder picker clicks open instantaneously (~2ms dispatch instead of ~1s cold start).
+ */
+export function warmNativeFolderPicker() {
+  if (process.platform !== 'darwin') return;
+  if (process.env.NODE_TEST_CONTEXT || process.execArgv.includes('--test')) return;
+  try {
+    const helper = ensureWarmMacHelper();
+    helper?.readyPromise?.catch(() => {});
+  } catch {
+    // Ignore warm-up errors; fallback path handles picker calls on demand
+  }
+}
+
+export function disposeFolderPicker() {
+  const helper = warmMacHelper;
+  warmMacHelper = null;
+  if (!helper || helper.dead) return;
+  helper.dead = true;
+  try {
+    helper.child.stdin.end();
+  } catch {
+    // Ignore
+  }
+  try {
+    helper.child.kill('SIGTERM');
+  } catch {
+    // Ignore
+  }
+}
+
+process.once('exit', disposeFolderPicker);
+
+async function pickFolderMacWarm({ prompt, defaultPath }) {
+  const helper = ensureWarmMacHelper();
+  if (!helper) throw new Error('Warm helper unavailable');
+  await Promise.race([
+    helper.readyPromise,
+    new Promise((_, rej) => setTimeout(() => rej(new Error('Warm helper timed out')), 4000)),
+  ]);
+  if (helper.dead) throw new Error('Warm helper exited');
+
+  const resolvedDefault = defaultPath && fs.existsSync(defaultPath) ? path.resolve(defaultPath) : os.homedir();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      if (helper.pending) helper.pending = null;
+      disposeFolderPicker();
+      reject(new Error('Folder picker timed out'));
+    }, 180000);
+    helper.pending = { resolve, reject, timer };
+    try {
+      helper.child.stdin.write(
+        `${JSON.stringify({
+          prompt: String(prompt || 'Select Project Folder'),
+          defaultPath: resolvedDefault,
+        })}\n`
+      );
+    } catch (err) {
+      clearTimeout(timer);
+      helper.pending = null;
+      reject(err);
+    }
+  });
 }
 
 async function pickFolderMacJxa({ prompt, defaultPath }) {
@@ -73,9 +272,13 @@ async function pickFolderMacAppleScript({ prompt, defaultPath }) {
 
 async function pickFolderMac({ prompt, defaultPath }) {
   try {
-    return await pickFolderMacJxa({ prompt, defaultPath });
+    return await pickFolderMacWarm({ prompt, defaultPath });
   } catch {
-    return await pickFolderMacAppleScript({ prompt, defaultPath });
+    try {
+      return await pickFolderMacJxa({ prompt, defaultPath });
+    } catch {
+      return await pickFolderMacAppleScript({ prompt, defaultPath });
+    }
   }
 }
 
@@ -121,7 +324,7 @@ async function pickFolderWindows({ prompt, defaultPath }) {
 }
 
 /**
- * Open the operating system's native folder chooser dialog (macOS Finder, Linux zenity/kdialog, Windows).
+ * Open the operating system's native folder chooser dialog (macOS NSOpenPanel, Linux zenity/kdialog, Windows).
  * Serialized so rapid double-clicks never spawn duplicate OS dialogs.
  */
 export async function pickNativeFolder({ prompt = 'Select Project Folder', defaultPath = null } = {}) {

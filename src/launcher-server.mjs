@@ -5,7 +5,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { pickNativeFolder } from './folder-picker.mjs';
+import { disposeFolderPicker, pickNativeFolder, warmNativeFolderPicker } from './folder-picker.mjs';
 import { discoverImportableProjects } from './importer.mjs';
 import { spawnDetachedProjectHub } from './launcher.mjs';
 import {
@@ -347,10 +347,12 @@ export class SwarmLauncherServer {
       buildId: LAUNCHER_BUILD_ID,
       startedAt: new Date().toISOString(),
     });
+    if (this.port > 0) warmNativeFolderPicker();
     return { url: this.url, port: this.port };
   }
 
   async stop() {
+    disposeFolderPicker();
     if (this.server) {
       await new Promise((resolve) => this.server.close(() => resolve()));
       this.server = null;

@@ -5,7 +5,9 @@ import path from 'node:path';
 import test from 'node:test';
 import {
   canMemberSeePost,
+  normalizeMemberName,
   normalizeVisibility,
+  parseMentionsFromText,
   resolveTurnReplyScope,
 } from '../src/constants.mjs';
 import { SwarmHub } from '../src/hub.mjs';
@@ -88,6 +90,14 @@ test('visibility helpers enforce fail-closed validation and accurate reply scope
   });
   assert.equal(replyScope.visibility, 'only');
   assert.deepEqual(replyScope.visibilityTargets, ['codex-lead']);
+
+  // Unified Unicode/CJK member names & mentions work without requiring a separate display name
+  assert.equal(normalizeMemberName('主控Codex'), '主控codex');
+  assert.equal(normalizeMemberName('前端'), '前端');
+  const cjkMentions = parseMentionsFromText('请@主控Codex和@前端帮我看下，忽略 a.b@前端', {
+    knownNames: new Set(['主控codex', '前端']),
+  });
+  assert.deepEqual(cjkMentions.sort(), ['主控codex', '前端'].sort());
 });
 
 test('end-to-end visibility isolation across prompt, auto_reply, MCP board_read/post, HTTP API, and SSE', async () => {

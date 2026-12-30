@@ -206,7 +206,6 @@ export const TEAM_PRESETS = {
     members: [
       {
         name: 'codex-lead',
-        displayName: '主控 Codex',
         avatarColor: 'emerald',
         engine: 'codex',
         model: DEFAULT_MODELS.codex,
@@ -219,7 +218,6 @@ export const TEAM_PRESETS = {
       },
       {
         name: 'gemini-dev',
-        displayName: 'Gemini 工程',
         avatarColor: 'indigo',
         engine: 'agy',
         model: DEFAULT_MODELS.agy,
@@ -232,7 +230,6 @@ export const TEAM_PRESETS = {
       },
       {
         name: 'codex-dev',
-        displayName: 'Codex 工程',
         avatarColor: 'amber',
         engine: 'codex',
         model: DEFAULT_MODELS.codex,
@@ -252,7 +249,6 @@ export const TEAM_PRESETS = {
     members: [
       {
         name: 'agy-lead',
-        displayName: '主控 Gemini',
         avatarColor: 'violet',
         engine: 'agy',
         model: DEFAULT_MODELS.agy,
@@ -265,7 +261,6 @@ export const TEAM_PRESETS = {
       },
       {
         name: 'gemini-dev',
-        displayName: 'Gemini 工程',
         avatarColor: 'indigo',
         engine: 'agy',
         model: DEFAULT_MODELS.agy,
@@ -278,7 +273,6 @@ export const TEAM_PRESETS = {
       },
       {
         name: 'codex-rev',
-        displayName: 'Codex 审查',
         avatarColor: 'rose',
         engine: 'codex',
         model: DEFAULT_MODELS.codex,
@@ -298,7 +292,6 @@ export const TEAM_PRESETS = {
     members: [
       {
         name: 'gemini-dev',
-        displayName: 'Gemini 核心',
         avatarColor: 'indigo',
         engine: 'agy',
         model: DEFAULT_MODELS.agy,
@@ -311,7 +304,6 @@ export const TEAM_PRESETS = {
       },
       {
         name: 'codex-dev',
-        displayName: 'Codex 核心',
         avatarColor: 'emerald',
         engine: 'codex',
         model: DEFAULT_MODELS.codex,
@@ -365,9 +357,9 @@ export function normalizeMemberName(raw) {
     .trim()
     .replace(/^@+/, '')
     .toLowerCase();
-  if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(cleaned)) {
+  if (!/^[\p{L}\p{N}][\p{L}\p{N}_-]{0,31}$/u.test(cleaned)) {
     throw new Error(
-      `Invalid member name "${raw}". Use 1-32 lowercase letters, digits, hyphens, or underscores starting with a letter/digit.`
+      `Invalid member name "${raw}". Use 1-32 letters (English/CJK), digits, hyphens, or underscores without spaces.`
     );
   }
   if (RESERVED_NAMES.has(cleaned)) {
@@ -379,6 +371,7 @@ export function normalizeMemberName(raw) {
 /**
  * Parse @mentions from markdown text while ignoring fenced code blocks,
  * inline code spans, email-like strings, and blockquote lines.
+ * Supports both ASCII and Unicode/CJK member names (e.g. `@主控帮我看下`).
  */
 export function parseMentionsFromText(text, { knownNames = null, exclude = null } = {}) {
   if (!text || typeof text !== 'string') return [];
@@ -390,16 +383,36 @@ export function parseMentionsFromText(text, { knownNames = null, exclude = null 
     .join('\n');
 
   const found = new Set();
-  const re = /(?:^|[^\w.%+-])@([a-zA-Z0-9][a-zA-Z0-9_-]{0,31})\b/g;
+  const excludedLower = exclude ? String(exclude).toLowerCase() : null;
+
+  if (knownNames) {
+    const candidates = ['all', ...[...knownNames].map((n) => String(n).toLowerCase())]
+      .filter((n, idx, arr) => n && arr.indexOf(n) === idx)
+      .sort((a, b) => b.length - a.length);
+    const lowerText = stripped.toLowerCase();
+    for (let i = 0; i < lowerText.length; i += 1) {
+      if (lowerText[i] !== '@') continue;
+      if (i > 0 && /[\w.%+-]/.test(lowerText[i - 1])) continue;
+      const after = lowerText.slice(i + 1);
+      for (const name of candidates) {
+        if (!after.startsWith(name)) continue;
+        const nextChar = after[name.length] || '';
+        // For ASCII-ending handles, require non-word boundary so `@dev` never matches `@dev-2` or `@developer`
+        if (/[a-z0-9_-]$/.test(name) && nextChar && /[a-z0-9_-]/i.test(nextChar)) continue;
+        if (excludedLower && name === excludedLower) break;
+        found.add(name);
+        i += name.length;
+        break;
+      }
+    }
+    return [...found];
+  }
+
+  const re = /(?:^|[^\w.%+-])@([\p{L}\p{N}][\p{L}\p{N}_-]{0,31})/gu;
   let match;
   while ((match = re.exec(stripped)) !== null) {
     const name = match[1].toLowerCase();
-    if (exclude && name === exclude.toLowerCase()) continue;
-    if (name === 'all') {
-      found.add('all');
-      continue;
-    }
-    if (knownNames && !knownNames.has(name)) continue;
+    if (excludedLower && name === excludedLower) continue;
     found.add(name);
   }
   return [...found];

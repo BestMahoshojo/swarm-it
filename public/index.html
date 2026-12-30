@@ -648,8 +648,8 @@
         <form id="add-member-form" class="modal-body">
           <div class="form-grid">
             <label>
-              <span data-i18n="fieldName">Name (@handle)</span>
-              <input id="m-name" required placeholder="e.g. codex-tester" pattern="[a-zA-Z0-9][a-zA-Z0-9_\-]{0,31}" />
+              <span data-i18n="fieldName">Member Name</span>
+              <input id="m-name" required data-i18n-placeholder="namePlaceholder" placeholder="e.g. codex-lead, 前端Gemini" maxlength="32" />
             </label>
             <label>
               <span data-i18n="fieldEngine">Engine</span>
@@ -660,17 +660,11 @@
             </label>
           </div>
 
-          <div class="form-grid">
-            <label>
-              <span data-i18n="fieldDisplayName">Display Name (Optional)</span>
-              <input id="m-display-name" data-i18n-placeholder="displayNamePlaceholder" placeholder="e.g. Lead Codex / Frontend Gemini" maxlength="48" />
-            </label>
-            <label>
-              <span data-i18n="fieldAvatarColor">Identity Color</span>
-              <input type="hidden" id="m-avatar-color" value="" />
-              <div id="m-color-swatches" class="color-swatches" data-color-target="m-avatar-color"></div>
-            </label>
-          </div>
+          <label>
+            <span data-i18n="fieldAvatarColor">Identity Color</span>
+            <input type="hidden" id="m-avatar-color" value="" />
+            <div id="m-color-swatches" class="color-swatches" data-color-target="m-avatar-color"></div>
+          </label>
 
           <div class="form-grid">
             <label>
@@ -747,8 +741,8 @@
           <input type="hidden" id="e-orig-name" />
           <div class="form-grid">
             <label>
-              <span data-i18n="fieldName">Name (@handle)</span>
-              <input id="e-name" required pattern="[a-zA-Z0-9][a-zA-Z0-9_\-]{0,31}" />
+              <span data-i18n="fieldName">Member Name</span>
+              <input id="e-name" required data-i18n-placeholder="namePlaceholder" placeholder="e.g. codex-lead, 前端Gemini" maxlength="32" />
             </label>
             <label>
               <span data-i18n="fieldEngine">Engine</span>
@@ -759,17 +753,11 @@
             </label>
           </div>
 
-          <div class="form-grid">
-            <label>
-              <span data-i18n="fieldDisplayName">Display Name (Optional)</span>
-              <input id="e-display-name" data-i18n-placeholder="displayNamePlaceholder" placeholder="e.g. Lead Codex / Frontend Gemini" maxlength="48" />
-            </label>
-            <label>
-              <span data-i18n="fieldAvatarColor">Identity Color</span>
-              <input type="hidden" id="e-avatar-color" value="" />
-              <div id="e-color-swatches" class="color-swatches" data-color-target="e-avatar-color"></div>
-            </label>
-          </div>
+          <label>
+            <span data-i18n="fieldAvatarColor">Identity Color</span>
+            <input type="hidden" id="e-avatar-color" value="" />
+            <div id="e-color-swatches" class="color-swatches" data-color-target="e-avatar-color"></div>
+          </label>
 
           <div class="form-grid">
             <label>
@@ -831,8 +819,8 @@
           <input type="hidden" id="f-source" />
           <div class="form-grid">
             <label>
-              <span data-i18n="fieldNewName">New Member Name (@handle)</span>
-              <input id="f-name" required placeholder="e.g. codex-alt" pattern="[a-zA-Z0-9][a-zA-Z0-9_\-]{0,31}" />
+              <span data-i18n="fieldNewName">New Member Name</span>
+              <input id="f-name" required placeholder="e.g. codex-alt" maxlength="32" />
             </label>
             <label>
               <span data-i18n="fieldWorkspace">Workspace</span>

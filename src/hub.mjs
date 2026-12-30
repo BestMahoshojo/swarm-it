@@ -11,7 +11,7 @@ import {
   parseMentionsFromText,
 } from './constants.mjs';
 import { SwarmDispatcher } from './dispatcher.mjs';
-import { pickNativeFolder } from './folder-picker.mjs';
+import { disposeFolderPicker, pickNativeFolder, warmNativeFolderPicker } from './folder-picker.mjs';
 import { discoverImportableProjects } from './importer.mjs';
 import { handleHubMcpRpc } from './mcp-handler.mjs';
 import { spawnDetachedProjectHub } from './launcher.mjs';
@@ -1178,10 +1178,12 @@ export class SwarmHub {
     });
 
     this.dispatcher.schedule();
+    if (this.autoPort || this.port > 0) warmNativeFolderPicker();
     return { url: this.url, port: this.port };
   }
 
   async stop() {
+    disposeFolderPicker();
     await this.dispatcher.shutdownAndWait(4000);
     this._unsubStore?.();
     this._unsubActivity?.();

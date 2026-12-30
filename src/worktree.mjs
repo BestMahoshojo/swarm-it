@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -67,6 +68,14 @@ export function ensureGitExclude(projectRoot) {
   }
 }
 
+function toSafeWorktreeSlug(memberName) {
+  const raw = String(memberName || 'member').trim().toLowerCase();
+  if (/^[a-z0-9][a-z0-9_-]{0,31}$/.test(raw)) return raw;
+  const ascii = raw.replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 16);
+  const hash = crypto.createHash('sha1').update(raw).digest('hex').slice(0, 6);
+  return ascii ? `${ascii}-${hash}` : `m-${hash}`;
+}
+
 export function createMemberWorktree(projectRoot, memberName, { occupiedPaths = [] } = {}) {
   const info = inspectGitRepo(projectRoot);
   if (!info.isGitRepo) {
@@ -79,12 +88,13 @@ export function createMemberWorktree(projectRoot, memberName, { occupiedPaths = 
   const paths = getStatePaths(projectRoot);
   fs.mkdirSync(paths.worktreesDir, { recursive: true });
 
+  const baseSlug = toSafeWorktreeSlug(memberName);
   const occupied = new Set(occupiedPaths.map((p) => path.resolve(p)));
-  let dirLabel = memberName;
+  let dirLabel = baseSlug;
   let worktreePath = path.join(paths.worktreesDir, dirLabel);
   let suffix = 2;
   while (occupied.has(path.resolve(worktreePath))) {
-    dirLabel = `${memberName}-${suffix++}`;
+    dirLabel = `${baseSlug}-${suffix++}`;
     worktreePath = path.join(paths.worktreesDir, dirLabel);
   }
 
@@ -106,7 +116,7 @@ export function createMemberWorktree(projectRoot, memberName, { occupiedPaths = 
   try {
     runGit(projectRoot, ['rev-parse', '--verify', `refs/heads/${branchName}`]);
     // Branch exists; add suffix to avoid clobbering existing commits
-    const uniqueBranch = `swarm-it/${memberName}-${Date.now().toString(36)}`;
+    const uniqueBranch = `swarm-it/${baseSlug}-${Date.now().toString(36)}`;
     runGit(projectRoot, ['worktree', 'add', '-b', uniqueBranch, worktreePath, 'HEAD']);
     return { workspacePath: worktreePath, branchName: uniqueBranch, baseCommit: info.headCommit };
   } catch {

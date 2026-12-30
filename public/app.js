@@ -268,13 +268,22 @@ function inlineMd(text) {
   return text
     .replace(/`([^`\n]+)`/g, '<code>$1</code>')
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/(^|[^\w.%+-])(@[a-zA-Z0-9][a-zA-Z0-9_-]{0,31})\b/g, '$1<span class="mention-tag">$2</span>');
+    .replace(/(^|[^\w.%+-])(@[\p{L}\p{N}][\p{L}\p{N}_-]{0,31})/gu, '$1<span class="mention-tag">$2</span>');
 }
 
 function fmtTime(iso) {
   if (!iso) return '';
   try {
     return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  } catch {
+    return iso;
+  }
+}
+
+function fmtTimeShort(iso) {
+  if (!iso) return '';
+  try {
+    return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
   } catch {
     return iso;
   }
@@ -847,24 +856,21 @@ function getMemberVisual(nameOrMember) {
       color = MEMBER_COLORS[h % MEMBER_COLORS.length];
     }
   }
-  const displayName = member?.displayName?.trim() || '';
-  const label = displayName || (name ? `@${name}` : '');
-  const src = displayName || name || '?';
-  const cjk = src.match(/[\u4e00-\u9fff]/g);
+  const label = name || '?';
+  const cjk = label.match(/[\u4e00-\u9fff]/g);
   let monogram;
   if (cjk && cjk.length >= 1) {
     monogram = cjk.slice(0, 2).join('');
   } else {
-    const parts = src.replace(/^@+/, '').split(/[-_\s]+/).filter(Boolean);
+    const parts = label.replace(/^@+/, '').split(/[-_\s]+/).filter(Boolean);
     monogram =
       parts.length >= 2
         ? `${parts[0][0]}${parts[1][0]}`.toUpperCase()
-        : src.replace(/^@+/, '').slice(0, 2).toUpperCase();
+        : label.replace(/^@+/, '').slice(0, 2).toUpperCase();
   }
   return {
     color,
     colorClass: `mc-${color}`,
-    displayName,
     label,
     monogram: monogram || 'AI',
     role: member?.role || '',
@@ -885,16 +891,29 @@ function renderColorSwatches(containerId, selectedColor = '') {
 }
 
 function extractDraftMentions(text) {
-  const known = new Set(state.members.filter((m) => m.status !== 'killed').map((m) => m.name));
+  const known = state.members
+    .filter((m) => m.status !== 'killed')
+    .map((m) => m.name.toLowerCase());
+  const candidates = ['all', ...known]
+    .filter((n, idx, arr) => n && arr.indexOf(n) === idx)
+    .sort((a, b) => b.length - a.length);
+  const lower = String(text || '').toLowerCase();
   const out = [];
   const seen = new Set();
-  const re = /(?:^|[^\w.%+-])@([a-zA-Z0-9][a-zA-Z0-9_-]{0,31})\b/g;
-  let m;
-  while ((m = re.exec(String(text || ''))) !== null) {
-    const n = m[1].toLowerCase();
-    if ((n === 'all' || known.has(n)) && !seen.has(n)) {
-      seen.add(n);
-      out.push(n);
+  for (let i = 0; i < lower.length; i += 1) {
+    if (lower[i] !== '@') continue;
+    if (i > 0 && /[\w.%+-]/.test(lower[i - 1])) continue;
+    const after = lower.slice(i + 1);
+    for (const name of candidates) {
+      if (!after.startsWith(name)) continue;
+      const nextChar = after[name.length] || '';
+      if (/[a-z0-9_-]$/.test(name) && nextChar && /[a-z0-9_-]/i.test(nextChar)) continue;
+      if (!seen.has(name)) {
+        seen.add(name);
+        out.push(name);
+      }
+      i += name.length;
+      break;
     }
   }
   return out;
@@ -989,28 +1008,38 @@ function renderRoster() {
         : m.status === 'paused'
           ? t('statusPaused')
           : t('statusWaiting');
+    const metaParts = [m.model];
+    if (ctxUsage?.pct != null) {
+      metaParts.push(t('ctxLabel', { pct: ctxUsage.pct }));
+    }
+    if (m.workspaceMode === 'worktree') {
+      metaParts.push('worktree');
+    }
+    if (m.readonly) {
+      metaParts.push(state.lang === 'zh' ? '只读' : 'ro');
+    }
+    if (policyTag) {
+      metaParts.push(policyTag);
+    }
+    const ctxTooltip =
+      ctxUsage?.used != null && ctxUsage?.size
+        ? `${fmtTokens(ctxUsage.used)} / ${fmtTokens(ctxUsage.size)} (${ctxUsage.pct}%)`
+        : '';
     const card = document.createElement('div');
     card.className = `member-card status-${m.status} ${vis.colorClass}`;
     card.innerHTML = `
       <div class="member-top">
         <div class="member-name-wrap">
           <span class="avatar-dot roster-avatar member-colored" title="${escapeHtml(statusTitle)}">${escapeHtml(vis.monogram)}</span>
-          <span class="status-dot ${m.status}" title="${escapeHtml(statusTitle)}"></span>
-          <span class="member-name-text" title="${escapeHtml(vis.displayName ? `${vis.displayName} (@${m.name})` : `@${m.name}`)}">${escapeHtml(vis.label)}</span>
+          ${m.status === 'active' ? `<span class="status-dot active" title="${escapeHtml(statusTitle)}"></span>` : ''}
+          <span class="member-name-text" title="${escapeHtml(m.name)}">${escapeHtml(m.name)}</span>
           ${isLeader ? `<span class="pill pill-xs pill-leader">${escapeHtml(t('leaderBadge'))}</span>` : ''}
           ${statusChip}
         </div>
         <span class="pill pill-xs pill-${escapeHtml(m.engine)}">${escapeHtml(engineLabel(m.engine))}</span>
       </div>
-      <div class="member-meta">
-        ${vis.displayName ? `<span>@${escapeHtml(m.name)}</span><span>·</span>` : ''}
-        <span>${escapeHtml(m.model)}</span>
-        <span>·</span>
-        <span>${escapeHtml(m.workspaceMode)}${m.readonly ? ' · ro' : ''}</span>
-        <span>·</span>
-        <span>${m.totalTurns}t (${fmtTokens(m.totalInputTokens)}/${fmtTokens(m.totalOutputTokens)})</span>
-        ${ctxUsage?.pct != null ? `<span>· ctx ${ctxUsage.pct}%</span>` : ''}
-        ${policyTag ? `<span>· ${escapeHtml(policyTag)}</span>` : ''}
+      <div class="member-meta" title="${escapeHtml(ctxTooltip)}">
+        ${metaParts.map((part) => `<span>${escapeHtml(part)}</span>`).join('<span>·</span>')}
       </div>
       <div class="member-role-line">${escapeHtml(m.role)}${m.forkedFrom ? ` · ${escapeHtml(t('forkedFrom', { src: m.forkedFrom }))}` : ''}</div>
       ${m.status === 'active' && liveActivity ? `<div class="member-activity">${escapeHtml(liveActivity)}</div>` : ''}
@@ -1134,11 +1163,12 @@ function renderLiveStreams() {
     return;
   }
   container.innerHTML = '';
+  const leaderId = state.swarm?.leaderMemberId || null;
   for (const s of active) {
     const vis = getMemberVisual(s.memberName);
-    const card = document.createElement('article');
-    card.className = `post-card streaming engine-${s.engine || 'agy'} ${vis.colorClass}`;
-    const badgeClass = s.engine === 'agy' || s.engine === 'codex' ? `pill-${s.engine}` : 'pill-muted';
+    const row = document.createElement('div');
+    row.className = `msg-row msg-ai ${vis.colorClass}`;
+    const roleTag = leaderId === s.memberName ? t('leaderBadge') : engineLabel(s.engine);
     const toolHtml = s.tool ? `<div class="stream-tool-chip">${escapeHtml(s.tool)}</div>` : '';
     const thoughtHtml =
       !s.text && s.thought
@@ -1149,22 +1179,22 @@ function renderLiveStreams() {
       : !s.thought
         ? `<div class="muted small">${escapeHtml(t('streamThinking'))}<span class="stream-cursor"></span></div>`
         : '';
-    card.innerHTML = `
-      <div class="post-header">
-        <div class="post-author-group">
-          <span class="avatar-dot member-colored">${escapeHtml(vis.monogram)}</span>
-          <span class="post-author">${escapeHtml(vis.label)}</span>
-          ${vis.displayName ? `<span class="post-handle-sub">@${escapeHtml(s.memberName)}</span>` : ''}
-          ${vis.role ? `<span class="post-role-sub">· ${escapeHtml(vis.role)}</span>` : ''}
-          <span class="pill pill-xs ${badgeClass}">${escapeHtml(engineLabel(s.engine))}</span>
-          <span class="status-dot active"></span>
+    row.innerHTML = `
+      <span class="msg-avatar">${escapeHtml(vis.monogram)}</span>
+      <article class="post-card streaming engine-${escapeHtml(s.engine || 'agy')}">
+        <div class="bubble-head">
+          <span class="bubble-sender">${escapeHtml(vis.label)}</span>
+          <span class="bubble-head-right">
+            <span class="bubble-role-pill">${escapeHtml(roleTag)}</span>
+            <span class="status-dot active"></span>
+          </span>
         </div>
-      </div>
-      ${toolHtml}
-      ${thoughtHtml}
-      ${bodyHtml}
+        ${toolHtml}
+        ${thoughtHtml}
+        ${bodyHtml}
+      </article>
     `;
-    container.appendChild(card);
+    container.appendChild(row);
   }
   if (nearBottom) {
     feed.scrollTop = feed.scrollHeight;
@@ -1269,45 +1299,69 @@ function renderBoard({ scrollToBottom = false } = {}) {
               t('scopeBadgeExcept', { targets: visTargets.map((x) => `@${x}`).join(', ') })
             )}</span>`
           : '';
+    const timeShort = fmtTimeShort(p.createdAt);
     const isHumanPost = p.authorEngine === 'human';
-    const isSystemPost = p.authorEngine === 'system';
-    const memberVis = !isHumanPost && !isSystemPost ? getMemberVisual(p.author) : null;
-    const card = document.createElement('article');
-    card.className = `post-card engine-${p.authorEngine} kind-${p.kind}${visClass}${memberVis ? ` ${memberVis.colorClass}` : ''}`;
-    const mentionsHtml = (p.mentions || [])
-      .map((m) => `<span class="mention-tag">@${escapeHtml(m)}</span>`)
-      .join(' ');
-    const badgeClass =
-      p.authorEngine === 'agy' || p.authorEngine === 'codex' || p.authorEngine === 'human'
-        ? `pill-${p.authorEngine}`
-        : 'pill-muted';
-    const avatarHtml = memberVis
-      ? `<span class="avatar-dot member-colored">${escapeHtml(memberVis.monogram)}</span>`
-      : `<span class="avatar-dot ${isHumanPost ? 'human' : 'system'}">${isHumanPost ? escapeHtml(t('youLabel')[0] || 'U') : 'S'}</span>`;
-    const authorLabelHtml = isHumanPost
-      ? `<span class="post-author">${escapeHtml(t('youLabel'))}</span>`
-      : memberVis
-        ? `<span class="post-author">${escapeHtml(memberVis.label)}</span>${
-            memberVis.displayName ? `<span class="post-handle-sub">@${escapeHtml(p.author)}</span>` : ''
-          }${leaderId === p.author ? `<span class="pill pill-xs pill-leader">${escapeHtml(t('leaderBadge'))}</span>` : ''}${
-            memberVis.role ? `<span class="post-role-sub">· ${escapeHtml(memberVis.role)}</span>` : ''
-          }`
-        : `<span class="post-author">@${escapeHtml(p.author)}</span>`;
-    card.innerHTML = `
-      <div class="post-header">
-        <div class="post-author-group">
-          ${avatarHtml}
-          ${authorLabelHtml}
-          ${!isHumanPost && !isSystemPost ? `<span class="pill pill-xs ${badgeClass}">${escapeHtml(engineLabel(p.authorEngine))}</span>` : ''}
-          ${visBadge}
-          ${mentionsHtml ? `<span class="muted">→</span> ${mentionsHtml}` : ''}
+    const isSystemPost = p.authorEngine === 'system' || p.kind === 'system' || p.kind === 'brief';
+
+    if (isSystemPost) {
+      const row = document.createElement('div');
+      row.className = 'msg-row msg-system';
+      row.innerHTML = `
+        <div class="system-pill">
+          <span class="system-pill-text">${inlineMd(escapeHtml(p.body))}</span>
+          <span class="bubble-time">${escapeHtml(timeShort)}</span>
         </div>
-        <span class="post-time">#${p.id} · ${escapeHtml(fmtTime(p.createdAt))}</span>
-      </div>
-      <div class="markdown-body">${renderMarkdown(p.body)}</div>
-      ${renderAttachmentsHtml(p.attachments)}
+      `;
+      postsEl.appendChild(row);
+      continue;
+    }
+
+    if (isHumanPost) {
+      const row = document.createElement('div');
+      row.className = 'msg-row msg-human';
+      row.innerHTML = `
+        <article class="post-card engine-human kind-${escapeHtml(p.kind)}${visClass}">
+          ${visBadge ? `<div class="bubble-scope-row">${visBadge}</div>` : ''}
+          <div class="bubble-body-wrap">
+            <div class="markdown-body">${renderMarkdown(p.body)}</div>
+            ${renderAttachmentsHtml(p.attachments)}
+            <div class="bubble-foot">
+              <span class="bubble-time">${escapeHtml(timeShort)}</span>
+            </div>
+          </div>
+        </article>
+      `;
+      postsEl.appendChild(row);
+      continue;
+    }
+
+    const memberVis = getMemberVisual(p.author);
+    const roleTag =
+      leaderId === p.author
+        ? `${t('leaderBadge')} · ${engineLabel(p.authorEngine)}`
+        : engineLabel(p.authorEngine);
+    const row = document.createElement('div');
+    row.className = `msg-row msg-ai ${memberVis.colorClass}`;
+    row.innerHTML = `
+      <span class="msg-avatar" title="${escapeHtml(memberVis.label)}">${escapeHtml(memberVis.monogram)}</span>
+      <article class="post-card engine-${escapeHtml(p.authorEngine)} kind-${escapeHtml(p.kind)}${visClass}">
+        <div class="bubble-head">
+          <span class="bubble-sender">${escapeHtml(memberVis.label)}</span>
+          <span class="bubble-head-right">
+            ${visBadge}
+            <span class="bubble-role-pill">${escapeHtml(roleTag)}</span>
+          </span>
+        </div>
+        <div class="bubble-body-wrap">
+          <div class="markdown-body">${renderMarkdown(p.body)}</div>
+          ${renderAttachmentsHtml(p.attachments)}
+          <div class="bubble-foot">
+            <span class="bubble-time">${escapeHtml(timeShort)}</span>
+          </div>
+        </div>
+      </article>
     `;
-    postsEl.appendChild(card);
+    postsEl.appendChild(row);
   }
 
   renderLiveStreams();
@@ -2264,8 +2318,8 @@ function getComposerAutocomplete(inputEl) {
     return items.length ? { kind: 'slash', items } : null;
   }
 
-  // 2. Cursor-aware `@` mentions anywhere in the composer (supports CJK prefix like `让@co` without triggering on emails)
-  const mentionMatch = /(?:^|[^\w.%+-])@([a-zA-Z0-9_-]*)$/.exec(before);
+  // 2. Cursor-aware `@` mentions anywhere in the composer (supports CJK names and prefixes without triggering on emails)
+  const mentionMatch = /(?:^|[^\w.%+-])@([\p{L}\p{N}_-]*)$/u.exec(before);
   if (mentionMatch) {
     const q = mentionMatch[1].toLowerCase();
     const atPos = before.lastIndexOf('@');
@@ -2635,7 +2689,6 @@ $('roster-list').addEventListener('click', async (e) => {
       if (!m) return;
       $('e-orig-name').value = m.name;
       $('e-name').value = m.name;
-      $('e-display-name').value = m.displayName || '';
       renderColorSwatches('e-color-swatches', getMemberVisual(m).color);
       $('e-engine').value = m.engine;
       $('e-model').value = m.model;
@@ -2879,7 +2932,6 @@ $('add-member-form').addEventListener('submit', async (e) => {
   try {
     await api('POST', '/api/members', {
       name: $('m-name').value.trim(),
-      displayName: $('m-display-name')?.value.trim() || null,
       avatarColor: $('m-avatar-color')?.value || null,
       engine: $('m-engine').value,
       model: $('m-model').value.trim() || undefined,
@@ -2913,7 +2965,6 @@ $('edit-member-form').addEventListener('submit', async (e) => {
   try {
     const res = await api('PATCH', `/api/members/${encodeURIComponent(origName)}`, {
       newName: newName !== origName ? newName : undefined,
-      displayName: $('e-display-name')?.value.trim() || null,
       avatarColor: $('e-avatar-color')?.value || null,
       engine: $('e-engine').value,
       model: $('e-model').value.trim(),
