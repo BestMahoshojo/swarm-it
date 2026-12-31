@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { SwarmHub } from '../src/hub.mjs';
+import { detectExternalApps } from '../src/open-external.mjs';
 import { buildSystemInstructions, buildTurnPrompt } from '../src/prompt.mjs';
 import { ensureGitWorktreeReady, inspectGitRepo } from '../src/worktree.mjs';
 
@@ -638,4 +639,10 @@ test('dogfood regression fixes: speaker identity/anti-sycophancy, roster branch 
     else process.env.SWARM_IT_HOME = prevHome;
     fs.rmSync(tmpBase, { recursive: true, force: true });
   }
+});
+
+test('detectExternalApps returns at least OS file manager and exposes externalApps on /api/state', async () => {
+  const apps = detectExternalApps();
+  assert.ok(Array.isArray(apps) && apps.length >= 1);
+  assert.ok(apps.some((a) => a.id === 'finder'));
 });

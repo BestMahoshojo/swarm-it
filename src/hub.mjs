@@ -23,6 +23,7 @@ import { createDirectoryForPicker, listDirectoryForPicker } from './fs-browser.m
 import { discoverImportableProjects } from './importer.mjs';
 import { handleHubMcpRpc } from './mcp-handler.mjs';
 import { spawnDetachedProjectHub } from './launcher.mjs';
+import { detectExternalApps, openInExternalApp } from './open-external.mjs';
 import {
   findRunningProject,
   getRunningLauncher,
@@ -391,6 +392,7 @@ export class SwarmHub {
         presets,
         rolePresets: ROLE_PRESETS,
         suggestedModels: SUGGESTED_MODELS,
+        externalApps: detectExternalApps(),
         git: {
           isGitRepo: gitInfo.isGitRepo,
           hasCommits: Boolean(gitInfo.headCommit),
@@ -1256,6 +1258,24 @@ export class SwarmHub {
         sendJson(res, 200, updated);
         return;
       }
+    }
+
+    // Open project root or a member's isolated worktree directly in VS Code / Antigravity / Finder (human only)
+    if (method === 'POST' && pathname === '/api/open-workspace') {
+      this._requireHuman(identity);
+      const body = await readJsonBody(req);
+      let targetPath = this.projectRoot;
+      if (body.member) {
+        const m = this.store.getMember(body.member);
+        if (!m) {
+          sendJson(res, 404, { error: `Member "@${body.member}" not found.` });
+          return;
+        }
+        targetPath = m.workspacePath || this.projectRoot;
+      }
+      const opened = openInExternalApp(targetPath, body.app || 'auto');
+      sendJson(res, 200, opened);
+      return;
     }
 
     // Project Collaboration Charter (SWARM.md — similar to AGENTS.md)

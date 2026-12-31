@@ -269,7 +269,13 @@
 
             <div class="rail-footer">
               <div class="rail-control-row">
-                <span id="git-badge" class="tiny muted" style="font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
+                <button
+                  id="git-badge"
+                  type="button"
+                  class="git-open-btn tiny muted"
+                  data-i18n-title="openRootWorkspaceTitle"
+                  title="Open project in VS Code / Antigravity"
+                ></button>
                 <span id="post-count" class="tiny muted" style="white-space:nowrap">0 posts</span>
               </div>
             </div>
@@ -641,6 +647,11 @@
           </label>
 
           <label>
+            <span data-i18n="fieldExternalApp">Open Workspace / Diff With</span>
+            <select id="cfg-external-app"></select>
+          </label>
+
+          <label>
             <span data-i18n="fieldSwarmGoal">Swarm Goal / Project Objective</span>
             <textarea
               id="cfg-goal"
@@ -879,37 +890,6 @@
             <button type="submit" class="btn btn-primary" data-i18n="btnForkSession">Fork Session</button>
           </div>
         </form>
-      </div>
-    </div>
-
-    <!-- Modal: On-Demand Workspace Diff Viewer -->
-    <div id="diff-modal-backdrop" class="modal-backdrop hidden">
-      <div class="modal diff-modal">
-        <div class="modal-header">
-          <h3 data-i18n="modalDiffTitle">Workspace Diff</h3>
-          <button id="btn-diff-modal-close" type="button" class="btn btn-ghost btn-xs">✕</button>
-        </div>
-        <div class="modal-body diff-modal-body">
-          <div class="pane-toolbar">
-            <select id="diff-member-select" class="select-sm"></select>
-            <div>
-              <button id="btn-diff-refresh" type="button" class="btn btn-secondary btn-xs" data-i18n="refresh">Refresh</button>
-              <button id="btn-diff-merge" type="button" class="btn btn-primary btn-xs" data-i18n="merge">Merge</button>
-              <button
-                id="btn-diff-prune"
-                type="button"
-                class="btn btn-ghost btn-xs"
-                data-i18n="prune"
-                data-i18n-title="pruneTitle"
-                title="Remove clean inactive worktrees"
-              >
-                Prune
-              </button>
-            </div>
-          </div>
-          <div id="diff-meta" class="muted small"></div>
-          <pre id="diff-output" class="diff-output diff-modal-output" data-i18n="diffSelectHint">Select a member to inspect workspace changes.</pre>
-        </div>
       </div>
     </div>
 

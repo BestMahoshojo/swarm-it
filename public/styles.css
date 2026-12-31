@@ -3840,12 +3840,17 @@ body.welcome-page {
 }
 
 .notifications-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 7px;
+  padding-right: 2px;
 }
 
 .notif-item {
+  flex-shrink: 0;
   padding: 8px 10px;
   border: 1px solid var(--border-hairline);
   border-radius: 9px;
@@ -4190,4 +4195,88 @@ body.welcome-page {
   overflow: hidden;
   line-height: 1.45;
   word-break: break-word;
+}
+
+/* ---- Official-Style Minimal Change Strip & External IDE Launcher ---- */
+
+.change-strip {
+  margin-top: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 9px;
+  background: var(--bg-surface);
+  font-size: 12px;
+}
+
+.change-strip-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.change-strip-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  cursor: pointer;
+  color: var(--text-secondary);
+  list-style: none;
+}
+
+.change-strip-summary::-webkit-details-marker {
+  display: none;
+}
+
+.change-strip-summary:hover {
+  color: var(--text);
+}
+
+.change-strip-files {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.change-strip-open {
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  border-radius: 7px;
+  padding: 2px 8px;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.12s, color 0.12s;
+}
+
+.change-strip-open:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.git-open-btn {
+  border: none;
+  background: transparent;
+  padding: 2px 4px;
+  margin-left: -4px;
+  border-radius: 6px;
+  font-family: var(--mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.12s, color 0.12s;
+}
+
+.git-open-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
 }

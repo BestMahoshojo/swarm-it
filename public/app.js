@@ -28,8 +28,6 @@ const state = {
   slashSelectedIdx: 0,
   pendingDangerKey: null,
   pendingDangerTimer: null,
-  pendingMergeKey: null,
-  pendingMergeTimer: null,
   composerBlind: false,
   boardViewerFilter: 'all', // 'all' | 'public' | 'member:<name>'
   activeChannel: { kind: 'hall', target: null }, // 'hall' | 'dm' | 'quest'
@@ -41,13 +39,20 @@ const state = {
   questDraftReviewers: [],
   rejectingTaskId: null,
   suggestedModels: { agy: [], codex: [] },
+  externalApps: [{ id: 'finder', label: 'Finder' }],
+  externalAppPref: (() => {
+    try {
+      return localStorage.getItem('swarm-it.externalApp') || 'auto';
+    } catch {
+      return 'auto';
+    }
+  })(),
   git: { isGitRepo: false, hasCommits: false, currentBranch: null },
   activities: {},
   liveStreams: {},
   contextUsages: {},
   pendingAttachments: [],
   uploadPromises: [],
-  selectedDiffMember: null,
   steerTarget: null,
   editingShared: false,
   sharedEditBaseRev: null,
@@ -591,9 +596,38 @@ function renderTopbar() {
     banner.classList.add('hidden');
   }
 
-  $('git-badge').textContent = state.git.isGitRepo
-    ? `git: ${state.git.currentBranch || 'HEAD'}`
-    : t('noGitRepo');
+  const gitEl = $('git-badge');
+  if (gitEl) {
+    const appLabel = preferredExternalAppLabel();
+    gitEl.textContent = state.git.isGitRepo
+      ? `git: ${state.git.currentBranch || 'HEAD'} ↗`
+      : `${appLabel} ↗`;
+    gitEl.title = `${t('openRootWorkspaceTitle')} (${appLabel})`;
+  }
+}
+
+function preferredExternalAppLabel() {
+  const apps = Array.isArray(state.externalApps) && state.externalApps.length
+    ? state.externalApps
+    : [{ id: 'finder', label: 'Finder' }];
+  const pref = state.externalAppPref || 'auto';
+  if (pref !== 'auto') {
+    const hit = apps.find((a) => a.id === pref);
+    if (hit) return hit.label;
+  }
+  return apps[0]?.label || 'VS Code';
+}
+
+async function openExternalWorkspace(memberName = null) {
+  try {
+    const res = await api('POST', '/api/open-workspace', {
+      member: memberName || undefined,
+      app: state.externalAppPref || 'auto',
+    });
+    showToast(t('toastOpenedInApp', { app: res?.label || preferredExternalAppLabel() }));
+  } catch (err) {
+    showToast(err.message);
+  }
 }
 
 function renderApprovals() {
@@ -686,7 +720,7 @@ const ICONS = {
   pause: '<svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1"></rect><rect x="14" y="4" width="4" height="16" rx="1"></rect></svg>',
   play: '<svg class="icon icon-sm" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>',
   stop: '<svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"></rect></svg>',
-  diff: '<svg class="icon icon-sm" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="13"></line><line x1="8" y1="9" x2="16" y2="9"></line><line x1="8" y1="18" x2="16" y2="18"></line></svg>',
+  diff: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>',
   dm: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>',
   globe: '<svg class="icon icon-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"></circle><line x1="3" y1="12" x2="21" y2="12"></line><path d="M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"></path></svg>',
   lock: '<svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg>',
@@ -1302,7 +1336,7 @@ function renderRoster() {
         }
         ${
           m.workspaceMode === 'worktree'
-            ? `<button class="card-icon-btn" data-act="diff" data-name="${escapeHtml(m.name)}" title="${escapeHtml(t('actDiff'))}" aria-label="${escapeHtml(t('actDiff'))}">${ICONS.diff}</button>`
+            ? `<button class="card-icon-btn" data-act="open-ws" data-name="${escapeHtml(m.name)}" title="${escapeHtml(t('actOpenWorkspace', { app: preferredExternalAppLabel() }))}" aria-label="${escapeHtml(t('actOpenWorkspace', { app: preferredExternalAppLabel() }))}">${ICONS.diff}</button>`
             : ''
         }
         ${
@@ -1336,28 +1370,8 @@ function renderRoster() {
   }
 
   renderTopbar();
-  renderMemberSelects();
   renderQuestPickers();
   renderLiveActivityBar();
-}
-
-function renderMemberSelects() {
-  const diffSel = $('diff-member-select');
-  const prevDiff = state.selectedDiffMember || diffSel.value;
-  diffSel.innerHTML = '';
-
-  for (const m of state.members) {
-    const opt2 = document.createElement('option');
-    opt2.value = m.name;
-    opt2.textContent = `@${m.name} (${m.workspaceMode})`;
-    diffSel.appendChild(opt2);
-  }
-
-  if (state.members.length > 0) {
-    const wtDefault = state.members.find((m) => m.workspaceMode === 'worktree')?.name || state.members[0].name;
-    state.selectedDiffMember = state.members.some((m) => m.name === prevDiff) ? prevDiff : wtDefault;
-    diffSel.value = state.selectedDiffMember;
-  }
 }
 
 function renderLiveActivityBar() {
@@ -1509,33 +1523,15 @@ async function uploadFiles(fileList) {
   }
 }
 
-function pickCrossEngineReviewerCandidate(authorName, authorEngine) {
-  const alive = state.members.filter((m) => m.status !== 'killed' && m.status !== 'paused' && m.name !== authorName);
-  const other = alive.filter((m) => m.engine !== authorEngine);
-  return other.find((m) => m.readonly) || other[0] || alive.find((m) => m.readonly) || alive[0] || null;
-}
-
 function renderDeliveryCardHtml(post) {
   const d = post?.meta?.delivery;
   if (!d) return '';
   const files = Array.isArray(d.files) ? d.files : [];
-  const reviewerCandidate = pickCrossEngineReviewerCandidate(d.memberName, d.engine);
-  const mergeKey = `merge:${post.id}`;
-  const isConfirmMerge = state.pendingMergeKey === mergeKey;
-
-  let statusPill = '';
-  if (d.merged) {
-    statusPill = `<span class="pill pill-xs pill-ok">✓ ${escapeHtml(t('deliveryMerged'))}</span>`;
-  } else if (d.verify) {
-    const sec = (Number(d.verify.durationMs || 0) / 1000).toFixed(1);
-    statusPill = d.verify.ok
-      ? `<span class="pill pill-xs pill-ok">✓ ${escapeHtml(t('deliveryVerifiedPass', { sec }))}</span>`
-      : `<span class="pill pill-xs pill-danger">✕ ${escapeHtml(t('deliveryVerifiedFail', { code: d.verify.exitCode }))}</span>`;
-  }
-
+  const count = d.fileCount || files.length;
+  const appLabel = preferredExternalAppLabel();
   const filesHtml = files.length
-    ? `<div class="delivery-files">${files
-        .slice(0, 5)
+    ? `<div class="change-strip-files">${files
+        .slice(0, 8)
         .map(
           (f) =>
             `<div class="delivery-file-row">
@@ -1546,55 +1542,19 @@ function renderDeliveryCardHtml(post) {
         .join('')}</div>`
     : '';
 
-  const failOutputHtml =
-    d.verify && !d.verify.ok && d.verify.outputTail
-      ? `<details><summary class="tiny muted" style="cursor:pointer">${escapeHtml(t('deliveryFailOutput'))}</summary><pre class="delivery-output">${escapeHtml(d.verify.outputTail)}</pre></details>`
-      : '';
-
-  const reviewBtnLabel = d.reviewer
-    ? t('deliveryReviewedBy', { name: d.reviewer })
-    : reviewerCandidate
-      ? t('deliveryCrossReview', { name: `${reviewerCandidate.name}(${engineLabel(reviewerCandidate.engine)})` })
-      : t('deliveryCrossReviewGeneric');
-
-  const linkedTaskHtml =
-    d.taskId != null
-      ? `<span class="pill pill-xs ${d.taskCompleted ? 'pill-ok' : 'pill-muted'}" title="${escapeHtml(d.taskTitle || '')}">${escapeHtml(
-          t('deliveryLinkedTask', { id: d.taskId })
-        )}${d.taskCompleted ? ' ✓' : ''}</span>`
-      : '';
-
   return `
-    <div class="delivery-card">
-      <div class="delivery-head">
-        <div class="delivery-head-left">
-          <span class="delivery-branch" title="${escapeHtml(d.branch || 'worktree')}">${escapeHtml(d.branch || 'worktree')}</span>
-          ${linkedTaskHtml}
-          <span class="muted tiny">${escapeHtml(t('deliveryFilesCount', { n: d.fileCount || files.length }))}</span>
+    <details class="change-strip">
+      <summary class="change-strip-row">
+        <span class="change-strip-summary" title="${escapeHtml(d.branch || 'worktree')}">
+          <span>${escapeHtml(t('changeStripSummary', { n: count }))}</span>
           <span class="diff-add">+${Number(d.additions || 0)}</span>
           <span class="diff-del">-${Number(d.deletions || 0)}</span>
-        </div>
-        ${statusPill}
-      </div>
+          <span class="muted tiny">›</span>
+        </span>
+        <button type="button" class="change-strip-open" data-open-ws="${escapeHtml(d.memberName || '')}">${escapeHtml(t('openInAppBtn', { app: appLabel }))}</button>
+      </summary>
       ${filesHtml}
-      ${failOutputHtml}
-      <div class="delivery-actions">
-        <button type="button" class="btn btn-secondary btn-xs" data-delivery-diff="${escapeHtml(d.memberName)}">${escapeHtml(t('deliveryViewDiff'))}</button>
-        <button type="button" class="btn btn-secondary btn-xs" data-delivery-verify="${escapeHtml(d.memberName)}" data-post-id="${post.id}">${escapeHtml(t('deliveryRunVerify'))}</button>
-        ${
-          reviewerCandidate
-            ? `<button type="button" class="btn btn-secondary btn-xs" data-delivery-review="${escapeHtml(d.memberName)}" data-post-id="${post.id}">${escapeHtml(reviewBtnLabel)}</button>`
-            : ''
-        }
-        ${
-          !d.merged
-            ? `<button type="button" class="btn btn-primary btn-xs${isConfirmMerge ? ' confirming' : ''}" data-delivery-merge="${escapeHtml(d.memberName)}" data-post-id="${post.id}">${escapeHtml(
-                isConfirmMerge ? t('deliveryConfirmMerge') : t('deliveryMergeBtn')
-              )}</button>`
-            : ''
-        }
-      </div>
-    </div>
+    </details>
   `;
 }
 
@@ -2150,46 +2110,10 @@ async function refreshDiscoverProjects() {
   }
 }
 
-async function loadDiff(memberName) {
-  if (!memberName) return;
-  try {
-    const data = await api('GET', `/api/members/${encodeURIComponent(memberName)}/diff`);
-    $('diff-meta').textContent = t('diffMeta', {
-      mode: data.workspaceMode,
-      branch: data.branch || '(main)',
-      dirty: data.dirty ? t('yes') : t('no'),
-    });
-    const parts = [];
-    if (data.status) parts.push(`--- git status ---\n${data.status}`);
-    if (data.diffStat) parts.push(`--- diff stat ---\n${data.diffStat}`);
-    if (data.diff) parts.push(`--- diff ---\n${data.diff}`);
-    $('diff-output').textContent = parts.length ? parts.join('\n\n') : t('diffClean');
-    $('btn-diff-merge').disabled = data.workspaceMode !== 'worktree';
-  } catch (err) {
-    $('diff-output').textContent = err.message;
-  }
-}
-
 function renderTurns() {
   const list = $('turns-list');
   if (!list) return;
   list.innerHTML = '';
-}
-
-function openDiffModal(memberName = null) {
-  const sel = $('diff-member-select');
-  if (memberName) {
-    state.selectedDiffMember = memberName;
-    if (sel) sel.value = memberName;
-  } else if (!state.selectedDiffMember && sel?.value) {
-    state.selectedDiffMember = sel.value;
-  }
-  $('diff-modal-backdrop')?.classList.remove('hidden');
-  if (state.selectedDiffMember) loadDiff(state.selectedDiffMember);
-}
-
-function closeDiffModal() {
-  $('diff-modal-backdrop')?.classList.add('hidden');
 }
 
 function switchTab(tabName) {
@@ -2287,6 +2211,9 @@ async function bootstrap() {
   state.slashCommands = data.slashCommands || [];
   state.rolePresets = data.rolePresets || [];
   state.suggestedModels = data.suggestedModels || { agy: [], codex: [] };
+  if (Array.isArray(data.externalApps) && data.externalApps.length) {
+    state.externalApps = data.externalApps;
+  }
   state.git = data.git || state.git;
   state.launcherUrl = data.launcherUrl || null;
 
@@ -2648,6 +2575,15 @@ function openSettingsModal() {
   if ($('cfg-verify-cmd')) {
     $('cfg-verify-cmd').value = state.swarm.verifyCommand || '';
   }
+  const extSel = $('cfg-external-app');
+  if (extSel) {
+    const apps = state.externalApps || [];
+    extSel.innerHTML = [
+      `<option value="auto">${escapeHtml(t('optExternalAuto'))}</option>`,
+      ...apps.map((a) => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.label)}</option>`),
+    ].join('');
+    extSel.value = state.externalAppPref || 'auto';
+  }
   $('cfg-goal').value = state.swarm.swarmGoal || '';
   $('cfg-isolate-mem').checked = Boolean(state.swarm.isolateCodexMemories);
   $('cfg-reset-budget').checked = false;
@@ -2692,7 +2628,16 @@ $('settings-form').addEventListener('submit', async (e) => {
       };
     }
     if (Array.isArray(res.runningProjects)) state.runningProjects = res.runningProjects;
+    if ($('cfg-external-app')) {
+      state.externalAppPref = $('cfg-external-app').value || 'auto';
+      try {
+        localStorage.setItem('swarm-it.externalApp', state.externalAppPref);
+      } catch {
+        // Ignore storage errors
+      }
+    }
     renderRoster();
+    renderBoard({ scrollToBottom: false });
     closeSettingsModal();
     showToast(t('toastSettingsSaved'));
   } catch (err) {
@@ -3234,80 +3179,13 @@ $('btn-blind-toggle')?.addEventListener('click', () => {
   renderComposerRouteHint();
 });
 
-// Delivery Card & Blind Round inline actions inside the chat board
+// External Workspace Open & Blind Round inline actions inside the chat board
 $('board-posts')?.addEventListener('click', async (e) => {
-  const diffBtn = e.target.closest('[data-delivery-diff]');
-  if (diffBtn) {
-    openDiffModal(diffBtn.dataset.deliveryDiff);
-    return;
-  }
-
-  const verifyBtn = e.target.closest('[data-delivery-verify]');
-  if (verifyBtn) {
-    const name = verifyBtn.dataset.deliveryVerify;
-    const postId = Number(verifyBtn.dataset.postId || 0) || null;
-    if (!state.swarm?.verifyCommand) {
-      showToast(t('deliveryNeedVerifyCmd'));
-      openSettingsModal();
-      $('cfg-verify-cmd')?.focus();
-      return;
-    }
-    const orig = verifyBtn.textContent;
-    verifyBtn.disabled = true;
-    verifyBtn.textContent = t('deliveryVerifying');
-    try {
-      const res = await api('POST', `/api/members/${encodeURIComponent(name)}/verify`, { postId });
-      const v = res.verify;
-      const sec = (Number(v?.durationMs || 0) / 1000).toFixed(1);
-      showToast(v?.ok ? t('toastVerifyPass', { sec }) : t('toastVerifyFail', { code: v?.exitCode ?? 1 }));
-    } catch (err) {
-      showToast(err.message);
-    } finally {
-      verifyBtn.disabled = false;
-      verifyBtn.textContent = orig;
-    }
-    return;
-  }
-
-  const reviewBtn = e.target.closest('[data-delivery-review]');
-  if (reviewBtn) {
-    const name = reviewBtn.dataset.deliveryReview;
-    const postId = Number(reviewBtn.dataset.postId || 0) || null;
-    reviewBtn.disabled = true;
-    try {
-      const res = await api('POST', `/api/members/${encodeURIComponent(name)}/cross-review`, { postId });
-      showToast(t('toastCrossReviewSent', { name: res.reviewer }));
-    } catch (err) {
-      showToast(err.message);
-      reviewBtn.disabled = false;
-    }
-    return;
-  }
-
-  const mergeBtn = e.target.closest('[data-delivery-merge]');
-  if (mergeBtn) {
-    const name = mergeBtn.dataset.deliveryMerge;
-    const postId = Number(mergeBtn.dataset.postId || 0) || null;
-    const key = `merge:${postId}`;
-    if (state.pendingMergeKey !== key) {
-      state.pendingMergeKey = key;
-      clearTimeout(state.pendingMergeTimer);
-      state.pendingMergeTimer = setTimeout(() => {
-        state.pendingMergeKey = null;
-        renderBoard({ scrollToBottom: false });
-      }, 3500);
-      renderBoard({ scrollToBottom: false });
-      return;
-    }
-    clearTimeout(state.pendingMergeTimer);
-    state.pendingMergeKey = null;
-    try {
-      const res = await api('POST', `/api/members/${encodeURIComponent(name)}/merge`, { postId });
-      showToast(t('toastMerged', { branch: res.branchName }));
-    } catch (err) {
-      showToast(err.message);
-      renderBoard({ scrollToBottom: false });
-    }
+  const openBtn = e.target.closest('[data-open-ws]');
+  if (openBtn) {
+    e.preventDefault();
+    e.stopPropagation();
+    await openExternalWorkspace(openBtn.dataset.openWs || null);
     return;
   }
 
@@ -3510,8 +3388,8 @@ $('roster-list').addEventListener('click', async (e) => {
       setActiveChannel('dm', name);
       return;
     }
-    if (act === 'diff') {
-      openDiffModal(name);
+    if (act === 'open-ws') {
+      await openExternalWorkspace(name);
       return;
     }
     if (act === 'steer') {
@@ -3934,32 +3812,8 @@ $('links-list')?.addEventListener('click', async (e) => {
   }
 });
 
-$('btn-diff-modal-close')?.addEventListener('click', closeDiffModal);
-$('diff-modal-backdrop')?.addEventListener('click', (e) => {
-  if (e.target === $('diff-modal-backdrop')) closeDiffModal();
-});
-$('diff-member-select')?.addEventListener('change', (e) => {
-  state.selectedDiffMember = e.target.value;
-  loadDiff(state.selectedDiffMember);
-});
-$('btn-diff-refresh')?.addEventListener('click', () => loadDiff(state.selectedDiffMember));
-$('btn-diff-merge')?.addEventListener('click', async () => {
-  if (!state.selectedDiffMember) return;
-  try {
-    const res = await api('POST', `/api/members/${encodeURIComponent(state.selectedDiffMember)}/merge`, {});
-    showToast(t('toastMerged', { branch: res.branchName }));
-    loadDiff(state.selectedDiffMember);
-  } catch (err) {
-    showToast(err.message);
-  }
-});
-$('btn-diff-prune').addEventListener('click', async () => {
-  try {
-    const res = await api('POST', '/api/worktrees/prune', {});
-    showToast(t('toastPruned', { n: res.removed.length }));
-  } catch (err) {
-    showToast(err.message);
-  }
+$('git-badge')?.addEventListener('click', () => {
+  openExternalWorkspace(null);
 });
 $('btn-turns-refresh')?.addEventListener('click', refreshTurns);
 

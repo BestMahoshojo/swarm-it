@@ -408,6 +408,13 @@ window.SWARM_I18N = {
     charterCreateBtn: 'Create SWARM.md',
     charterEmptyHint: 'Create a project-level `SWARM.md` (like `AGENTS.md`) to define custom architecture, coding, Git, and collaboration rules loaded automatically by all Codex & Gemini members.',
     toastCharterSaved: 'Saved project rules ({path})',
+    fieldExternalApp: 'Open Workspace / Diff With',
+    optExternalAuto: 'Auto (Recommended)',
+    openRootWorkspaceTitle: 'Open workspace in external editor',
+    actOpenWorkspace: 'Open workspace in {app}',
+    changeStripSummary: 'Changed {n} file(s)',
+    openInAppBtn: 'Open in {app} ↗',
+    toastOpenedInApp: 'Opened workspace in {app}',
   },
 
   zh: {
@@ -816,5 +823,12 @@ window.SWARM_I18N = {
     charterCreateBtn: '创建 SWARM.md',
     charterEmptyHint: '类似 `AGENTS.md`，你可以在项目根目录维护一份 `SWARM.md`，写明项目架构约束、代码风格与协作规范，Codex 与 Gemini 成员会自动加载并在保存后热生效。',
     toastCharterSaved: '已保存项目规范（{path}）',
+    fieldExternalApp: '打开代码 / Diff 默认应用',
+    optExternalAuto: '自动（优先 VS Code）',
+    openRootWorkspaceTitle: '在外部编辑器中打开项目目录',
+    actOpenWorkspace: '在 {app} 中打开该成员工作区',
+    changeStripSummary: '已更改 {n} 个文件',
+    openInAppBtn: '{app} ↗',
+    toastOpenedInApp: '已在 {app} 中打开工作区',
   },
 };
