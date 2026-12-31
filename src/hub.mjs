@@ -23,7 +23,7 @@ import { createDirectoryForPicker, listDirectoryForPicker } from './fs-browser.m
 import { discoverImportableProjects } from './importer.mjs';
 import { handleHubMcpRpc } from './mcp-handler.mjs';
 import { spawnDetachedProjectHub } from './launcher.mjs';
-import { detectExternalApps, openInExternalApp } from './open-external.mjs';
+import { detectExternalApps, openInExternalApp, revealInFinder } from './open-external.mjs';
 import {
   findRunningProject,
   getRunningLauncher,
@@ -1260,7 +1260,23 @@ export class SwarmHub {
       }
     }
 
-    // Open project root or a member's isolated worktree directly in VS Code / Antigravity / Finder (human only)
+    // Reveal a file or folder directly in OS Finder / file manager (human only)
+    if (method === 'POST' && pathname === '/api/reveal-file') {
+      this._requireHuman(identity);
+      const body = await readJsonBody(req);
+      const memberPaths = this.store
+        .listMembers({ includeKilled: false })
+        .map((m) => m.workspacePath)
+        .filter(Boolean);
+      const revealed = revealInFinder(body.path || this.projectRoot, {
+        projectRoot: this.projectRoot,
+        memberPaths,
+      });
+      sendJson(res, 200, revealed);
+      return;
+    }
+
+    // Open project root or a member's isolated worktree directly in Finder / external app (human only)
     if (method === 'POST' && pathname === '/api/open-workspace') {
       this._requireHuman(identity);
       const body = await readJsonBody(req);

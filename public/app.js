@@ -39,14 +39,6 @@ const state = {
   questDraftReviewers: [],
   rejectingTaskId: null,
   suggestedModels: { agy: [], codex: [] },
-  externalApps: [{ id: 'finder', label: 'Finder' }],
-  externalAppPref: (() => {
-    try {
-      return localStorage.getItem('swarm-it.externalApp') || 'auto';
-    } catch {
-      return 'auto';
-    }
-  })(),
   git: { isGitRepo: false, hasCommits: false, currentBranch: null },
   activities: {},
   liveStreams: {},
@@ -285,11 +277,76 @@ function renderMarkdown(raw) {
   return html.replace(/__CODE_BLOCK_(\d+)__/g, (_m, idx) => blocks[Number(idx)] || '');
 }
 
+const FILE_CHIP_DOC_SVG =
+  '<svg class="file-chip-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>';
+
+const KNOWN_FILE_EXT_RE =
+  /\.(?:mjs|cjs|js|ts|tsx|jsx|json|md|txt|py|go|rs|java|kt|swift|c|cc|cpp|h|hpp|css|scss|html|xml|yml|yaml|toml|sh|zsh|sql|patch|diff|log|csv|db|sqlite|png|jpe?g|webp|gif|svg|pdf|zip)$/i;
+const ROOT_FILE_NAMES = new Set([
+  'SWARM.md',
+  'shared.md',
+  'README.md',
+  'AGENTS.md',
+  'CLAUDE.md',
+  'package.json',
+  'Makefile',
+  'Dockerfile',
+]);
+
+function isLikelyLocalFilePath(raw) {
+  const s = String(raw || '').trim();
+  if (!s || s.length > 260 || /\s/.test(s) || /^[a-z]+:\/\//i.test(s) && !/^file:\/\//i.test(s)) {
+    return false;
+  }
+  if (/^file:\/\//i.test(s)) return true;
+  const cleaned = s.replace(/#L?\d+(?:-L?\d+)?$/i, '').replace(/:\d+(?::\d+)?$/, '');
+  if (ROOT_FILE_NAMES.has(cleaned)) return true;
+  if (/^(?:\/|~\/|\.\/|\.\.\/)/.test(cleaned) && !cleaned.endsWith('/')) {
+    return KNOWN_FILE_EXT_RE.test(cleaned) || cleaned.split('/').length >= 3;
+  }
+  if (cleaned.includes('/') && !cleaned.startsWith('-') && KNOWN_FILE_EXT_RE.test(cleaned)) {
+    return true;
+  }
+  return false;
+}
+
+function makeFileChipHtml(labelHtml, rawPathEscaped) {
+  return `<button type="button" class="file-chip-link" data-reveal-path="${rawPathEscaped}">${FILE_CHIP_DOC_SVG}<span>${labelHtml}</span></button>`;
+}
+
 function inlineMd(text) {
-  return text
-    .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+  const tokens = [];
+  const hold = (html) => {
+    const id = tokens.length;
+    tokens.push(html);
+    return `__INLINE_TOK_${id}__`;
+  };
+
+  // 1. Markdown links: local files / file:// become clickable Finder chips; http(s) become safe external links
+  let out = text.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (full, label, href) => {
+    if (isLikelyLocalFilePath(href)) {
+      return hold(makeFileChipHtml(label, href));
+    }
+    if (/^https?:\/\//i.test(href)) {
+      return hold(`<a href="${href}" target="_blank" rel="noopener noreferrer">${label}</a>`);
+    }
+    return full;
+  });
+
+  // 2. Inline code: turn real file paths into Finder chips, keep everything else as plain <code>
+  out = out.replace(/`([^`\n]+)`/g, (_m, inner) => {
+    if (isLikelyLocalFilePath(inner)) {
+      return hold(makeFileChipHtml(inner, inner));
+    }
+    return hold(`<code>${inner}</code>`);
+  });
+
+  // 3. Bold & @mentions
+  out = out
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
     .replace(/(^|[^\w.%+-])(@[\p{L}\p{N}][\p{L}\p{N}_-]{0,31})/gu, '$1<span class="mention-tag">$2</span>');
+
+  return out.replace(/__INLINE_TOK_(\d+)__/g, (_m, idx) => tokens[Number(idx)] || '');
 }
 
 function fmtTime(iso) {
@@ -598,33 +655,58 @@ function renderTopbar() {
 
   const gitEl = $('git-badge');
   if (gitEl) {
-    const appLabel = preferredExternalAppLabel();
     gitEl.textContent = state.git.isGitRepo
-      ? `git: ${state.git.currentBranch || 'HEAD'} ↗`
-      : `${appLabel} ↗`;
-    gitEl.title = `${t('openRootWorkspaceTitle')} (${appLabel})`;
+      ? `git: ${state.git.currentBranch || 'HEAD'}`
+      : t('noGitRepo');
+    gitEl.title = t('openRootFinderTitle');
   }
 }
 
-function preferredExternalAppLabel() {
-  const apps = Array.isArray(state.externalApps) && state.externalApps.length
-    ? state.externalApps
-    : [{ id: 'finder', label: 'Finder' }];
-  const pref = state.externalAppPref || 'auto';
-  if (pref !== 'auto') {
-    const hit = apps.find((a) => a.id === pref);
-    if (hit) return hit.label;
+function resolveDisplayFilePath(rawPath) {
+  let clean = String(rawPath || '').trim();
+  if (/^file:\/\//i.test(clean)) {
+    clean = clean.replace(/^file:\/\//i, '');
+    try {
+      clean = decodeURIComponent(clean);
+    } catch {
+      // Keep raw
+    }
   }
-  return apps[0]?.label || 'VS Code';
+  clean = clean.replace(/#L?\d+(?:-L?\d+)?$/i, '').replace(/:\d+(?::\d+)?$/, '');
+  if (!clean.startsWith('/') && !clean.startsWith('~') && state.swarm?.projectRoot) {
+    const root = String(state.swarm.projectRoot).replace(/\/+$/, '');
+    if (clean === 'shared.md') return `${root}/.swarm-it/memory/shared.md`;
+    return `${root}/${clean.replace(/^\.\//, '')}`;
+  }
+  return clean;
 }
 
-async function openExternalWorkspace(memberName = null) {
+function showFilePathTooltip(anchorEl) {
+  const tip = $('ctx-ring-tooltip');
+  if (!tip || !anchorEl) return;
+  const raw = anchorEl.dataset.revealPath || '';
+  const fullPath = resolveDisplayFilePath(raw);
+  tip.innerHTML = `
+    <div class="ctx-tip-main" style="font-weight:500;word-break:break-all;max-width:340px;text-align:left">${escapeHtml(fullPath)}</div>
+    <div class="ctx-tip-sub" style="text-align:left;margin-top:2px">${escapeHtml(t('clickRevealFinder'))}</div>
+  `;
+  tip.classList.remove('hidden');
+  const rect = anchorEl.getBoundingClientRect();
+  const tipRect = tip.getBoundingClientRect();
+  const margin = 8;
+  let left = rect.left + rect.width / 2 - tipRect.width / 2;
+  left = Math.max(margin, Math.min(window.innerWidth - tipRect.width - margin, left));
+  let top = rect.top - tipRect.height - 8;
+  if (top < margin) top = rect.bottom + 8;
+  tip.style.left = `${Math.round(left)}px`;
+  tip.style.top = `${Math.round(top)}px`;
+}
+
+async function revealFileInFinder(targetPath) {
   try {
-    const res = await api('POST', '/api/open-workspace', {
-      member: memberName || undefined,
-      app: state.externalAppPref || 'auto',
-    });
-    showToast(t('toastOpenedInApp', { app: res?.label || preferredExternalAppLabel() }));
+    const res = await api('POST', '/api/reveal-file', { path: targetPath });
+    const shown = (res?.path || targetPath || '').split('/').filter(Boolean).pop() || targetPath;
+    showToast(t('toastRevealedFinder', { name: shown }));
   } catch (err) {
     showToast(err.message);
   }
@@ -1335,11 +1417,6 @@ function renderRoster() {
             : ''
         }
         ${
-          m.workspaceMode === 'worktree'
-            ? `<button class="card-icon-btn" data-act="open-ws" data-name="${escapeHtml(m.name)}" title="${escapeHtml(t('actOpenWorkspace', { app: preferredExternalAppLabel() }))}" aria-label="${escapeHtml(t('actOpenWorkspace', { app: preferredExternalAppLabel() }))}">${ICONS.diff}</button>`
-            : ''
-        }
-        ${
           m.status !== 'killed'
             ? `<button class="card-icon-btn" data-act="dm" data-name="${escapeHtml(m.name)}" title="${escapeHtml(t('actDm'))}" aria-label="${escapeHtml(t('actDm'))}">${ICONS.dm}</button>`
             : ''
@@ -1521,41 +1598,6 @@ async function uploadFiles(fileList) {
     const idx = state.uploadPromises.indexOf(task);
     if (idx !== -1) state.uploadPromises.splice(idx, 1);
   }
-}
-
-function renderDeliveryCardHtml(post) {
-  const d = post?.meta?.delivery;
-  if (!d) return '';
-  const files = Array.isArray(d.files) ? d.files : [];
-  const count = d.fileCount || files.length;
-  const appLabel = preferredExternalAppLabel();
-  const filesHtml = files.length
-    ? `<div class="change-strip-files">${files
-        .slice(0, 8)
-        .map(
-          (f) =>
-            `<div class="delivery-file-row">
-               <span class="delivery-file-path" title="${escapeHtml(f.path)}">${escapeHtml(f.path)}</span>
-               <span><span class="diff-add">+${Number(f.additions || 0)}</span> <span class="diff-del">-${Number(f.deletions || 0)}</span></span>
-             </div>`
-        )
-        .join('')}</div>`
-    : '';
-
-  return `
-    <details class="change-strip">
-      <summary class="change-strip-row">
-        <span class="change-strip-summary" title="${escapeHtml(d.branch || 'worktree')}">
-          <span>${escapeHtml(t('changeStripSummary', { n: count }))}</span>
-          <span class="diff-add">+${Number(d.additions || 0)}</span>
-          <span class="diff-del">-${Number(d.deletions || 0)}</span>
-          <span class="muted tiny">›</span>
-        </span>
-        <button type="button" class="change-strip-open" data-open-ws="${escapeHtml(d.memberName || '')}">${escapeHtml(t('openInAppBtn', { app: appLabel }))}</button>
-      </summary>
-      ${filesHtml}
-    </details>
-  `;
 }
 
 function renderBlindPromptBarHtml(post) {
@@ -1755,10 +1797,6 @@ function renderBoard({ scrollToBottom = false } = {}) {
             ${renderAttachmentsHtml(p.attachments)}
             ${blindBar}
             <div class="bubble-foot">
-              <div class="bubble-hover-actions">
-                <button type="button" class="bubble-act-btn" data-promote-task="${p.id}">${escapeHtml(t('actPromoteTask'))}</button>
-                <button type="button" class="bubble-act-btn" data-promote-memory="${p.id}">${escapeHtml(t('actPromoteMemory'))}</button>
-              </div>
               <span class="bubble-time">${escapeHtml(timeShort)}</span>
             </div>
           </div>
@@ -1773,7 +1811,6 @@ function renderBoard({ scrollToBottom = false } = {}) {
       leaderId === p.author
         ? `${t('leaderBadge')} · ${engineLabel(p.authorEngine)}`
         : engineLabel(p.authorEngine);
-    const deliveryHtml = renderDeliveryCardHtml(p);
     const row = document.createElement('div');
     row.className = `msg-row msg-ai ${memberVis.colorClass}`;
     row.innerHTML = `
@@ -1789,12 +1826,7 @@ function renderBoard({ scrollToBottom = false } = {}) {
         <div class="bubble-body-wrap">
           <div class="markdown-body">${renderMarkdown(p.body)}</div>
           ${renderAttachmentsHtml(p.attachments)}
-          ${deliveryHtml}
           <div class="bubble-foot">
-            <div class="bubble-hover-actions">
-              <button type="button" class="bubble-act-btn" data-promote-task="${p.id}">${escapeHtml(t('actPromoteTask'))}</button>
-              <button type="button" class="bubble-act-btn" data-promote-memory="${p.id}">${escapeHtml(t('actPromoteMemory'))}</button>
-            </div>
             <span class="bubble-time">${escapeHtml(timeShort)}</span>
           </div>
         </div>
@@ -1815,23 +1847,22 @@ function renderQuestPickers() {
   if (!assigneesBox || !reviewersBox) return;
   const alive = state.members.filter((m) => m.status !== 'killed');
   const aliveSet = new Set(alive.map((m) => m.name));
-  state.questDraftAssignees = state.questDraftAssignees.filter((n) => aliveSet.has(n));
+  state.questDraftAssignees = state.questDraftAssignees.filter((n) => n === 'human' || aliveSet.has(n));
   state.questDraftReviewers = state.questDraftReviewers.filter((n) => n === 'human' || aliveSet.has(n));
 
-  assigneesBox.innerHTML = alive.length
-    ? alive
-        .map((m) => {
-          const on = state.questDraftAssignees.includes(m.name);
-          return `<button type="button" class="quest-chip${on ? ' selected' : ''}" data-q-assignee="${escapeHtml(m.name)}">@${escapeHtml(m.name)}</button>`;
-        })
-        .join('')
-    : `<span class="tiny muted">${escapeHtml(t('unassigned'))}</span>`;
-
-  const revChoices = [
+  const actorChoices = [
     ...alive.map((m) => ({ id: m.name, label: `@${m.name}` })),
-    { id: 'human', label: t('questHuman') },
+    { id: 'human', label: t('questHumanSelf') },
   ];
-  reviewersBox.innerHTML = revChoices
+
+  assigneesBox.innerHTML = actorChoices
+    .map((c) => {
+      const on = state.questDraftAssignees.includes(c.id);
+      return `<button type="button" class="quest-chip${on ? ' selected' : ''}" data-q-assignee="${escapeHtml(c.id)}">${escapeHtml(c.label)}</button>`;
+    })
+    .join('');
+
+  reviewersBox.innerHTML = actorChoices
     .map((c) => {
       const on = state.questDraftReviewers.includes(c.id);
       return `<button type="button" class="quest-chip${on ? ' selected' : ''}" data-q-reviewer="${escapeHtml(c.id)}">${escapeHtml(c.label)}</button>`;
@@ -1907,7 +1938,9 @@ function renderTasks() {
           <span class="quest-role-k">${escapeHtml(t('questAssignees'))}</span>
           <span class="quest-role-v">${
             assignees.length
-              ? assignees.map((a) => `<span class="quest-actor-chip">@${escapeHtml(a)}</span>`).join('')
+              ? assignees
+                  .map((a) => `<span class="quest-actor-chip">${escapeHtml(a === 'human' ? t('questHuman') : `@${a}`)}</span>`)
+                  .join('')
               : `<span class="muted tiny">${escapeHtml(t('unassigned'))}</span>`
           }</span>
         </div>
@@ -1920,6 +1953,7 @@ function renderTasks() {
             : ''
         }
       </div>
+      ${tsk.description ? `<div class="muted tiny quest-summary-clamp" title="${escapeHtml(tsk.description)}">${escapeHtml(tsk.description)}</div>` : ''}
       ${tsk.acceptanceCriteria ? `<div class="quest-criteria">${escapeHtml(tsk.acceptanceCriteria)}</div>` : ''}
       ${
         tsk.submission?.summary
@@ -2211,9 +2245,6 @@ async function bootstrap() {
   state.slashCommands = data.slashCommands || [];
   state.rolePresets = data.rolePresets || [];
   state.suggestedModels = data.suggestedModels || { agy: [], codex: [] };
-  if (Array.isArray(data.externalApps) && data.externalApps.length) {
-    state.externalApps = data.externalApps;
-  }
   state.git = data.git || state.git;
   state.launcherUrl = data.launcherUrl || null;
 
@@ -2575,15 +2606,6 @@ function openSettingsModal() {
   if ($('cfg-verify-cmd')) {
     $('cfg-verify-cmd').value = state.swarm.verifyCommand || '';
   }
-  const extSel = $('cfg-external-app');
-  if (extSel) {
-    const apps = state.externalApps || [];
-    extSel.innerHTML = [
-      `<option value="auto">${escapeHtml(t('optExternalAuto'))}</option>`,
-      ...apps.map((a) => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.label)}</option>`),
-    ].join('');
-    extSel.value = state.externalAppPref || 'auto';
-  }
   $('cfg-goal').value = state.swarm.swarmGoal || '';
   $('cfg-isolate-mem').checked = Boolean(state.swarm.isolateCodexMemories);
   $('cfg-reset-budget').checked = false;
@@ -2628,16 +2650,7 @@ $('settings-form').addEventListener('submit', async (e) => {
       };
     }
     if (Array.isArray(res.runningProjects)) state.runningProjects = res.runningProjects;
-    if ($('cfg-external-app')) {
-      state.externalAppPref = $('cfg-external-app').value || 'auto';
-      try {
-        localStorage.setItem('swarm-it.externalApp', state.externalAppPref);
-      } catch {
-        // Ignore storage errors
-      }
-    }
     renderRoster();
-    renderBoard({ scrollToBottom: false });
     closeSettingsModal();
     showToast(t('toastSettingsSaved'));
   } catch (err) {
@@ -3179,13 +3192,22 @@ $('btn-blind-toggle')?.addEventListener('click', () => {
   renderComposerRouteHint();
 });
 
-// External Workspace Open & Blind Round inline actions inside the chat board
+// File chip Finder reveal & Blind Round inline actions inside the chat board
+$('board-posts')?.addEventListener('mouseover', (e) => {
+  const chip = e.target.closest('.file-chip-link');
+  if (chip) showFilePathTooltip(chip);
+});
+$('board-posts')?.addEventListener('mouseout', (e) => {
+  const chip = e.target.closest('.file-chip-link');
+  if (chip && !chip.contains(e.relatedTarget)) hideContextRingTooltip();
+});
+$('board-feed')?.addEventListener('scroll', hideContextRingTooltip, { passive: true });
+
 $('board-posts')?.addEventListener('click', async (e) => {
-  const openBtn = e.target.closest('[data-open-ws]');
-  if (openBtn) {
+  const fileChip = e.target.closest('[data-reveal-path]');
+  if (fileChip) {
     e.preventDefault();
-    e.stopPropagation();
-    await openExternalWorkspace(openBtn.dataset.openWs || null);
+    await revealFileInFinder(fileChip.dataset.revealPath);
     return;
   }
 
@@ -3213,50 +3235,6 @@ $('board-posts')?.addEventListener('click', async (e) => {
     } catch (err) {
       showToast(err.message);
       critiqueBtn.disabled = false;
-    }
-    return;
-  }
-
-  const promoteTaskBtn = e.target.closest('[data-promote-task]');
-  if (promoteTaskBtn) {
-    const postId = Number(promoteTaskBtn.dataset.promoteTask);
-    const post = state.posts.find((x) => x.id === postId);
-    if (!post) return;
-    const rawLine =
-      String(post.body || '')
-        .split('\n')
-        .map((l) => l.replace(/^[#>*\-\d.\s]+/, '').trim())
-        .find(Boolean) || `Follow-up from post #${post.id}`;
-    const title = rawLine.slice(0, 96);
-    const owner = post.authorEngine !== 'human' && post.authorEngine !== 'system' ? post.author : null;
-    try {
-      const res = await api('POST', '/api/tasks', {
-        title,
-        description: `From @${post.author}:\n${post.body}`,
-        owner,
-      });
-      if (res?.task) {
-        showToast(t('toastPromotedTask', { id: res.task.id }));
-        document.querySelector('.tab[data-tab="tasks"]')?.click();
-      }
-    } catch (err) {
-      showToast(err.message);
-    }
-    return;
-  }
-
-  const promoteMemBtn = e.target.closest('[data-promote-memory]');
-  if (promoteMemBtn) {
-    const postId = Number(promoteMemBtn.dataset.promoteMemory);
-    const post = state.posts.find((x) => x.id === postId);
-    if (!post) return;
-    const snippet = String(post.body || '').trim().slice(0, 1200);
-    const entry = `### Decision from @${post.author} (${fmtTimeShort(post.createdAt)})\n${snippet}`;
-    try {
-      await api('PUT', '/api/memory/shared', { mode: 'append', content: entry });
-      showToast(t('toastPromotedMemory'));
-    } catch (err) {
-      showToast(err.message);
     }
   }
 });
@@ -3386,10 +3364,6 @@ $('roster-list').addEventListener('click', async (e) => {
     }
     if (act === 'dm') {
       setActiveChannel('dm', name);
-      return;
-    }
-    if (act === 'open-ws') {
-      await openExternalWorkspace(name);
       return;
     }
     if (act === 'steer') {
@@ -3528,16 +3502,34 @@ document.addEventListener('click', (e) => {
   }
 });
 
-// ---- Tasks, Shared Memory, Links, Diff, Turns ----
+// ---- Publish Quest Modal & Tasks ----
 
-$('btn-quest-options')?.addEventListener('click', () => {
-  const extra = $('quest-extra-fields');
-  if (!extra) return;
-  const open = extra.classList.toggle('hidden') === false;
-  if (open) renderQuestPickers();
+function openQuestModal() {
+  const errEl = $('quest-modal-error');
+  if (errEl) errEl.classList.add('hidden');
+  if ($('q-title')) $('q-title').value = '';
+  if ($('q-desc')) $('q-desc').value = '';
+  if ($('q-criteria')) $('q-criteria').value = '';
+  if ($('q-wake')) $('q-wake').checked = true;
+  state.questDraftAssignees = [];
+  state.questDraftReviewers = ['human'];
+  renderQuestPickers();
+  $('quest-modal-backdrop')?.classList.remove('hidden');
+  $('q-title')?.focus();
+}
+
+function closeQuestModal() {
+  $('quest-modal-backdrop')?.classList.add('hidden');
+}
+
+$('btn-open-quest-modal')?.addEventListener('click', openQuestModal);
+$('btn-quest-modal-close')?.addEventListener('click', closeQuestModal);
+$('btn-quest-modal-cancel')?.addEventListener('click', closeQuestModal);
+$('quest-modal-backdrop')?.addEventListener('click', (e) => {
+  if (e.target === $('quest-modal-backdrop')) closeQuestModal();
 });
 
-$('quest-extra-fields')?.addEventListener('click', (e) => {
+$('quest-modal-form')?.addEventListener('click', (e) => {
   const aBtn = e.target.closest('[data-q-assignee]');
   if (aBtn) {
     const n = aBtn.dataset.qAssignee;
@@ -3557,26 +3549,43 @@ $('quest-extra-fields')?.addEventListener('click', (e) => {
   }
 });
 
-$('task-create-form')?.addEventListener('submit', async (e) => {
+$('quest-modal-form')?.addEventListener('submit', async (e) => {
   e.preventDefault();
-  const title = $('task-title-input').value.trim();
+  const errEl = $('quest-modal-error');
+  if (errEl) errEl.classList.add('hidden');
+  const title = $('q-title')?.value.trim() || '';
   if (!title) return;
-  const criteria = $('task-criteria-input')?.value.trim() || '';
+  if (!state.questDraftAssignees.length) {
+    if (errEl) {
+      errEl.textContent = t('errQuestNeedAssignee');
+      errEl.classList.remove('hidden');
+    }
+    return;
+  }
+  if (!state.questDraftReviewers.length) {
+    if (errEl) {
+      errEl.textContent = t('errQuestNeedReviewer');
+      errEl.classList.remove('hidden');
+    }
+    return;
+  }
   try {
     await api('POST', '/api/tasks', {
       title,
-      acceptanceCriteria: criteria,
-      assignees: state.questDraftAssignees.length ? [...state.questDraftAssignees] : undefined,
-      reviewers: state.questDraftReviewers.length ? [...state.questDraftReviewers] : undefined,
+      description: $('q-desc')?.value.trim() || '',
+      acceptanceCriteria: $('q-criteria')?.value.trim() || '',
+      assignees: [...state.questDraftAssignees],
+      reviewers: [...state.questDraftReviewers],
+      wake: $('q-wake') ? Boolean($('q-wake').checked) : true,
     });
-    $('task-title-input').value = '';
-    if ($('task-criteria-input')) $('task-criteria-input').value = '';
-    state.questDraftAssignees = [];
-    state.questDraftReviewers = [];
-    $('quest-extra-fields')?.classList.add('hidden');
-    renderQuestPickers();
+    closeQuestModal();
   } catch (err) {
-    showToast(err.message);
+    if (errEl) {
+      errEl.textContent = err.message;
+      errEl.classList.remove('hidden');
+    } else {
+      showToast(err.message);
+    }
   }
 });
 
@@ -3813,7 +3822,7 @@ $('links-list')?.addEventListener('click', async (e) => {
 });
 
 $('git-badge')?.addEventListener('click', () => {
-  openExternalWorkspace(null);
+  revealFileInFinder(state.swarm?.projectRoot || '.');
 });
 $('btn-turns-refresh')?.addEventListener('click', refreshTurns);
 

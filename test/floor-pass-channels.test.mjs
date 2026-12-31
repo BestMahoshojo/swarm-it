@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { SwarmHub } from '../src/hub.mjs';
-import { detectExternalApps } from '../src/open-external.mjs';
+import { detectExternalApps, resolveLocalFilePath } from '../src/open-external.mjs';
 import { buildSystemInstructions, buildTurnPrompt } from '../src/prompt.mjs';
 import { ensureGitWorktreeReady, inspectGitRepo } from '../src/worktree.mjs';
 
@@ -641,8 +641,66 @@ test('dogfood regression fixes: speaker identity/anti-sycophancy, roster branch 
   }
 });
 
-test('detectExternalApps returns at least OS file manager and exposes externalApps on /api/state', async () => {
+test('detectExternalApps, resolveLocalFilePath, and human self-assigned Quests work cleanly', async () => {
   const apps = detectExternalApps();
   assert.ok(Array.isArray(apps) && apps.length >= 1);
   assert.ok(apps.some((a) => a.id === 'finder'));
+
+  const tmpBase = makeTempDir();
+  const prevHome = process.env.SWARM_IT_HOME;
+  process.env.SWARM_IT_HOME = path.join(tmpBase, 'home');
+  const dir = path.join(tmpBase, 'proj');
+  fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+  const sampleFile = path.join(dir, 'src', 'demo.mjs');
+  fs.writeFileSync(sampleFile, 'export const x = 1;\n', 'utf8');
+
+  const wtDir = path.join(tmpBase, 'wt');
+  fs.mkdirSync(wtDir, { recursive: true });
+  const wtOnlyFile = path.join(wtDir, 'only-in-wt.md');
+  fs.writeFileSync(wtOnlyFile, '# hi\n', 'utf8');
+
+  // Resolves relative path, file:// URI with line anchor, and worktree fallback
+  const r1 = resolveLocalFilePath('src/demo.mjs', { projectRoot: dir, memberPaths: [wtDir] });
+  assert.equal(r1.exists, true);
+  assert.equal(r1.resolvedPath, sampleFile);
+
+  const r2 = resolveLocalFilePath(`file://${sampleFile}#L1-L5`, { projectRoot: dir });
+  assert.equal(r2.exists, true);
+  assert.equal(r2.resolvedPath, sampleFile);
+
+  const r3 = resolveLocalFilePath('only-in-wt.md', { projectRoot: dir, memberPaths: [wtDir] });
+  assert.equal(r3.exists, true);
+  assert.equal(r3.resolvedPath, wtOnlyFile);
+
+  const hub = new SwarmHub(dir, {
+    port: 0,
+    customRunners: { agy: async () => ({ ok: true, reply: 'ok' }) },
+    swarmName: 'human-assignee-test',
+  });
+  try {
+    await hub.start();
+    hub.store.addMember({ name: 'sirius', engine: 'agy', role: 'Rev', brief: 'Rev' });
+    const res = await fetch(`${hub.url}/api/tasks`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Human handles deployment',
+        description: 'Manual prod push',
+        assignees: ['human'],
+        reviewers: ['sirius', 'human'],
+        wake: true,
+      }),
+    });
+    assert.equal(res.status, 201);
+    const data = await res.json();
+    assert.deepEqual(data.task.assignees, ['human']);
+    assert.deepEqual(data.task.reviewers, ['sirius', 'human']);
+    assert.deepEqual(data.wokeMembers, []);
+    assert.equal(hub.store.getMember('sirius').pendingWake, false);
+  } finally {
+    await hub.stop();
+    if (prevHome === undefined) delete process.env.SWARM_IT_HOME;
+    else process.env.SWARM_IT_HOME = prevHome;
+    fs.rmSync(tmpBase, { recursive: true, force: true });
+  }
 });

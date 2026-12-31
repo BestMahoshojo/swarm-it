@@ -22,10 +22,6 @@ function hasMacApp(appName) {
   );
 }
 
-/**
- * Detect installed official desktop apps / IDEs so users can inspect Git diffs & worktrees
- * directly inside VS Code, Antigravity, Codex, Cursor, or OS file manager instead of a cramped modal.
- */
 export function detectExternalApps() {
   const apps = [];
   if (hasMacApp('Visual Studio Code') || hasBinary('code')) {
@@ -56,17 +52,17 @@ function spawnDetached(cmd, args) {
   child.unref();
 }
 
-export function openInExternalApp(targetPath, appId = 'auto') {
+export function openInExternalApp(targetPath, appId = 'finder') {
   const resolved = path.resolve(String(targetPath || ''));
   if (!resolved || !fs.existsSync(resolved)) {
     throw new Error(`Workspace path does not exist: ${resolved}`);
   }
   const available = detectExternalApps();
-  const requested = String(appId || 'auto').trim().toLowerCase();
+  const requested = String(appId || 'finder').trim().toLowerCase();
   const chosen =
     requested === 'auto'
       ? available[0]
-      : available.find((a) => a.id === requested) || available[0];
+      : available.find((a) => a.id === requested) || available[available.length - 1];
 
   if (process.platform === 'darwin') {
     const macAppNames = {
@@ -78,24 +74,13 @@ export function openInExternalApp(targetPath, appId = 'auto') {
     const appName = macAppNames[chosen.id];
     if (appName && hasMacApp(appName)) {
       spawnDetached('open', ['-a', appName, resolved]);
-    } else if (chosen.id === 'vscode' && hasBinary('code')) {
-      spawnDetached('code', [resolved]);
-    } else if (chosen.id === 'agy' && hasBinary('agy')) {
-      spawnDetached('agy', [resolved]);
-    } else if (chosen.id === 'cursor' && hasBinary('cursor')) {
-      spawnDetached('cursor', [resolved]);
     } else {
       spawnDetached('open', [resolved]);
     }
   } else if (process.platform === 'win32') {
-    if (chosen.id === 'vscode' && hasBinary('code')) spawnDetached('code', [resolved]);
-    else if (chosen.id === 'cursor' && hasBinary('cursor')) spawnDetached('cursor', [resolved]);
-    else spawnDetached('explorer', [resolved]);
+    spawnDetached('explorer', [resolved]);
   } else {
-    if (chosen.id === 'vscode' && hasBinary('code')) spawnDetached('code', [resolved]);
-    else if (chosen.id === 'agy' && hasBinary('agy')) spawnDetached('agy', [resolved]);
-    else if (chosen.id === 'cursor' && hasBinary('cursor')) spawnDetached('cursor', [resolved]);
-    else spawnDetached('xdg-open', [resolved]);
+    spawnDetached('xdg-open', [resolved]);
   }
 
   return {
@@ -103,5 +88,84 @@ export function openInExternalApp(targetPath, appId = 'auto') {
     app: chosen.id,
     label: chosen.label,
     path: resolved,
+  };
+}
+
+/**
+ * Resolve a clicked chat file link (`file:///...`, absolute path, `~/...`, or project/worktree-relative path)
+ * into a concrete existing local filesystem path so Finder can reveal it directly.
+ */
+export function resolveLocalFilePath(rawPath, { projectRoot = null, memberPaths = [] } = {}) {
+  let clean = String(rawPath || '').trim();
+  if (!clean) return { exists: false, resolvedPath: null, isDirectory: false };
+  if (/^file:\/\//i.test(clean)) {
+    clean = clean.replace(/^file:\/\//i, '');
+    try {
+      clean = decodeURIComponent(clean);
+    } catch {
+      // Keep raw decoded fallback
+    }
+  }
+  // Strip optional line/column anchor like `#L10-L20` or `:42:10`
+  clean = clean.replace(/#L?\d+(?:-L?\d+)?$/i, '').replace(/:\d+(?::\d+)?$/, '').trim();
+  if (!clean) return { exists: false, resolvedPath: null, isDirectory: false };
+
+  if (clean === '~') clean = os.homedir();
+  else if (clean.startsWith('~/') || clean.startsWith('~\\')) {
+    clean = path.join(os.homedir(), clean.slice(2));
+  }
+
+  const candidates = [];
+  if (path.isAbsolute(clean)) {
+    candidates.push(path.resolve(clean));
+  } else {
+    if (projectRoot) {
+      candidates.push(path.resolve(projectRoot, clean));
+      candidates.push(path.resolve(projectRoot, '.swarm-it', 'memory', clean));
+      candidates.push(path.resolve(projectRoot, '.swarm-it', clean));
+    }
+    for (const mp of memberPaths || []) {
+      if (mp) candidates.push(path.resolve(mp, clean));
+    }
+  }
+
+  for (const cand of candidates) {
+    try {
+      if (fs.existsSync(cand)) {
+        const stat = fs.statSync(cand);
+        return { exists: true, resolvedPath: cand, isDirectory: stat.isDirectory() };
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+  return { exists: false, resolvedPath: candidates[0] || clean, isDirectory: false };
+}
+
+/**
+ * Reveal a file directly inside OS Finder (`open -R` on macOS, `explorer /select,` on Windows)
+ * or open the folder if the target is a directory.
+ */
+export function revealInFinder(rawPath, { projectRoot = null, memberPaths = [] } = {}) {
+  const { exists, resolvedPath, isDirectory } = resolveLocalFilePath(rawPath, {
+    projectRoot,
+    memberPaths,
+  });
+  if (!exists || !resolvedPath) {
+    const err = new Error(`File not found on disk: ${rawPath}`);
+    err.statusCode = 404;
+    throw err;
+  }
+  if (process.platform === 'darwin') {
+    spawnDetached('open', isDirectory ? [resolvedPath] : ['-R', resolvedPath]);
+  } else if (process.platform === 'win32') {
+    spawnDetached('explorer', isDirectory ? [resolvedPath] : [`/select,${resolvedPath}`]);
+  } else {
+    spawnDetached('xdg-open', [isDirectory ? resolvedPath : path.dirname(resolvedPath)]);
+  }
+  return {
+    revealed: true,
+    path: resolvedPath,
+    isDirectory,
   };
 }

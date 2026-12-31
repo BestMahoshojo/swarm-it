@@ -1100,7 +1100,9 @@ export class SwarmDispatcher {
       dependsOn,
       createdBy,
     });
-    const assigneesText = task.assignees.length ? task.assignees.map((n) => `@${n}`).join(', ') : '待认领';
+    const assigneesText = task.assignees.length
+      ? task.assignees.map((n) => (n === 'human' ? '人类' : `@${n}`)).join(', ')
+      : '待认领';
     const reviewersText = task.reviewers.length
       ? task.reviewers.map((n) => (n === 'human' ? '人类' : `@${n}`)).join(', ')
       : '无指定验收人';

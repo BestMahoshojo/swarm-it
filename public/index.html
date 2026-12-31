@@ -273,8 +273,8 @@
                   id="git-badge"
                   type="button"
                   class="git-open-btn tiny muted"
-                  data-i18n-title="openRootWorkspaceTitle"
-                  title="Open project in VS Code / Antigravity"
+                  data-i18n-title="openRootFinderTitle"
+                  title="Reveal project folder in Finder"
                 ></button>
                 <span id="post-count" class="tiny muted" style="white-space:nowrap">0 posts</span>
               </div>
@@ -394,36 +394,16 @@
 
             <!-- Tab: Quest Board (Issuer · Assignees · Reviewers) -->
             <div id="tab-tasks" class="tab-pane active">
-              <form id="task-create-form" class="quest-form">
-                <div class="task-form-row">
-                  <input id="task-title-input" data-i18n-placeholder="addTaskPlaceholder" placeholder="Post a Quest..." required />
-                  <button
-                    type="button"
-                    id="btn-quest-options"
-                    class="btn btn-secondary btn-xs"
-                    data-i18n-title="questOptionsTitle"
-                    title="Assign executors, reviewers & acceptance criteria"
-                  >
-                    ⚙
-                  </button>
-                  <button type="submit" class="btn btn-primary btn-xs" data-i18n="add">Add</button>
-                </div>
-                <div id="quest-extra-fields" class="quest-extra hidden">
-                  <div class="quest-picker-group">
-                    <span class="tiny muted" data-i18n="questAssigneesLabel">Assignees</span>
-                    <div id="quest-assignees-chips" class="quest-chip-bar"></div>
-                  </div>
-                  <div class="quest-picker-group">
-                    <span class="tiny muted" data-i18n="questReviewersLabel">Reviewers</span>
-                    <div id="quest-reviewers-chips" class="quest-chip-bar"></div>
-                  </div>
-                  <input
-                    id="task-criteria-input"
-                    data-i18n-placeholder="questCriteriaPlaceholder"
-                    placeholder="Acceptance criteria (optional)..."
-                  />
-                </div>
-              </form>
+              <div class="quest-top-bar">
+                <button
+                  type="button"
+                  id="btn-open-quest-modal"
+                  class="btn btn-primary btn-sm quest-new-btn"
+                  data-i18n="btnNewQuest"
+                >
+                  + New Task
+                </button>
+              </div>
               <div id="tasks-list" class="tasks-list"></div>
             </div>
 
@@ -644,11 +624,6 @@
               data-i18n-placeholder="verifyCmdPlaceholder"
               placeholder="e.g. npm test, pytest, cargo test"
             />
-          </label>
-
-          <label>
-            <span data-i18n="fieldExternalApp">Open Workspace / Diff With</span>
-            <select id="cfg-external-app"></select>
           </label>
 
           <label>
@@ -888,6 +863,67 @@
           <div class="modal-footer">
             <button type="button" id="btn-fork-cancel" class="btn btn-ghost" data-i18n="cancel">Cancel</button>
             <button type="submit" class="btn btn-primary" data-i18n="btnForkSession">Fork Session</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Modal: Publish New Quest / Task -->
+    <div id="quest-modal-backdrop" class="modal-backdrop hidden">
+      <div class="modal" style="width:min(540px, 95vw)">
+        <div class="modal-header">
+          <h3 data-i18n="modalQuestTitle">Publish Task</h3>
+          <button id="btn-quest-modal-close" type="button" class="btn btn-ghost btn-xs">✕</button>
+        </div>
+        <form id="quest-modal-form" class="modal-body">
+          <label>
+            <span data-i18n="fieldQuestTitle">Task Title</span>
+            <input
+              id="q-title"
+              required
+              data-i18n-placeholder="questTitlePlaceholder"
+              placeholder="Concise task goal..."
+            />
+          </label>
+
+          <label>
+            <span data-i18n="fieldQuestDesc">Description (Optional)</span>
+            <textarea
+              id="q-desc"
+              rows="3"
+              data-i18n-placeholder="questDescPlaceholder"
+              placeholder="Background, scope, target files, or constraints..."
+            ></textarea>
+          </label>
+
+          <div class="quest-picker-group">
+            <span class="field-label-sm" data-i18n="questAssigneesReq">Assignees (Required · AI or Yourself)</span>
+            <div id="quest-assignees-chips" class="quest-chip-bar"></div>
+          </div>
+
+          <div class="quest-picker-group">
+            <span class="field-label-sm" data-i18n="questReviewersReq">Reviewers (Required · AI or Yourself)</span>
+            <div id="quest-reviewers-chips" class="quest-chip-bar"></div>
+          </div>
+
+          <label>
+            <span data-i18n="fieldQuestCriteria">Acceptance Criteria (Optional)</span>
+            <input
+              id="q-criteria"
+              data-i18n-placeholder="questCriteriaPlaceholder"
+              placeholder="Definition of done / verification checklist..."
+            />
+          </label>
+
+          <label class="checkbox-label">
+            <input id="q-wake" type="checkbox" checked />
+            <span data-i18n="fieldQuestWake">Wake assigned AI member(s) immediately</span>
+          </label>
+
+          <div id="quest-modal-error" class="error-text hidden"></div>
+          <div class="modal-footer">
+            <button type="button" id="btn-quest-modal-cancel" class="btn btn-ghost" data-i18n="cancel">Cancel</button>
+            <button type="submit" class="btn btn-primary" data-i18n="btnPublishQuest">Publish Task</button>
           </div>
         </form>
       </div>

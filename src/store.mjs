@@ -1319,7 +1319,7 @@ export class SwarmStore {
     if (!cleanTitle) throw new Error('Task title is required.');
     const assigneeList = this._normalizeActorList(
       assignees != null ? assignees : owner ? [owner] : [],
-      { allowHuman: false }
+      { allowHuman: true }
     );
     const cleanOwner = assigneeList[0] || null;
     const reviewerList = this._normalizeActorList(reviewers || [], { allowHuman: true });
@@ -1406,7 +1406,7 @@ export class SwarmStore {
       const nextStatus = status ?? cur.status;
       const nextAssignees =
         assignees !== undefined
-          ? this._normalizeActorList(assignees, { allowHuman: false })
+          ? this._normalizeActorList(assignees, { allowHuman: true })
           : owner !== undefined
             ? owner
               ? [String(owner).replace(/^@+/, '').toLowerCase()]
