@@ -314,7 +314,6 @@
 
             <div class="composer-wrap">
               <div id="slash-menu" class="slash-menu hidden"></div>
-              <div id="scope-popover" class="scope-popover hidden"></div>
               <form id="composer" class="composer">
                 <input id="composer-file-input" type="file" multiple class="hidden" />
                 <div id="composer-attachments" class="composer-attachments hidden"></div>
@@ -339,28 +338,16 @@
                         <line x1="5" y1="12" x2="19" y2="12"></line>
                       </svg>
                     </button>
-                    <div class="scope-pill-wrap">
-                      <button
-                        id="btn-scope"
-                        type="button"
-                        class="scope-pill"
-                        data-i18n-title="scopeTitle"
-                        title="Control which AI members can read this message"
-                      >
-                        <span id="scope-pill-icon" class="scope-pill-icon"></span>
-                        <span id="scope-pill-label">Public</span>
-                      </button>
-                      <button
-                        id="btn-scope-reset"
-                        type="button"
-                        class="scope-reset-btn hidden"
-                        data-i18n-title="scopeResetTitle"
-                        title="Back to Public"
-                        aria-label="Back to Public"
-                      >
-                        ×
-                      </button>
-                    </div>
+                    <button
+                      id="btn-blind-toggle"
+                      type="button"
+                      class="blind-toggle-pill hidden"
+                      data-i18n-title="blindToggleTitle"
+                      title="Blind Independent Round: members answer independently without seeing peers' drafts"
+                    >
+                      <span id="blind-toggle-icon" class="scope-pill-icon"></span>
+                      <span data-i18n="blindToggleLabel">Blind</span>
+                    </button>
                     <span id="composer-route-hint" class="tiny muted"></span>
                   </div>
                   <button

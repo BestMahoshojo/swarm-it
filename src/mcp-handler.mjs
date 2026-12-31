@@ -830,7 +830,7 @@ export async function handleHubMcpRpc({ rpc, identity, store, dispatcher }) {
           effort: args.effort,
           role: args.role || '',
           brief: args.brief || '',
-          workspaceMode: args.workspace || 'inherit',
+          workspaceMode: args.workspace || 'auto',
           readonly: Boolean(args.readonly),
           createdBy: actorName,
           wakeImmediately: args.wake !== false,

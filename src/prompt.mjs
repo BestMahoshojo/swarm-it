@@ -19,14 +19,49 @@ function formatVisibilityTag(post) {
   return '';
 }
 
-function formatPosts(posts) {
+const COLD_LURK_RECENT_WINDOW = 6;
+const COLD_LURK_MIN_CHARS = 280;
+
+function formatCompactBytes(len) {
+  return len >= 1000 ? `${(len / 1000).toFixed(1)}k chars` : `${len} chars`;
+}
+
+function shouldFoldColdLurkPost(post, idx, total, { memberName = null, floorQueue = null } = {}) {
+  if (!post || !memberName) return false;
+  // Always keep the most recent window in full for immediate conversational coherence
+  if (idx >= total - COLD_LURK_RECENT_WINDOW) return false;
+  // Always keep short posts, attachments, private/scoped posts, and Quest room posts in full
+  const body = String(post.body || '');
+  if (body.length <= COLD_LURK_MIN_CHARS) return false;
+  if (Array.isArray(post.attachments) && post.attachments.length > 0) return false;
+  if ((post.visibility || 'public') !== 'public') return false;
+  if (post.taskId != null) return false;
+  // Keep anything part of the currently active ordered floor round
+  if (floorQueue?.postId != null && post.id >= Number(floorQueue.postId)) return false;
+  // Keep any post directly mentioning this member or @all
+  const cleanMember = String(memberName).toLowerCase();
+  const mentions = Array.isArray(post.mentions) ? post.mentions.map((m) => String(m).toLowerCase()) : [];
+  if (mentions.includes(cleanMember) || mentions.includes('all')) return false;
+  return true;
+}
+
+function formatPosts(posts, { memberName = null, floorQueue = null } = {}) {
   if (!posts.length) return '(No new board posts since your last turn.)';
+  const total = posts.length;
   return posts
-    .map((p) => {
+    .map((p, idx) => {
       const mentions = p.mentions?.length ? ` -> ${p.mentions.map((m) => `@${m}`).join(' ')}` : '';
       const questTag = p.taskId != null ? ` [Quest #${p.taskId}]` : '';
       const visTag = formatVisibilityTag(p);
       const header = `[#${p.id}] @${p.author} (${p.authorEngine})${mentions}${questTag}${visTag} · ${p.createdAt}`;
+      if (shouldFoldColdLurkPost(p, idx, total, { memberName, floorQueue })) {
+        const preview = String(p.body || '')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 140);
+        const sinceHint = Math.max(0, Number(p.id) - 1);
+        return `${header}\n[Folded earlier unmentioned Hall post · ${formatCompactBytes(String(p.body || '').length)}] ${preview}… (call \`board_read({ since_id: ${sinceHint}, limit: 3 })\` only if you need the full text)`;
+      }
       const attLines = Array.isArray(p.attachments) && p.attachments.length
         ? `\nAttachments:\n${p.attachments
             .map((a) => `- ${a.name} (${a.mimeType || a.kind || 'file'}) -> \`${a.path}\``)
@@ -259,7 +294,7 @@ export function buildTurnPrompt({
       sharedExcerpt,
       ``,
       `## Recent Board Posts`,
-      formatPosts(deltaPosts),
+      formatPosts(deltaPosts, { memberName: member.name, floorQueue: swarmState?.floorQueue }),
       blindNotice ? `\n${blindNotice}` : '',
       floorNotice ? `\n${floorNotice}` : '',
       scopeNotice ? `\n${scopeNotice}` : '',
@@ -292,7 +327,7 @@ export function buildTurnPrompt({
   parts.push(
     ``,
     `## New Board Posts Since Your Last Turn`,
-    formatPosts(deltaPosts),
+    formatPosts(deltaPosts, { memberName: member.name, floorQueue: swarmState?.floorQueue }),
     blindNotice ? `\n${blindNotice}` : '',
     floorNotice ? `\n${floorNotice}` : '',
     scopeNotice ? `\n${scopeNotice}` : '',

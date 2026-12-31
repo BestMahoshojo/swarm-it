@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveApprovalMode, resolvePresetName } from './constants.mjs';
 import { findRunningProject } from './registry.mjs';
+import { ensureGitWorktreeReady } from './worktree.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BIN_PATH = path.resolve(__dirname, '..', 'bin', 'swarm-it');
@@ -72,15 +73,11 @@ export async function spawnDetachedProjectHub({
 
   const canonical = fs.realpathSync(resolved);
 
-  if (initGit && !fs.existsSync(path.join(canonical, '.git'))) {
+  if (initGit) {
     try {
-      execFileSync('git', ['init', '-b', 'main'], { cwd: canonical, stdio: 'ignore' });
+      ensureGitWorktreeReady(canonical);
     } catch {
-      try {
-        execFileSync('git', ['init'], { cwd: canonical, stdio: 'ignore' });
-      } catch {
-        // Non-fatal when git is unavailable
-      }
+      // Non-fatal when git is unavailable
     }
   }
 

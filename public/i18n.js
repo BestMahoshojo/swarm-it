@@ -394,6 +394,14 @@ window.SWARM_I18N = {
     statusFloorQueued: 'In queue',
     routePublicPeer: 'Visible to all · ordered turns across ready members (@member to target one)',
     routePublicAll: 'Visible to all · ordered turns across all ready members',
+    blindToggleLabel: 'Blind',
+    blindToggleTitle: 'Blind Independent Round: all ready members answer concurrently without seeing peers’ drafts until reveal',
+    inheritWarnShort: '{n} parallel writers share main folder',
+    inheritWarnAction: 'Isolate Worktrees',
+    inheritWarnInitGit: 'Init Git & Isolate',
+    inheritWarnBusy: 'Isolating...',
+    toastIsolatedWorktrees: 'Isolated {n} member(s) into Git worktrees',
+    toastAlreadyIsolated: 'All parallel writers are already isolated',
   },
 
   zh: {
@@ -788,5 +796,13 @@ window.SWARM_I18N = {
     statusFloorQueued: '排队发言',
     routePublicPeer: '全员可见 · 按序轮流发言防抢答（@成员 可单独叫醒）',
     routePublicAll: '全员可见 · 按序轮流唤醒全部在岗成员',
+    blindToggleLabel: '双盲',
+    blindToggleTitle: '双盲独立回答：所有在岗成员并发独立作答，全部交卷前彼此不可见',
+    inheritWarnShort: '{n} 位并行写作者共用主目录',
+    inheritWarnAction: '一键切 Worktree',
+    inheritWarnInitGit: '初始化 Git 并隔离',
+    inheritWarnBusy: '隔离中...',
+    toastIsolatedWorktrees: '已按多模型并行规范为 {n} 位成员切入独立 Git worktree',
+    toastAlreadyIsolated: '并行写作者已完成隔离',
   },
 };

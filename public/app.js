@@ -26,8 +26,8 @@ const state = {
   pendingDangerTimer: null,
   pendingMergeKey: null,
   pendingMergeTimer: null,
-  composerScope: { mode: 'public', targets: [], sticky: false, blind: false },
-  scopePopoverOpen: false,
+  composerBlind: false,
+  inheritWarnDismissed: false,
   boardViewerFilter: 'all', // 'all' | 'public' | 'member:<name>'
   activeChannel: { kind: 'hall', target: null }, // 'hall' | 'dm' | 'quest'
   unreadDms: {},
@@ -572,7 +572,7 @@ function renderTopbar() {
 
   const routeHint = $('composer-route-hint');
   if (routeHint) renderComposerRouteHint();
-  renderScopePill();
+  renderBlindToggle();
   renderChannelHeader();
   renderFloorQueueBar();
   renderBoardTopStrip();
@@ -701,9 +701,8 @@ function canClientViewerSeePost(viewerName, post) {
   return true;
 }
 
-function pruneComposerScope() {
+function pruneBoardViewerFilter() {
   const alive = new Set(state.members.filter((m) => m.status !== 'killed').map((m) => m.name));
-  state.composerScope.targets = (state.composerScope.targets || []).filter((n) => alive.has(n));
   if (
     state.boardViewerFilter.startsWith('member:') &&
     !alive.has(state.boardViewerFilter.slice(7))
@@ -712,117 +711,22 @@ function pruneComposerScope() {
   }
 }
 
-function renderScopePill({ rerenderPopover = true } = {}) {
-  pruneComposerScope();
-  const wrap = document.querySelector('.scope-pill-wrap');
-  const btn = $('btn-scope');
-  const iconEl = $('scope-pill-icon');
-  const labelEl = $('scope-pill-label');
-  const resetBtn = $('btn-scope-reset');
-  if (!btn || !iconEl || !labelEl || !resetBtn) return;
-
-  if (state.activeChannel.kind !== 'hall') {
-    wrap?.classList.add('hidden');
-    state.scopePopoverOpen = false;
-    $('scope-popover')?.classList.add('hidden');
+function renderBlindToggle() {
+  const btn = $('btn-blind-toggle');
+  const iconEl = $('blind-toggle-icon');
+  if (!btn) return;
+  const readyCount = state.members.filter((m) => m.status !== 'killed' && m.status !== 'paused').length;
+  const show = state.activeChannel.kind === 'hall' && readyCount >= 2;
+  if (!show) {
+    state.composerBlind = false;
+    btn.classList.add('hidden');
+    btn.classList.remove('active');
     return;
   }
-  wrap?.classList.remove('hidden');
-
-  const { mode, targets, blind } = state.composerScope;
-  btn.className = `scope-pill mode-${mode}${blind ? ' mode-blind' : ''}`;
-  const blindSuffix = blind ? t('scopeBlindSuffix') : '';
-  if (mode === 'only') {
-    iconEl.innerHTML = ICONS.lock;
-    labelEl.textContent =
-      (targets.length === 1
-        ? t('scopeOnlyOne', { name: targets[0] })
-        : targets.length > 1
-          ? t('scopeOnlyMany', { n: targets.length })
-          : t('scopeOnly')) + blindSuffix;
-    resetBtn.classList.remove('hidden');
-  } else if (mode === 'except') {
-    iconEl.innerHTML = ICONS.eyeOff;
-    labelEl.textContent =
-      (targets.length === 1
-        ? t('scopeExceptOne', { name: targets[0] })
-        : targets.length > 1
-          ? t('scopeExceptMany', { n: targets.length })
-          : t('scopeExcept')) + blindSuffix;
-    resetBtn.classList.remove('hidden');
-  } else {
-    iconEl.innerHTML = blind ? ICONS.eyeOff : ICONS.globe;
-    labelEl.textContent = t('scopePublic') + blindSuffix;
-    resetBtn.classList.toggle('hidden', !blind);
-  }
-  if (rerenderPopover && state.scopePopoverOpen) renderScopePopover();
-}
-
-function renderScopePopover() {
-  const pop = $('scope-popover');
-  if (!pop) return;
-  if (!state.scopePopoverOpen) {
-    pop.classList.add('hidden');
-    return;
-  }
-  pruneComposerScope();
-  const alive = state.members.filter((m) => m.status !== 'killed');
-  const readyCount = alive.filter((m) => m.status !== 'paused').length;
-  const { mode, targets, sticky, blind } = state.composerScope;
-  const targetSet = new Set(targets);
-
-  const memberRows =
-    mode === 'public'
-      ? ''
-      : alive.length === 0
-        ? `<div class="muted tiny" style="padding:4px 2px">${escapeHtml(t('scopeNoMembers'))}</div>`
-        : `<div class="scope-members-list">${alive
-            .map(
-              (m) => `
-              <label class="scope-member-row">
-                <span class="scope-member-left">
-                  <input type="checkbox" data-scope-member="${escapeHtml(m.name)}" ${targetSet.has(m.name) ? 'checked' : ''} />
-                  <span class="scope-member-name">@${escapeHtml(m.name)}</span>
-                </span>
-                <span class="pill pill-xs pill-${escapeHtml(m.engine)}">${escapeHtml(engineLabel(m.engine))}</span>
-              </label>`
-            )
-            .join('')}</div>`;
-
-  const stickyHtml =
-    mode !== 'public' && alive.length > 0
-      ? `<label class="scope-sticky-label">
-           <input type="checkbox" id="chk-scope-sticky" ${sticky ? 'checked' : ''} />
-           <span>${escapeHtml(t('scopeStickyLabel'))}</span>
-         </label>`
-      : '';
-
-  const blindHtml =
-    readyCount >= 2
-      ? `<label class="scope-sticky-label">
-           <input type="checkbox" id="chk-scope-blind" ${blind ? 'checked' : ''} />
-           <span>${escapeHtml(t('scopeBlindLabel'))}</span>
-         </label>`
-      : '';
-
-  const footerRows =
-    stickyHtml || blindHtml
-      ? `<div class="scope-footer-row" style="flex-direction:column;align-items:flex-start;gap:6px">
-           ${blindHtml}
-           ${stickyHtml}
-         </div>`
-      : '';
-
-  pop.classList.remove('hidden');
-  pop.innerHTML = `
-    <div class="scope-seg">
-      <button type="button" class="scope-seg-btn${mode === 'public' ? ' active' : ''}" data-scope-mode="public">${escapeHtml(t('scopePublic'))}</button>
-      <button type="button" class="scope-seg-btn${mode === 'only' ? ' active' : ''}" data-scope-mode="only">${escapeHtml(t('scopeOnly'))}</button>
-      <button type="button" class="scope-seg-btn${mode === 'except' ? ' active' : ''}" data-scope-mode="except">${escapeHtml(t('scopeExcept'))}</button>
-    </div>
-    ${memberRows}
-    ${footerRows}
-  `;
+  btn.classList.remove('hidden');
+  btn.classList.toggle('active', Boolean(state.composerBlind));
+  btn.setAttribute('aria-pressed', state.composerBlind ? 'true' : 'false');
+  if (iconEl) iconEl.innerHTML = ICONS.eyeOff;
 }
 
 function renderBoardTopStrip() {
@@ -833,7 +737,7 @@ function renderBoardTopStrip() {
   const warnPill = $('inherit-warn-pill');
   if (!strip || !viewerWrap || !viewerSel || !warnPill) return;
 
-  pruneComposerScope();
+  pruneBoardViewerFilter();
   const alive = state.members.filter((m) => m.status !== 'killed');
   const inHall = state.activeChannel.kind === 'hall';
   const hasScopedPosts =
@@ -869,14 +773,23 @@ function renderBoardTopStrip() {
   }
 
   const inheritWriters = alive.filter((m) => m.workspaceMode === 'inherit' && !m.readonly);
-  if (inheritWriters.length >= 2) {
+  if (inheritWriters.length < 2) state.inheritWarnDismissed = false;
+  const showInheritWarn = inheritWriters.length >= 2 && !state.inheritWarnDismissed;
+  if (showInheritWarn) {
+    const canWt = Boolean(state.git?.isGitRepo && state.git?.hasCommits);
+    const btnLabel = canWt ? t('inheritWarnAction') : t('inheritWarnInitGit');
     warnPill.classList.remove('hidden');
-    warnPill.textContent = t('inheritWarnTip', { n: inheritWriters.length });
+    warnPill.innerHTML = `
+      <span>${escapeHtml(t('inheritWarnShort', { n: inheritWriters.length }))}</span>
+      <button type="button" class="inherit-warn-action" data-isolate-wt="${canWt ? '0' : '1'}">${escapeHtml(btnLabel)}</button>
+      <button type="button" class="inherit-warn-dismiss" data-dismiss-inherit="1" aria-label="${escapeHtml(t('dismissErrorTitle'))}">×</button>
+    `;
   } else {
     warnPill.classList.add('hidden');
+    warnPill.innerHTML = '';
   }
 
-  strip.classList.toggle('hidden', !showViewerBar && inheritWriters.length < 2);
+  strip.classList.toggle('hidden', !showViewerBar && !showInheritWarn);
 }
 
 function shortPolicyLabel(engine, policyId) {
@@ -994,8 +907,7 @@ function renderComposerRouteHint() {
   }
   if (input) input.placeholder = t('composerPlaceholder');
 
-  const { mode, targets, blind } = state.composerScope;
-  if (blind) {
+  if (state.composerBlind) {
     routeHint.textContent = t('routeBlindHint');
     return;
   }
@@ -1003,34 +915,6 @@ function renderComposerRouteHint() {
   const draftMentions = extractDraftMentions(draft);
   const leaderId = state.swarm.leaderMemberId || null;
 
-  if (mode === 'only') {
-    const list = targets.length ? targets.map((n) => `@${n}`).join(', ') : t('scopeOnly');
-    routeHint.textContent = t('routePrivateWake', { targets: list });
-    return;
-  }
-
-  if (mode === 'except') {
-    const hiddenSet = new Set(targets);
-    const visMentions = draftMentions.filter((n) => n === 'all' || !hiddenSet.has(n));
-    if (visMentions.includes('all')) {
-      routeHint.textContent = t('routeHiddenMentions', {
-        n: targets.length,
-        targets: state.lang === 'zh' ? '其余在岗成员' : 'other ready members',
-      });
-    } else if (visMentions.length) {
-      routeHint.textContent = t('routeHiddenMentions', {
-        n: targets.length,
-        targets: visMentions.map((n) => `@${n}`).join(', '),
-      });
-    } else if (leaderId && !hiddenSet.has(leaderId)) {
-      routeHint.textContent = t('routeHiddenLeader', { n: targets.length, leader: leaderId });
-    } else {
-      routeHint.textContent = t('routeHiddenPeer', { n: targets.length });
-    }
-    return;
-  }
-
-  // Public mode
   if (draftMentions.includes('all')) {
     routeHint.textContent = t('routePublicAll');
   } else if (draftMentions.length) {
@@ -1051,6 +935,16 @@ function clearPendingDanger() {
     state.pendingDangerKey = null;
     renderRoster();
   }
+}
+
+function formatModelDisplayName(model, engine, effortTag) {
+  const raw = String(model || '').trim();
+  if (!raw) return '';
+  // AGY model IDs encode the effort suffix (e.g. gemini-4-neon-high); strip it when displaying the effort badge separately
+  if (engine === 'agy' && effortTag) {
+    return raw.replace(/-(none|low|medium|high|xhigh|max)$/i, '');
+  }
+  return raw;
 }
 
 function formatEffortLabel(effort, engine = null, model = '') {
@@ -1199,8 +1093,6 @@ function setActiveChannel(kind, target = null) {
   } else {
     state.activeChannel = { kind: 'hall', target: null };
   }
-  state.scopePopoverOpen = false;
-  renderScopePopover();
   renderRoster();
   renderTasks();
   renderBoard({ scrollToBottom: true });
@@ -1346,7 +1238,8 @@ function renderRoster() {
     const effortKey = String(m.effort || '').trim().toLowerCase();
     const effortClass =
       effortKey === 'persistent' || effortKey === 'ultra' ? 'effort-accent' : '';
-    const metaParts = [{ text: m.model, cls: '' }];
+    const displayModel = formatModelDisplayName(m.model, m.engine, effortTag);
+    const metaParts = [{ text: displayModel, cls: '' }];
     if (effortTag) {
       metaParts.push({ text: effortTag, cls: effortClass });
     }
@@ -3237,8 +3130,6 @@ $('composer-input')?.addEventListener('blur', () => {
 $('composer').addEventListener('submit', async (e) => {
   e.preventDefault();
   hideSlashMenu();
-  state.scopePopoverOpen = false;
-  renderScopePopover();
   if (state.uploadPromises.length > 0) {
     await Promise.allSettled([...state.uploadPromises]);
   }
@@ -3254,24 +3145,8 @@ $('composer').addEventListener('submit', async (e) => {
     payload.visibleTo = [state.activeChannel.target];
   } else if (state.activeChannel.kind === 'quest' && state.activeChannel.target != null) {
     payload.taskId = state.activeChannel.target;
-  } else {
-    const { mode, targets, blind } = state.composerScope;
-    if ((mode === 'only' || mode === 'except') && targets.length === 0) {
-      state.scopePopoverOpen = true;
-      renderScopePopover();
-      showToast(t('scopePickTarget'));
-      return;
-    }
-    if (mode === 'only') {
-      payload.visibility = 'only';
-      payload.visibleTo = [...targets];
-    } else if (mode === 'except') {
-      payload.visibility = 'except';
-      payload.hiddenFrom = [...targets];
-    }
-    if (blind) {
-      payload.blind = true;
-    }
+  } else if (state.composerBlind) {
+    payload.blind = true;
   }
 
   try {
@@ -3280,12 +3155,8 @@ $('composer').addEventListener('submit', async (e) => {
     const submitted = new Set(attIds);
     state.pendingAttachments = state.pendingAttachments.filter((a) => !submitted.has(a.id));
     renderPendingAttachments();
-    const { mode, sticky, blind } = state.composerScope;
-    if (!inChannel && mode !== 'public' && !sticky) {
-      state.composerScope = { mode: 'public', targets: [], sticky: false, blind: false };
-      renderTopbar();
-    } else if (!inChannel && blind) {
-      state.composerScope.blind = false;
+    if (!inChannel && state.composerBlind) {
+      state.composerBlind = false;
       renderTopbar();
     } else {
       renderComposerRouteHint();
@@ -3318,61 +3189,32 @@ $('composer').addEventListener('submit', async (e) => {
   }
 });
 
-$('btn-scope')?.addEventListener('click', (e) => {
-  e.stopPropagation();
-  state.scopePopoverOpen = !state.scopePopoverOpen;
-  renderScopePopover();
+$('btn-blind-toggle')?.addEventListener('click', () => {
+  state.composerBlind = !state.composerBlind;
+  renderBlindToggle();
+  renderComposerRouteHint();
 });
 
-$('btn-scope-reset')?.addEventListener('click', (e) => {
-  e.stopPropagation();
-  state.composerScope = { mode: 'public', targets: [], sticky: false, blind: false };
-  state.scopePopoverOpen = false;
-  renderScopePopover();
-  renderTopbar();
-});
-
-$('scope-popover')?.addEventListener('click', (e) => {
-  e.stopPropagation();
-  const modeBtn = e.target.closest('[data-scope-mode]');
-  if (modeBtn) {
-    const nextMode = modeBtn.dataset.scopeMode;
-    if (nextMode === 'public') {
-      state.composerScope = { mode: 'public', targets: [], sticky: false, blind: state.composerScope.blind };
-    } else {
-      state.composerScope = {
-        mode: nextMode,
-        targets: [...state.composerScope.targets],
-        // DM/private group defaults sticky; hide-from defaults one-shot to prevent accidental long-term hiding
-        sticky: nextMode === 'only',
-        blind: state.composerScope.blind,
-      };
-    }
-    renderScopePopover();
-    renderTopbar();
-  }
-});
-
-$('scope-popover')?.addEventListener('change', (e) => {
-  const memberCb = e.target.closest('[data-scope-member]');
-  if (memberCb) {
-    const name = memberCb.dataset.scopeMember;
-    const set = new Set(state.composerScope.targets);
-    if (memberCb.checked) set.add(name);
-    else set.delete(name);
-    state.composerScope.targets = [...set];
-    renderScopePill({ rerenderPopover: false });
-    renderComposerRouteHint();
+$('inherit-warn-pill')?.addEventListener('click', async (e) => {
+  if (e.target.closest('[data-dismiss-inherit]')) {
+    state.inheritWarnDismissed = true;
+    renderBoardTopStrip();
     return;
   }
-  if (e.target?.id === 'chk-scope-sticky') {
-    state.composerScope.sticky = Boolean(e.target.checked);
-    return;
-  }
-  if (e.target?.id === 'chk-scope-blind') {
-    state.composerScope.blind = Boolean(e.target.checked);
-    renderScopePill({ rerenderPopover: false });
-    renderComposerRouteHint();
+  const isoBtn = e.target.closest('[data-isolate-wt]');
+  if (!isoBtn) return;
+  const needInitGit = isoBtn.dataset.isolateWt === '1';
+  isoBtn.disabled = true;
+  isoBtn.textContent = t('inheritWarnBusy');
+  try {
+    const res = await api('POST', '/api/worktrees/isolate', { initGit: needInitGit });
+    if (res?.git) state.git = res.git;
+    await bootstrap();
+    const count = Array.isArray(res?.isolated) ? res.isolated.length : 0;
+    showToast(count > 0 ? t('toastIsolatedWorktrees', { n: count }) : t('toastAlreadyIsolated'));
+  } catch (err) {
+    showToast(err.message);
+    renderBoardTopStrip();
   }
 });
 
@@ -3538,24 +3380,6 @@ $('history-modal-backdrop')?.addEventListener('click', (e) => {
 $('board-viewer-select')?.addEventListener('change', (e) => {
   state.boardViewerFilter = e.target.value || 'all';
   renderBoard({ scrollToBottom: false });
-});
-
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && state.scopePopoverOpen) {
-    state.scopePopoverOpen = false;
-    renderScopePopover();
-  }
-});
-
-document.addEventListener('click', (e) => {
-  if (
-    state.scopePopoverOpen &&
-    !e.target.closest('#scope-popover') &&
-    !e.target.closest('#btn-scope')
-  ) {
-    state.scopePopoverOpen = false;
-    renderScopePopover();
-  }
 });
 
 $('composer-input').addEventListener('keydown', (e) => {

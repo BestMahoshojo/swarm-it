@@ -1255,6 +1255,26 @@ export class SwarmHub {
       }
     }
 
+    // Isolate parallel writable inherit members into Git worktrees (human only)
+    if (method === 'POST' && pathname === '/api/worktrees/isolate') {
+      this._requireHuman(identity);
+      const body = await readJsonBody(req);
+      const result = await this.dispatcher.isolateInheritWriters({
+        initGit: Boolean(body.initGit),
+      });
+      const git = result.git || inspectGitRepo(this.projectRoot);
+      sendJson(res, 200, {
+        ok: true,
+        isolated: result.isolated,
+        git: {
+          isGitRepo: git.isGitRepo,
+          hasCommits: Boolean(git.headCommit),
+          currentBranch: git.currentBranch,
+        },
+      });
+      return;
+    }
+
     // Shutdown endpoint (human only, used by `swarm-it stop`)
     if (method === 'POST' && pathname === '/api/shutdown') {
       this._requireHuman(identity);

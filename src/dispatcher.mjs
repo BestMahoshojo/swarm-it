@@ -17,6 +17,7 @@ import { RuntimeManager } from './runtime/index.mjs';
 import {
   createMemberWorktree,
   ensureGitExclude,
+  ensureGitWorktreeReady,
   inspectGitRepo,
   mergeMemberWorktree,
   removeMemberWorktree,
@@ -248,12 +249,27 @@ export class SwarmDispatcher {
     wakeFromHuman = false,
     postBrief = true,
   }) {
-    const cleanName = this.store.validateNewMember({ name, engine, workspaceMode, lang });
+    const resolvedWorkspaceMode = (() => {
+      if (workspaceMode === 'worktree' || workspaceMode === 'inherit') return workspaceMode;
+      // Auto multi-model isolation: when adding a writable teammate into a Git repo that
+      // already has a writable inherit member, automatically isolate into a git worktree.
+      if (!readonly) {
+        const gitInfo = inspectGitRepo(this.store.paths.projectRoot);
+        const canWt = gitInfo.isGitRepo && Boolean(gitInfo.headCommit);
+        const existingInheritWriters = this.store
+          .listMembers({ includeKilled: false })
+          .filter((m) => m.workspaceMode === 'inherit' && !m.readonly);
+        if (canWt && existingInheritWriters.length >= 1) return 'worktree';
+      }
+      return 'inherit';
+    })();
+
+    const cleanName = this.store.validateNewMember({ name, engine, workspaceMode: resolvedWorkspaceMode, lang });
     let workspacePath = this.store.paths.projectRoot;
     let branchName = null;
     let baseCommit = null;
 
-    if (workspaceMode === 'worktree') {
+    if (resolvedWorkspaceMode === 'worktree') {
       const occupiedPaths = this.store
         .listMembers({ includeKilled: false })
         .map((m) => m.workspacePath)
@@ -273,7 +289,7 @@ export class SwarmDispatcher {
       effort,
       role,
       brief,
-      workspaceMode,
+      workspaceMode: resolvedWorkspaceMode,
       workspacePath,
       branchName,
       baseCommit,
@@ -292,6 +308,70 @@ export class SwarmDispatcher {
       this.schedule();
     }
     return result;
+  }
+
+  /**
+   * Align existing parallel writable `inherit` members with multi-model Git worktree isolation.
+   * - If `initGit` is true (or repo is Git with 0 commits), ensures Git + initial commit first.
+   * - In Leader mode, keeps Leader on `inherit` (if applicable) and moves other writers to worktrees.
+   * - In Peer mode (no Leader), moves all parallel writers to isolated worktrees.
+   */
+  async isolateInheritWriters({ initGit = false } = {}) {
+    let gitInfo = inspectGitRepo(this.store.paths.projectRoot);
+    if (!gitInfo.isGitRepo || !gitInfo.headCommit) {
+      if (!initGit && !gitInfo.isGitRepo) {
+        throw new Error('Project is not a Git repository. Pass initGit=true to initialize Git first.');
+      }
+      gitInfo = ensureGitWorktreeReady(this.store.paths.projectRoot);
+    }
+
+    const leaderId = this.store.getSwarmState().leaderMemberId || null;
+    const activeMembers = this.store.listMembers({ includeKilled: false });
+    const inheritWriters = activeMembers.filter((m) => m.workspaceMode === 'inherit' && !m.readonly);
+    if (inheritWriters.length < 2) {
+      return { isolated: [], git: gitInfo };
+    }
+
+    const toIsolate = leaderId
+      ? inheritWriters.filter((m) => m.name !== leaderId)
+      : inheritWriters;
+    if (toIsolate.length === 0) {
+      return { isolated: [], git: gitInfo };
+    }
+
+    const busy = toIsolate.find((m) => this.activeTurns.has(m.name));
+    if (busy) {
+      throw new Error(`Member "@${busy.name}" is currently running a turn. Wait or stop it before isolating worktrees.`);
+    }
+
+    const occupiedPaths = activeMembers.map((m) => m.workspacePath).filter(Boolean);
+    const isolated = [];
+    for (const m of toIsolate) {
+      const wt = createMemberWorktree(this.store.paths.projectRoot, m.name, { occupiedPaths });
+      occupiedPaths.push(wt.workspacePath);
+      await this.runtimeManager.closeMember(m.name);
+      const updated = this.store.updateMember(m.name, {
+        workspaceMode: 'worktree',
+        workspacePath: wt.workspacePath,
+        branchName: wt.branchName,
+        baseCommit: wt.baseCommit,
+        // Fresh session cleanly binds the native agent to the new worktree cwd
+        sessionId: null,
+      });
+      isolated.push(updated);
+    }
+
+    if (isolated.length > 0) {
+      this.store.addPost({
+        author: 'system',
+        authorEngine: 'system',
+        body: `已按多模型并行规范将 ${isolated.map((m) => `@${m.name}`).join('、')} 切入独立 Git worktree 分支隔离`,
+        topic: 'git',
+        kind: 'system',
+      });
+    }
+
+    return { isolated, git: inspectGitRepo(this.store.paths.projectRoot) };
   }
 
   async forkMember({

@@ -4131,3 +4131,75 @@ body.welcome-page {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+.blind-toggle-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  font-family: var(--sans);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+
+.blind-toggle-pill:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.blind-toggle-pill.active {
+  background: rgba(124, 58, 237, 0.12);
+  border-color: rgba(124, 58, 237, 0.45);
+  color: #6d28d9;
+}
+
+[data-theme='dark'] .blind-toggle-pill.active {
+  background: rgba(167, 139, 250, 0.16);
+  border-color: rgba(167, 139, 250, 0.45);
+  color: #c4b5fd;
+}
+
+.inherit-warn-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.inherit-warn-action {
+  border: 1px solid rgba(180, 83, 9, 0.35);
+  background: var(--bg-elevated);
+  color: inherit;
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+
+.inherit-warn-action:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.inherit-warn-dismiss {
+  border: none;
+  background: transparent;
+  color: inherit;
+  opacity: 0.65;
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.inherit-warn-dismiss:hover {
+  opacity: 1;
+}

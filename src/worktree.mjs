@@ -68,6 +68,41 @@ export function ensureGitExclude(projectRoot) {
   }
 }
 
+/**
+ * Ensure `projectRoot` is a Git repository with at least one commit and `.swarm-it/` excluded,
+ * so multi-model isolated `git worktree` branches work immediately out of the box.
+ */
+export function ensureGitWorktreeReady(projectRoot) {
+  let info = inspectGitRepo(projectRoot);
+  if (!info.isGitRepo) {
+    try {
+      runGit(projectRoot, ['init', '-b', 'main']);
+    } catch {
+      runGit(projectRoot, ['init']);
+    }
+    info = inspectGitRepo(projectRoot);
+  }
+  ensureGitExclude(projectRoot);
+  if (info.isGitRepo && !info.headCommit) {
+    try {
+      runGit(projectRoot, ['commit', '--allow-empty', '-m', 'chore: initial commit']);
+    } catch {
+      runGit(projectRoot, [
+        '-c',
+        'user.name=Swarm it',
+        '-c',
+        'user.email=swarm-it@local',
+        'commit',
+        '--allow-empty',
+        '-m',
+        'chore: initial commit',
+      ]);
+    }
+    info = inspectGitRepo(projectRoot);
+  }
+  return info;
+}
+
 function toSafeWorktreeSlug(memberName) {
   const raw = String(memberName || 'member').trim().toLowerCase();
   if (/^[a-z0-9][a-z0-9_-]{0,31}$/.test(raw)) return raw;

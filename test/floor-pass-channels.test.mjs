@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { SwarmHub } from '../src/hub.mjs';
+import { buildTurnPrompt } from '../src/prompt.mjs';
+import { ensureGitWorktreeReady, inspectGitRepo } from '../src/worktree.mjs';
 
 function makeTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'swarm-it-floor-'));
@@ -288,6 +290,122 @@ test('ordered floor control relays speakers sequentially, board_pass suppresses 
       error: 'Stopped by user',
     });
     assert.equal(hub.store.getSwarmState().floorQueue, null);
+  } finally {
+    await hub.stop();
+    if (prevHome === undefined) delete process.env.SWARM_IT_HOME;
+    else process.env.SWARM_IT_HOME = prevHome;
+    fs.rmSync(tmpBase, { recursive: true, force: true });
+  }
+});
+
+test('cold-lurk folding summarizes old long unmentioned Hall posts while keeping mentions, Quest posts, and recent context full', () => {
+  const longA = `UNMENTIONED_OLD_DETAIL ${'x'.repeat(360)} END_MARKER_OLD`;
+  const longMention = `MENTIONED_DETAIL ${'y'.repeat(360)} END_MARKER_MENTION`;
+  const longQuest = `QUEST_DETAIL ${'z'.repeat(360)} END_MARKER_QUEST`;
+  const longRecent = `RECENT_UNMENTIONED_DETAIL ${'w'.repeat(360)} END_MARKER_RECENT`;
+
+  const deltaPosts = [
+    { id: 1, author: 'sirius', authorEngine: 'codex', mentions: [], visibility: 'public', visibilityTargets: [], body: longA, createdAt: '2026-01-01T00:00:00Z' },
+    { id: 2, author: 'sirius', authorEngine: 'codex', mentions: ['turing'], visibility: 'public', visibilityTargets: [], body: longMention, createdAt: '2026-01-01T00:01:00Z' },
+    { id: 3, author: 'vega', authorEngine: 'agy', mentions: [], visibility: 'public', visibilityTargets: [], taskId: 1, body: longQuest, createdAt: '2026-01-01T00:02:00Z' },
+    { id: 4, author: 'vega', authorEngine: 'agy', mentions: [], visibility: 'public', visibilityTargets: [], body: 'short post 4', createdAt: '2026-01-01T00:03:00Z' },
+    { id: 5, author: 'vega', authorEngine: 'agy', mentions: [], visibility: 'public', visibilityTargets: [], body: longRecent, createdAt: '2026-01-01T00:04:00Z' },
+    { id: 6, author: 'human', authorEngine: 'human', mentions: [], visibility: 'public', visibilityTargets: [], body: 'msg 6', createdAt: '2026-01-01T00:05:00Z' },
+    { id: 7, author: 'human', authorEngine: 'human', mentions: [], visibility: 'public', visibilityTargets: [], body: 'msg 7', createdAt: '2026-01-01T00:06:00Z' },
+    { id: 8, author: 'human', authorEngine: 'human', mentions: [], visibility: 'public', visibilityTargets: [], body: 'msg 8', createdAt: '2026-01-01T00:07:00Z' },
+    { id: 9, author: 'human', authorEngine: 'human', mentions: [], visibility: 'public', visibilityTargets: [], body: 'msg 9', createdAt: '2026-01-01T00:08:00Z' },
+    { id: 10, author: 'human', authorEngine: 'human', mentions: ['turing'], visibility: 'public', visibilityTargets: [], body: '@turing please weigh in', createdAt: '2026-01-01T00:09:00Z' },
+  ];
+
+  const prompt = buildTurnPrompt({
+    member: { name: 'turing', engine: 'codex', model: 'gpt-6.3-astra', role: 'QA', brief: 'QA', lastSeenSharedRev: 1 },
+    swarmState: { swarmName: 'test', leaderMemberId: null, autoDispatchesUsed: 0, maxAutoDispatches: 12 },
+    roster: [],
+    tasks: [],
+    deltaPosts,
+    sharedMemory: { rev: 1, content: '', updatedBy: 'system' },
+    isFirstTurn: false,
+  });
+
+  // Post #1 folded cleanly with board_read pull hint (tail marker stripped!)
+  assert.match(prompt, /\[Folded earlier unmentioned Hall post/);
+  assert.match(prompt, /board_read\(\{ since_id: 0, limit: 3 \}\)/);
+  assert.doesNotMatch(prompt, /END_MARKER_OLD/);
+
+  // Direct mention (#2), Quest post (#3), and recent window post (#5) all remain FULL
+  assert.match(prompt, /END_MARKER_MENTION/);
+  assert.match(prompt, /END_MARKER_QUEST/);
+  assert.match(prompt, /END_MARKER_RECENT/);
+});
+
+test('multi-model Git worktree discipline: ensureGitWorktreeReady, POST /api/worktrees/isolate, and auto-worktree on MCP member_add', async () => {
+  const tmpBase = makeTempDir();
+  const prevHome = process.env.SWARM_IT_HOME;
+  process.env.SWARM_IT_HOME = path.join(tmpBase, 'home');
+  const dir = path.join(tmpBase, 'non-git-proj');
+  fs.mkdirSync(dir, { recursive: true });
+
+  const mockRunner = async ({ member }) => ({ ok: true, reply: `ok @${member.name}`, sessionId: `s-${member.name}` });
+  const hub = new SwarmHub(dir, {
+    port: 0,
+    customRunners: { agy: mockRunner, codex: mockRunner },
+    leaderMemberId: null,
+    swarmName: 'wt-isolate-test',
+  });
+
+  try {
+    await hub.start();
+    // Start with 2 writable inherit peers in a non-Git folder
+    hub.store.addMember({ name: 'sirius', engine: 'codex', role: 'Dev A', brief: 'A', workspaceMode: 'inherit' });
+    hub.store.addMember({ name: 'vega', engine: 'agy', role: 'Dev B', brief: 'B', workspaceMode: 'inherit' });
+    assert.equal(inspectGitRepo(dir).isGitRepo, false);
+
+    // 1-click isolate with initGit=true initializes Git + initial commit and moves both peers into worktrees
+    const isoRes = await fetch(`${hub.url}/api/worktrees/isolate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ initGit: true }),
+    });
+    assert.equal(isoRes.status, 200);
+    const isoData = await isoRes.json();
+    assert.equal(isoData.ok, true);
+    assert.equal(isoData.git.isGitRepo, true);
+    assert.equal(isoData.git.hasCommits, true);
+    assert.equal(isoData.isolated.length, 2);
+
+    const mA = hub.store.getMember('sirius', { includeToken: true });
+    const mB = hub.store.getMember('vega');
+    assert.equal(mA.workspaceMode, 'worktree');
+    assert.equal(mB.workspaceMode, 'worktree');
+    assert.notEqual(mA.workspacePath, mB.workspacePath);
+    assert.ok(mA.branchName && mB.branchName);
+
+    // Repeat call is a clean no-op
+    const isoRes2 = await fetch(`${hub.url}/api/worktrees/isolate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ initGit: false }),
+    });
+    assert.equal(isoRes2.status, 200);
+    assert.equal((await isoRes2.json()).isolated.length, 0);
+
+    // ensureGitWorktreeReady on another fresh dir creates an initial commit directly
+    const dir2 = path.join(tmpBase, 'fresh-git-dir');
+    fs.mkdirSync(dir2, { recursive: true });
+    const info2 = ensureGitWorktreeReady(dir2);
+    assert.equal(info2.isGitRepo, true);
+    assert.ok(info2.headCommit);
+
+    // Adding a new writable member on top of an existing inherit writer via MCP `member_add` auto-uses worktree
+    hub.store.addMember({ name: 'lead-inherit', engine: 'codex', role: 'Lead', brief: 'Lead', workspaceMode: 'inherit' });
+    const autoWtRes = await callMcp(hub.url, mA.token, 'member_add', {
+      name: 'turing',
+      engine: 'agy',
+      brief: 'Auto-isolated writer',
+      wake: false,
+    });
+    assert.equal(autoWtRes.isError, false);
+    assert.equal(autoWtRes.data.member.workspaceMode, 'worktree');
   } finally {
     await hub.stop();
     if (prevHome === undefined) delete process.env.SWARM_IT_HOME;
