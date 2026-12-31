@@ -381,6 +381,47 @@ test('end-to-end visibility isolation across prompt, auto_reply, MCP board_read/
     assert.equal(freshFork.data.member.contextUsed, 0);
     assert.equal(freshFork.data.member.compactCount, 0);
     assert.ok(freshFork.data.member.name && freshFork.data.member.name !== 'codex-lead');
+
+    // 9. Leaderless Peer Mode intuitive auto-wake:
+    // - `public` without @mention wakes all ready members (no need to type @all)
+    // - `except` without @mention wakes all non-hidden ready members
+    // - `public` WITH @mention wakes ONLY the mentioned member while staying visible to all
+    hub.dispatcher.setLeader(null);
+    hub.dispatcher.pauseMember(autoAdd.data.member.name);
+    hub.dispatcher.pauseMember(freshFork.data.member.name);
+    const peerPub = await fetch(`${hub.url}/api/board`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ visibility: 'public', body: '平权圆桌开会，大家一起聊聊方案' }),
+    });
+    assert.equal(peerPub.status, 201);
+    const peerPubData = await peerPub.json();
+    assert.deepEqual(peerPubData.wokeMembers.sort(), ['codex-lead', 'gemini-dev', 'gemini-rev']);
+
+    const peerExcept = await fetch(`${hub.url}/api/board`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        visibility: 'except',
+        hiddenFrom: ['gemini-dev'],
+        body: '背着 dev 讨论一下方案',
+      }),
+    });
+    assert.equal(peerExcept.status, 201);
+    const peerExceptData = await peerExcept.json();
+    assert.deepEqual(peerExceptData.wokeMembers.sort(), ['codex-lead', 'gemini-rev']);
+
+    const peerSingle = await fetch(`${hub.url}/api/board`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        visibility: 'public',
+        body: '@gemini-rev 公屏点名你先说，其余人旁听即可',
+      }),
+    });
+    assert.equal(peerSingle.status, 201);
+    const peerSingleData = await peerSingle.json();
+    assert.deepEqual(peerSingleData.wokeMembers, ['gemini-rev']);
   } finally {
     await hub.stop();
     if (prevHome === undefined) delete process.env.SWARM_IT_HOME;

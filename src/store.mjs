@@ -2287,7 +2287,8 @@ export class SwarmStore {
 
         // Unmentioned human posts (ignoring invisible names merely referenced in prose):
         // - In `only` (DM / private group): auto-wake all non-paused target members in that scope.
-        // - In `public` or `except`: auto-route to active Leader if visible and not paused.
+        // - In `public` or `except`: auto-route to active Leader if visible and not paused;
+        //   in Leaderless Peer Mode (or when Leader is hidden by `except`), auto-wake all non-paused visible members!
         if (isHuman && targetNames.size === 0 && effectiveMentions.length === 0) {
           if (scope.visibility === 'only') {
             for (const tName of scope.visibilityTargets) {
@@ -2296,11 +2297,19 @@ export class SwarmStore {
             }
           } else {
             const leaderId = this.getMeta('leader_member_id', '');
-            if (leaderId) {
-              const hit = activeRows.find(
-                (r) => r.name === leaderId && r.status !== 'paused' && canMemberSeePost(r.name, createdPost)
-              );
-              if (hit) targetNames.add(hit.name);
+            const leaderHit = leaderId
+              ? activeRows.find(
+                  (r) => r.name === leaderId && r.status !== 'paused' && canMemberSeePost(r.name, createdPost)
+                )
+              : null;
+            if (leaderHit) {
+              targetNames.add(leaderHit.name);
+            } else {
+              for (const row of activeRows) {
+                if (row.status !== 'paused' && canMemberSeePost(row.name, createdPost)) {
+                  targetNames.add(row.name);
+                }
+              }
             }
           }
         }

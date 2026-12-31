@@ -240,6 +240,17 @@
               </button>
             </div>
 
+            <div class="rail-leader-box">
+              <label
+                class="rail-control-row"
+                data-i18n-title="leaderTitle"
+                title="Choose Codex Leader, AGY Leader, or Leaderless Peer mode"
+              >
+                <span data-i18n="leaderLabel">Leader</span>
+                <select id="leader-select"></select>
+              </label>
+            </div>
+
             <div class="rail-section-head">
               <span data-i18n="teamRoster">Team Roster</span>
               <span id="roster-count" class="muted">0/8</span>
@@ -257,15 +268,7 @@
             <div id="roster-list" class="roster-list"></div>
 
             <div class="rail-footer">
-              <label
-                class="rail-control-row"
-                data-i18n-title="leaderTitle"
-                title="Choose Codex Leader, AGY Leader, or Leaderless Peer mode"
-              >
-                <span data-i18n="leaderLabel">Leader</span>
-                <select id="leader-select"></select>
-              </label>
-              <div class="rail-control-row" style="padding-top:2px">
+              <div class="rail-control-row">
                 <span id="git-badge" class="tiny muted" style="font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
                 <span id="post-count" class="tiny muted" style="white-space:nowrap">0 posts</span>
               </div>
@@ -768,7 +771,7 @@
           <div class="form-grid">
             <label>
               <span data-i18n="fieldName">Member Name</span>
-              <input id="e-name" required data-i18n-placeholder="namePlaceholder" placeholder="e.g. codex-lead, 前端Gemini" maxlength="32" />
+              <input id="e-name" required data-i18n-placeholder="namePlaceholder" placeholder="e.g. sirius, solaris" maxlength="32" />
             </label>
             <label>
               <span data-i18n="fieldEngine">Engine</span>
@@ -915,6 +918,7 @@
       </div>
     </div>
 
+    <div id="ctx-ring-tooltip" class="ctx-ring-tooltip hidden" role="tooltip"></div>
     <div id="toast" class="toast hidden"></div>
 
     <script src="/i18n.js"></script>

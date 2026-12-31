@@ -8,6 +8,7 @@ import {
   TEAM_PRESETS,
   normalizeMemberName,
   parseMentionsFromText,
+  pickRandomMemberName,
   resolveTurnReplyScope,
 } from './constants.mjs';
 import { buildSystemInstructions, buildTurnPrompt } from './prompt.mjs';
@@ -178,7 +179,7 @@ export class SwarmDispatcher {
     return this.activeTurns.get(clean)?.turnId ?? null;
   }
 
-  applyPreset(presetName) {
+  applyPreset(presetName, { lang = 'zh' } = {}) {
     const preset = TEAM_PRESETS[presetName];
     if (!preset) {
       throw new Error(
@@ -187,12 +188,31 @@ export class SwarmDispatcher {
     }
     const gitInfo = inspectGitRepo(this.store.paths.projectRoot);
     const canWorktree = gitInfo.isGitRepo && Boolean(gitInfo.headCommit);
+    const takenNames = this.store.listMembers({ includeKilled: true }).map((m) => m.name);
+    const slotToName = new Map();
+    for (const spec of preset.members) {
+      const assigned = pickRandomMemberName(takenNames, { lang });
+      takenNames.push(assigned);
+      slotToName.set(spec.name, assigned);
+    }
+
+    const rewriteBrief = (rawBrief) => {
+      let text = String(rawBrief || '');
+      for (const [slot, actual] of slotToName.entries()) {
+        text = text.replace(new RegExp(`@${slot.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'gi'), `@${actual}`);
+      }
+      return text;
+    };
+
     const added = [];
     for (const spec of preset.members) {
-      if (this.store.getMember(spec.name)) continue;
+      const generatedName = slotToName.get(spec.name);
       const mode = spec.workspace === 'worktree' && canWorktree ? 'worktree' : 'inherit';
       const { member } = this.provisionAndAddMember({
         ...spec,
+        name: generatedName,
+        lang,
+        brief: rewriteBrief(spec.brief),
         workspaceMode: mode,
         createdBy: 'human',
         wakeImmediately: false,
@@ -201,7 +221,8 @@ export class SwarmDispatcher {
       added.push(member);
     }
     if (preset.leader !== undefined) {
-      this.store.setLeader(preset.leader, { announce: false });
+      const mappedLeader = preset.leader ? slotToName.get(preset.leader) || preset.leader : null;
+      this.store.setLeader(mappedLeader, { announce: false });
     }
     return added;
   }

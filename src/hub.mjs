@@ -643,7 +643,7 @@ export class SwarmHub {
     if (method === 'POST' && pathname === '/api/preset') {
       this._requireHuman(identity);
       const body = await readJsonBody(req);
-      const added = this.dispatcher.applyPreset(body.preset || 'peers');
+      const added = this.dispatcher.applyPreset(body.preset || 'peers', { lang: body.lang || 'zh' });
       sendJson(res, 200, {
         added,
         swarm: this.store.getSwarmState(),

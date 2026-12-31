@@ -59,17 +59,22 @@ test('v2.3 member rename, role switching, AI self-management via MCP, and tunabl
     const { url } = await hub.start();
     const human = new SwarmClient({ url });
 
-    // Default peer preset has NO leader!
+    // Default peer preset has NO leader and uses randomized themed names!
     await human.request('POST', '/api/preset', {});
     let st = await human.getState();
     assert.equal(st.swarm.leaderMemberId, null);
     assert.equal(st.members.length, 2);
+    const agyPeer = st.members.find((m) => m.engine === 'agy');
+    const codexPeer = st.members.find((m) => m.engine === 'codex');
+    assert.ok(agyPeer && codexPeer);
+    assert.notEqual(agyPeer.name, 'gemini-dev');
+    assert.notEqual(codexPeer.name, 'codex-dev');
 
-    // Seed a task owned by gemini-dev and elect gemini-dev as leader temporarily to test FK/leader rename preservation
-    await human.createTask({ title: 'Design schema', owner: 'gemini-dev' });
-    await human.updateSwarm({ leaderMemberId: 'gemini-dev' });
+    // Seed a task owned by agyPeer and elect agyPeer as leader temporarily to test FK/leader rename preservation
+    await human.createTask({ title: 'Design schema', owner: agyPeer.name });
+    await human.updateSwarm({ leaderMemberId: agyPeer.name });
 
-    const codexToken = hub.store.getMember('codex-dev', { includeToken: true }).token;
+    const codexToken = hub.store.getMember(codexPeer.name, { includeToken: true }).token;
 
     // 1. AI spawns a new specialist via MCP
     const addRes = await postMcp(url, codexToken, {
@@ -83,7 +88,7 @@ test('v2.3 member rename, role switching, AI self-management via MCP, and tunabl
     });
     assert.equal(addRes.json.result.isError, undefined);
 
-    // 2. AI renames @gemini-dev -> @chief-arch and switches its role identity via MCP!
+    // 2. AI renames agyPeer -> @chief-arch and switches its role identity via MCP!
     const updRes = await postMcp(url, codexToken, {
       jsonrpc: '2.0',
       id: 2,
@@ -91,7 +96,7 @@ test('v2.3 member rename, role switching, AI self-management via MCP, and tunabl
       params: {
         name: 'member_update',
         arguments: {
-          name: 'gemini-dev',
+          name: agyPeer.name,
           new_name: 'chief-arch',
           role: 'System Architect',
           brief: 'Own architecture',
@@ -149,7 +154,7 @@ test('v2.3 member rename, role switching, AI self-management via MCP, and tunabl
     // CLI `set max-turns 42` + `rename` + `role`
     await runCli(['set', 'max-turns', '42'], { cwd: dir, envExtra: { SWARM_IT_HOME: regHome } });
     assert.equal(hub.store.getSwarmState().maxAutoDispatches, 42);
-    await runCli(['rename', 'codex-dev', 'gpt-eng'], { cwd: dir, envExtra: { SWARM_IT_HOME: regHome } });
+    await runCli(['rename', codexPeer.name, 'gpt-eng'], { cwd: dir, envExtra: { SWARM_IT_HOME: regHome } });
     assert.ok(hub.store.getMember('gpt-eng'));
     await runCli(['role', 'gpt-eng', 'Backend Lead', '-ro'], { cwd: dir, envExtra: { SWARM_IT_HOME: regHome } });
     assert.equal(hub.store.getMember('gpt-eng').role, 'Backend Lead');
@@ -238,7 +243,7 @@ test('v2.3 default peer mode vs Codex & AGY project discovery/import (original A
     assert.equal(freshState.swarm.leaderMemberId, null);
     assert.equal(freshState.members.length, 0);
 
-    // 3. Imported from Codex -> @codex-lead is default Leader with native sessionId attached!
+    // 3. Imported from Codex -> randomized Codex member is default Leader with native sessionId attached!
     const codexImp = await hostClient.importProject({
       projectPath: codexProj,
       importFrom: 'codex',
@@ -246,11 +251,13 @@ test('v2.3 default peer mode vs Codex & AGY project discovery/import (original A
       importTitle: 'Codex Session',
     });
     const codexState = await new SwarmClient({ url: codexImp.project.url }).getState();
-    assert.equal(codexState.swarm.leaderMemberId, 'codex-lead');
-    assert.equal(codexState.members.find((m) => m.name === 'codex-lead')?.sessionId, 'codex-sess-1234');
-    assert.ok(codexState.members.some((m) => m.engine === 'agy'));
+    const codexLeader = codexState.members.find((m) => m.name === codexState.swarm.leaderMemberId);
+    assert.ok(codexLeader && codexLeader.engine === 'codex');
+    assert.notEqual(codexLeader.name, 'codex-lead');
+    assert.equal(codexLeader.sessionId, 'codex-sess-1234');
+    assert.ok(codexState.members.some((m) => m.engine === 'agy' && m.name !== 'gemini-dev'));
 
-    // 4. Imported from AGY -> @agy-lead is default Leader with native conversation_id attached!
+    // 4. Imported from AGY -> randomized AGY member is default Leader with native conversation_id attached!
     const agyImp = await hostClient.importProject({
       projectPath: agyProj,
       importFrom: 'agy',
@@ -258,9 +265,11 @@ test('v2.3 default peer mode vs Codex & AGY project discovery/import (original A
       importTitle: 'Build AGY Feature',
     });
     const agyState = await new SwarmClient({ url: agyImp.project.url }).getState();
-    assert.equal(agyState.swarm.leaderMemberId, 'agy-lead');
-    assert.equal(agyState.members.find((m) => m.name === 'agy-lead')?.sessionId, 'agy-conv-5678');
-    assert.ok(agyState.members.some((m) => m.engine === 'codex'));
+    const agyLeader = agyState.members.find((m) => m.name === agyState.swarm.leaderMemberId);
+    assert.ok(agyLeader && agyLeader.engine === 'agy');
+    assert.notEqual(agyLeader.name, 'agy-lead');
+    assert.equal(agyLeader.sessionId, 'agy-conv-5678');
+    assert.ok(agyState.members.some((m) => m.engine === 'codex' && m.name !== 'codex-dev'));
 
     // Cleanly stop all spawned Hubs
     for (const r of [freshRes, codexImp, agyImp]) {

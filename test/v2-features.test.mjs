@@ -55,51 +55,61 @@ test('v2 Streamable HTTP MCP, atomic Task Board claims, leader hot-switch, hot m
     const { url } = await hub.start();
     const human = new SwarmClient({ url });
 
-    // Apply Codex Lead preset
+    // Apply Codex Lead preset -> should assign randomized themed names (never hardcoded codex-lead/gemini-dev)
     await human.request('POST', '/api/preset', { preset: 'codex-lead' });
     let st = await human.getState();
-    assert.equal(st.swarm.leaderMemberId, 'codex-lead');
-    assert.ok(st.members.some((m) => m.name === 'codex-lead' && m.engine === 'codex'));
-    assert.ok(st.members.some((m) => m.name === 'gemini-dev' && m.engine === 'agy'));
+    assert.equal(st.members.length, 3);
+    const leadMember = st.members.find((m) => m.name === st.swarm.leaderMemberId);
+    const agyMember = st.members.find((m) => m.engine === 'agy');
+    const codexPeer = st.members.find((m) => m.engine === 'codex' && m.name !== leadMember?.name);
+    assert.ok(leadMember && leadMember.engine === 'codex');
+    assert.ok(agyMember);
+    assert.ok(codexPeer);
+    assert.notEqual(leadMember.name, 'codex-lead');
+    assert.notEqual(agyMember.name, 'gemini-dev');
+    assert.notEqual(codexPeer.name, 'codex-dev');
 
-    // Human message with NO @mention auto-routes to active Leader (@codex-lead)
+    // Human message with NO @mention auto-routes to active Leader
     const { wokeMembers } = await human.postBoard({ body: 'Plan the sprint please.' });
-    assert.deepEqual(wokeMembers, ['codex-lead']);
+    assert.deepEqual(wokeMembers, [leadMember.name]);
 
     await waitFor(async () => {
       const s = await human.getState();
-      const lead = s.members.find((m) => m.name === 'codex-lead');
+      const lead = s.members.find((m) => m.name === leadMember.name);
       return lead.totalTurns === 1 && lead.status === 'waiting';
     });
 
-    // Hot-switch Leader to @gemini-dev (AGY) -> native session IDs retained!
-    await human.updateSwarm({ leaderMemberId: 'gemini-dev' });
+    // Hot-switch Leader to AGY member -> native session IDs retained!
+    await human.updateSwarm({ leaderMemberId: agyMember.name });
     st = await human.getState();
-    assert.equal(st.swarm.leaderMemberId, 'gemini-dev');
-    assert.equal(st.members.find((m) => m.name === 'codex-lead').sessionId, 'codex-thread-codex-lead');
+    assert.equal(st.swarm.leaderMemberId, agyMember.name);
+    assert.equal(
+      st.members.find((m) => m.name === leadMember.name).sessionId,
+      `codex-thread-${leadMember.name}`
+    );
 
     // Switch to Leaderless Peer Mode (null)
     await human.updateSwarm({ leaderMemberId: null });
     st = await human.getState();
     assert.equal(st.swarm.leaderMemberId, null);
 
-    // Hot-swap model on @codex-lead without losing sessionId
-    const swapped = await human.updateMember('codex-lead', { model: 'gpt-6.2-luna', effort: 'low' });
+    // Hot-swap model on leadMember without losing sessionId
+    const swapped = await human.updateMember(leadMember.name, { model: 'gpt-6.2-luna', effort: 'low' });
     assert.equal(swapped.member.model, 'gpt-6.2-luna');
-    assert.equal(swapped.member.sessionId, 'codex-thread-codex-lead');
+    assert.equal(swapped.member.sessionId, `codex-thread-${leadMember.name}`);
 
-    // Fork @codex-lead into @codex-specialist
-    const forked = await human.forkMember('codex-lead', {
+    // Fork leadMember into @codex-specialist
+    const forked = await human.forkMember(leadMember.name, {
       name: 'codex-specialist',
       brief: 'Handle benchmarks',
       wakeImmediately: false,
     });
-    assert.equal(forked.member.forkedFrom, 'codex-lead');
+    assert.equal(forked.member.forkedFrom, leadMember.name);
     assert.equal(forked.member.engine, 'codex');
 
-    // Test Streamable HTTP MCP `/mcp/:token` directly for @gemini-dev & @codex-dev
-    const gToken = hub.store.getMember('gemini-dev', { includeToken: true }).token;
-    const cToken = hub.store.getMember('codex-dev', { includeToken: true }).token;
+    // Test Streamable HTTP MCP `/mcp/:token` directly for AGY & Codex teammates
+    const gToken = hub.store.getMember(agyMember.name, { includeToken: true }).token;
+    const cToken = hub.store.getMember(codexPeer.name, { includeToken: true }).token;
 
     const initRes = await postMcp(url, gToken, {
       jsonrpc: '2.0',

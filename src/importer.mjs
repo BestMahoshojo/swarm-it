@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_EFFORTS, DEFAULT_MODELS } from './constants.mjs';
+import { DEFAULT_EFFORTS, DEFAULT_MODELS, pickRandomMemberName } from './constants.mjs';
 import { findRunningProject } from './registry.mjs';
 import { inspectGitRepo } from './worktree.mjs';
 
@@ -293,18 +293,20 @@ export function discoverImportableProjects(options = {}) {
  * - Original AI engine becomes the default Leader (inheriting native sessionId when provided)
  * - Companion peer engine is added alongside it so mixed-engine collaboration works immediately
  */
-export function configureImportedSwarm(hub, { source, sessionId = null, title = '' } = {}) {
+export function configureImportedSwarm(hub, { source, sessionId = null, title = '', lang = 'zh' } = {}) {
   const src = String(source || '').toLowerCase();
   if (src !== 'codex' && src !== 'agy') {
     throw new Error(`Invalid import source "${source}". Expected "codex" or "agy".`);
   }
 
   const existingMembers = hub.store.listMembers({ includeKilled: false });
+  const allExistingNames = hub.store.listMembers({ includeKilled: true }).map((m) => m.name);
   const gitInfo = inspectGitRepo(hub.projectRoot);
   const peerWs = gitInfo.isGitRepo && gitInfo.headCommit ? 'worktree' : 'inherit';
 
-  const leaderName = src === 'codex' ? 'codex-lead' : 'agy-lead';
-  const peerName = src === 'codex' ? 'gemini-dev' : 'codex-dev';
+  const leaderName = pickRandomMemberName(allExistingNames, { lang });
+  allExistingNames.push(leaderName);
+  const peerName = pickRandomMemberName(allExistingNames, { lang });
   const peerEngine = src === 'codex' ? 'agy' : 'codex';
 
   let attachedSessionId = null;
@@ -314,14 +316,15 @@ export function configureImportedSwarm(hub, { source, sessionId = null, title = 
     // Provision original AI as Leader (optionally inheriting its native sessionId!)
     const { member: leadMember } = hub.dispatcher.provisionAndAddMember({
       name: leaderName,
+      lang,
       engine: src,
       model: DEFAULT_MODELS[src],
       effort: DEFAULT_EFFORTS[src],
       role: src === 'codex' ? 'Codex Original Leader' : 'AGY Original Leader',
       brief:
         src === 'codex'
-          ? 'Imported from an existing Codex project/session as default Swarm Leader. Continue project context seamlessly, coordinate tasks with @gemini-dev (or spawn/modify specialists as needed), and maintain shared memory.'
-          : 'Imported from an existing Antigravity (AGY) project/session as default Swarm Leader. Continue project context seamlessly, coordinate tasks with @codex-dev (or spawn/modify specialists as needed), and maintain shared memory.',
+          ? `Imported from an existing Codex project/session as default Swarm Leader. Continue project context seamlessly, coordinate tasks with @${peerName} (or spawn/modify specialists as needed), and maintain shared memory.`
+          : `Imported from an existing Antigravity (AGY) project/session as default Swarm Leader. Continue project context seamlessly, coordinate tasks with @${peerName} (or spawn/modify specialists as needed), and maintain shared memory.`,
       workspaceMode: 'inherit',
       readonly: false,
       createdBy: 'human',
@@ -335,6 +338,7 @@ export function configureImportedSwarm(hub, { source, sessionId = null, title = 
 
     hub.dispatcher.provisionAndAddMember({
       name: peerName,
+      lang,
       engine: peerEngine,
       model: DEFAULT_MODELS[peerEngine],
       effort: DEFAULT_EFFORTS[peerEngine],
@@ -351,13 +355,11 @@ export function configureImportedSwarm(hub, { source, sessionId = null, title = 
     electedLeader = leaderName;
   } else {
     // Existing Swarm DB on that project: elect matching engine's member, or provision the original AI if absent
-    let match =
-      existingMembers.find((m) => m.name === leaderName) ||
-      existingMembers.find((m) => m.engine === src);
+    let match = existingMembers.find((m) => m.engine === src);
     if (!match) {
-      const candidateName = hub.store.getMember(leaderName) ? `${src}-orig` : leaderName;
       const added = hub.dispatcher.provisionAndAddMember({
-        name: candidateName,
+        name: leaderName,
+        lang,
         engine: src,
         model: DEFAULT_MODELS[src],
         effort: DEFAULT_EFFORTS[src],

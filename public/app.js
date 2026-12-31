@@ -1012,6 +1012,83 @@ function clearPendingDanger() {
   }
 }
 
+function formatEffortLabel(effort) {
+  const key = String(effort || '').trim().toLowerCase();
+  if (key === 'low') return t('effortLow');
+  if (key === 'medium' || key === 'med') return t('effortMedium');
+  if (key === 'xhigh' || key === 'max') return t('effortXhigh');
+  if (key === 'high') return t('effortHigh');
+  return key || '';
+}
+
+function renderContextRingHtml({ pct, used, size, compacts, isDanger, isWarn }) {
+  const r = 6.2;
+  const circ = 2 * Math.PI * r;
+  const clamped = pct != null && size > 0 ? Math.max(0, Math.min(100, pct)) : 0;
+  const dashOffset = circ * (1 - clamped / 100);
+  const stateClass = isDanger ? ' danger' : isWarn ? ' warn' : '';
+  return `
+    <span
+      class="ctx-ring-wrap${stateClass}"
+      tabindex="0"
+      data-ctx-pct="${pct != null && size > 0 ? clamped : ''}"
+      data-ctx-used="${Number(used || 0)}"
+      data-ctx-size="${Number(size || 0)}"
+      data-ctx-compacts="${Number(compacts || 0)}"
+      aria-label="${escapeHtml(t('ctxTipTitle'))}"
+    >
+      <svg class="ctx-ring-svg" viewBox="0 0 18 18" width="14" height="14" aria-hidden="true">
+        <circle class="ctx-ring-track" cx="9" cy="9" r="${r}" />
+        <circle
+          class="ctx-ring-fill"
+          cx="9"
+          cy="9"
+          r="${r}"
+          stroke-dasharray="${circ.toFixed(2)}"
+          stroke-dashoffset="${dashOffset.toFixed(2)}"
+        />
+      </svg>
+    </span>
+  `;
+}
+
+function showContextRingTooltip(anchorEl) {
+  const tip = $('ctx-ring-tooltip');
+  if (!tip || !anchorEl) return;
+  const rawPct = anchorEl.dataset.ctxPct;
+  const used = Number(anchorEl.dataset.ctxUsed || 0);
+  const size = Number(anchorEl.dataset.ctxSize || 0);
+  const compacts = Number(anchorEl.dataset.ctxCompacts || 0);
+
+  const lines = [`<div class="ctx-tip-title">${escapeHtml(t('ctxTipTitle'))}</div>`];
+  if (size > 0 && rawPct !== '') {
+    const pct = Math.max(0, Math.min(100, Number(rawPct)));
+    lines.push(`<div class="ctx-tip-main">${escapeHtml(t('ctxTipUsed', { pct, rem: Math.max(0, 100 - pct) }))}</div>`);
+    lines.push(`<div class="ctx-tip-sub">${escapeHtml(t('ctxTipTokens', { used: fmtTokens(used), size: fmtTokens(size) }))}</div>`);
+  } else {
+    lines.push(`<div class="ctx-tip-main">${escapeHtml(t('ctxTipPending'))}</div>`);
+  }
+  if (compacts > 0) {
+    lines.push(`<div class="ctx-tip-sub">${escapeHtml(t('ctxTipCompacts', { n: compacts }))}</div>`);
+  }
+  tip.innerHTML = lines.join('');
+  tip.classList.remove('hidden');
+
+  const rect = anchorEl.getBoundingClientRect();
+  const tipRect = tip.getBoundingClientRect();
+  const margin = 8;
+  let left = rect.left + rect.width / 2 - tipRect.width / 2;
+  left = Math.max(margin, Math.min(window.innerWidth - tipRect.width - margin, left));
+  let top = rect.top - tipRect.height - 8;
+  if (top < margin) top = rect.bottom + 8;
+  tip.style.left = `${Math.round(left)}px`;
+  tip.style.top = `${Math.round(top)}px`;
+}
+
+function hideContextRingTooltip() {
+  $('ctx-ring-tooltip')?.classList.add('hidden');
+}
+
 function renderRoster() {
   const activeCount = state.members.filter((m) => m.status !== 'killed').length;
   $('roster-count').textContent = `${activeCount}/${state.swarm?.maxMembers ?? 8}`;
@@ -1058,14 +1135,10 @@ function renderRoster() {
         : m.status === 'paused'
           ? t('statusPaused')
           : t('statusWaiting');
+    const effortTag = formatEffortLabel(m.effort);
     const metaParts = [m.model];
-    if (ctxPct != null && ctxSize > 0) {
-      metaParts.push(
-        t('ctxDetail', { pct: ctxPct, used: fmtTokens(ctxUsed), size: fmtTokens(ctxSize) })
-      );
-    }
-    if (compactCount > 0) {
-      metaParts.push(t('ctxCompacts', { n: compactCount }));
+    if (effortTag) {
+      metaParts.push(effortTag);
     }
     if (m.workspaceMode === 'worktree') {
       metaParts.push('worktree');
@@ -1076,11 +1149,16 @@ function renderRoster() {
     if (policyTag) {
       metaParts.push(policyTag);
     }
-    const ctxBarClass = ctxPct != null && ctxPct >= 85 ? 'danger' : ctxPct != null && ctxPct >= 65 ? 'warn' : '';
-    const ctxBarHtml =
-      ctxPct != null && ctxSize > 0
-        ? `<div class="ctx-bar" title="${escapeHtml(`${fmtTokens(ctxUsed)} / ${fmtTokens(ctxSize)} (${ctxPct}%)`)}"><div class="ctx-fill ${ctxBarClass}" style="width:${Math.max(2, Math.min(100, ctxPct))}%"></div></div>`
-        : '';
+    const ringDanger = isRepeatAlert || (ctxPct != null && ctxPct >= warnPct);
+    const ringWarn = !ringDanger && ctxPct != null && ctxPct >= Math.max(50, warnPct - 15);
+    const ctxRingHtml = renderContextRingHtml({
+      pct: ctxPct,
+      used: ctxUsed,
+      size: ctxSize,
+      compacts: compactCount,
+      isDanger: ringDanger,
+      isWarn: ringWarn,
+    });
     const ctxAlertText = isRepeatAlert
       ? t('ctxAlertRepeat', { n: compactCount, pct: ctxPct })
       : t('ctxAlertHigh', { pct: ctxPct });
@@ -1107,6 +1185,7 @@ function renderRoster() {
         <span class="pill pill-xs pill-${escapeHtml(m.engine)}">${escapeHtml(engineLabel(m.engine))}</span>
       </div>
       <div class="member-meta">
+        ${ctxRingHtml}
         ${metaParts.map((part) => `<span>${escapeHtml(part)}</span>`).join('<span>·</span>')}
         ${
           historyList.length > 0
@@ -1114,7 +1193,6 @@ function renderRoster() {
             : ''
         }
       </div>
-      ${ctxBarHtml}
       ${ctxAlertHtml}
       <div class="member-role-line">${escapeHtml(m.role)}${m.forkedFrom ? ` · ${escapeHtml(t('forkedFrom', { src: m.forkedFrom }))}` : ''}</div>
       ${m.status === 'active' && liveActivity ? `<div class="member-activity">${escapeHtml(liveActivity)}</div>` : ''}
@@ -3226,13 +3304,30 @@ $('preset-bar').addEventListener('click', async (e) => {
   const btn = e.target.closest('[data-preset]');
   if (!btn) return;
   try {
-    await api('POST', '/api/preset', { preset: btn.dataset.preset });
+    await api('POST', '/api/preset', { preset: btn.dataset.preset, lang: state.lang });
     await bootstrap();
     showToast(t('toastPresetApplied', { preset: btn.dataset.preset }));
   } catch (err) {
     showToast(err.message);
   }
 });
+
+$('roster-list').addEventListener('mouseover', (e) => {
+  const ring = e.target.closest('.ctx-ring-wrap');
+  if (ring) showContextRingTooltip(ring);
+});
+$('roster-list').addEventListener('mouseout', (e) => {
+  const ring = e.target.closest('.ctx-ring-wrap');
+  if (ring && !ring.contains(e.relatedTarget)) hideContextRingTooltip();
+});
+$('roster-list').addEventListener('focusin', (e) => {
+  const ring = e.target.closest('.ctx-ring-wrap');
+  if (ring) showContextRingTooltip(ring);
+});
+$('roster-list').addEventListener('focusout', (e) => {
+  if (e.target.closest('.ctx-ring-wrap')) hideContextRingTooltip();
+});
+$('roster-list').addEventListener('scroll', hideContextRingTooltip, { passive: true });
 
 $('roster-list').addEventListener('click', async (e) => {
   const btn = e.target.closest('[data-act]');
