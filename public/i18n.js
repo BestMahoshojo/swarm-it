@@ -402,6 +402,12 @@ window.SWARM_I18N = {
     inheritWarnBusy: 'Isolating...',
     toastIsolatedWorktrees: 'Isolated {n} member(s) into Git worktrees',
     toastAlreadyIsolated: 'All parallel writers are already isolated',
+    sharedDocMemory: 'Shared Memory',
+    sharedDocCharter: 'SWARM.md Rules',
+    charterNotCreated: 'No SWARM.md yet (using built-in council & Git discipline)',
+    charterCreateBtn: 'Create SWARM.md',
+    charterEmptyHint: 'Create a project-level `SWARM.md` (like `AGENTS.md`) to define custom architecture, coding, Git, and collaboration rules loaded automatically by all Codex & Gemini members.',
+    toastCharterSaved: 'Saved project rules ({path})',
   },
 
   zh: {
@@ -804,5 +810,11 @@ window.SWARM_I18N = {
     inheritWarnBusy: '隔离中...',
     toastIsolatedWorktrees: '已按多模型并行规范为 {n} 位成员切入独立 Git worktree',
     toastAlreadyIsolated: '并行写作者已完成隔离',
+    sharedDocMemory: '共享记忆',
+    sharedDocCharter: '项目规范 SWARM.md',
+    charterNotCreated: '未创建 SWARM.md（当前使用内置协作与 Git 规范）',
+    charterCreateBtn: '创建 SWARM.md',
+    charterEmptyHint: '类似 `AGENTS.md`，你可以在项目根目录维护一份 `SWARM.md`，写明项目架构约束、代码风格与协作规范，Codex 与 Gemini 成员会自动加载并在保存后热生效。',
+    toastCharterSaved: '已保存项目规范（{path}）',
   },
 };

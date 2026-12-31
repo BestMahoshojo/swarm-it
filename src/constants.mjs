@@ -6,6 +6,7 @@ export const RUNTIME_FILE_NAME = 'runtime.json';
 export const MEMORY_DIR_NAME = 'memory';
 export const PRIVATE_MEMORY_DIR_NAME = 'private';
 export const SHARED_MEMORY_FILE_NAME = 'shared.md';
+export const CHARTER_FILE_NAME = 'SWARM.md';
 export const LOGS_DIR_NAME = 'logs';
 export const WORKTREES_DIR_NAME = 'worktrees';
 export const ATTACHMENTS_DIR_NAME = 'attachments';
@@ -443,11 +444,31 @@ export function getStatePaths(projectRoot) {
     memoryDir,
     sharedMemoryPath: path.join(memoryDir, SHARED_MEMORY_FILE_NAME),
     privateMemoryDir,
+    charterRootPath: path.join(projectRoot, CHARTER_FILE_NAME),
+    charterStatePath: path.join(stateDir, CHARTER_FILE_NAME),
     logsDir: path.join(stateDir, LOGS_DIR_NAME),
     worktreesDir: path.join(stateDir, WORKTREES_DIR_NAME),
     attachmentsDir: path.join(stateDir, ATTACHMENTS_DIR_NAME),
   };
 }
+
+export const DEFAULT_SWARM_CHARTER_TEMPLATE = `# SWARM.md — Project Rules & Collaboration Charter
+
+> Project-specific conventions automatically loaded by every AI member (Codex & Gemini) on this Swarm. Edit freely like \`AGENTS.md\`.
+
+## Project Conventions
+- Tech stack, directory structure, and key invariants:
+  - (Add project-specific rules here)
+
+## Git & Parallel Coding Rules
+- Use isolated \`worktree\` branches when multiple writers edit code in parallel; never push directly to remote unless explicitly requested.
+- Keep commits small and scoped to one Quest; run tests before \`task_submit\`.
+- Never revert or overwrite uncommitted changes from teammates or the human.
+
+## Verification & Quality Bar
+- Run the project test / lint command before marking any Quest complete.
+- Report concrete evidence (commands run, pass/fail counts, file paths) instead of claims.
+`;
 
 export function normalizeMemberName(raw) {
   const cleaned = String(raw || '')

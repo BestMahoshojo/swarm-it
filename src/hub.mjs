@@ -6,6 +6,7 @@ import {
   CONTEXT_REPEAT_COMPACT_COUNT,
   CONTEXT_REPEAT_COMPACT_PCT,
   CONTEXT_WARN_PCT,
+  DEFAULT_SWARM_CHARTER_TEMPLATE,
   MEMBER_AVATAR_COLORS,
   NATIVE_EFFORTS,
   NATIVE_POLICIES,
@@ -371,6 +372,8 @@ export class SwarmHub {
         pendingApprovals,
         blindRounds,
         sharedMemory,
+        projectCharter: this.store.getProjectCharter(),
+        defaultCharterTemplate: DEFAULT_SWARM_CHARTER_TEMPLATE,
         linkedProjects,
         runningProjects,
         liveStreams: this.dispatcher.getLiveStreams(),
@@ -948,7 +951,7 @@ export class SwarmHub {
         effort: body.effort,
         role: body.role || '',
         brief: body.brief || '',
-        workspaceMode: body.workspace || body.workspaceMode || 'inherit',
+        workspaceMode: body.workspace || body.workspaceMode || 'auto',
         readonly: Boolean(body.readonly),
         nativePolicy: body.nativePolicy || 'native',
         createdBy: identity.kind === 'member' ? identity.name : 'human',
@@ -1014,7 +1017,7 @@ export class SwarmHub {
             lang: body.lang || 'zh',
             role: body.role,
             brief: body.brief,
-            workspaceMode: body.workspace || body.workspaceMode || 'inherit',
+            workspaceMode: body.workspace || body.workspaceMode || 'auto',
             model: body.model,
             effort: body.effort,
             readonly: body.readonly,
@@ -1251,6 +1254,27 @@ export class SwarmHub {
           content: body.content,
         });
         sendJson(res, 200, updated);
+        return;
+      }
+    }
+
+    // Project Collaboration Charter (SWARM.md — similar to AGENTS.md)
+    if (pathname === '/api/charter') {
+      if (method === 'GET') {
+        sendJson(res, 200, {
+          charter: this.store.getProjectCharter(),
+          defaultTemplate: DEFAULT_SWARM_CHARTER_TEMPLATE,
+        });
+        return;
+      }
+      if (method === 'PUT') {
+        this._requireHuman(identity);
+        const body = await readJsonBody(req);
+        const charter = this.store.writeProjectCharter({
+          content: body.content ?? '',
+          location: body.location ?? null,
+        });
+        sendJson(res, 200, { charter });
         return;
       }
     }

@@ -46,6 +46,7 @@ export class SwarmDispatcher {
     this.pendingApprovals = new Map(); // approvalId -> { memberName, resolve }
     this.liveStreams = new Map(); // memberName -> { memberName, engine, text, thought, tool, updatedAt }
     this.contextUsages = new Map(); // memberName -> { used, size, pct }
+    this._lastCharterHashByMember = new Map(); // memberName -> last injected SWARM.md sha1
     this._activityListeners = new Set();
     this._streamListeners = new Set();
     this._contextListeners = new Set();
@@ -228,6 +229,19 @@ export class SwarmDispatcher {
     return added;
   }
 
+  _resolveWorkspaceMode(workspaceMode, readonly) {
+    if (workspaceMode === 'worktree' || workspaceMode === 'inherit') return workspaceMode;
+    if (!readonly) {
+      const gitInfo = inspectGitRepo(this.store.paths.projectRoot);
+      const canWt = gitInfo.isGitRepo && Boolean(gitInfo.headCommit);
+      const existingInheritWriters = this.store
+        .listMembers({ includeKilled: false })
+        .filter((m) => m.workspaceMode === 'inherit' && !m.readonly);
+      if (canWt && existingInheritWriters.length >= 1) return 'worktree';
+    }
+    return 'inherit';
+  }
+
   provisionAndAddMember({
     name,
     lang = 'zh',
@@ -249,20 +263,7 @@ export class SwarmDispatcher {
     wakeFromHuman = false,
     postBrief = true,
   }) {
-    const resolvedWorkspaceMode = (() => {
-      if (workspaceMode === 'worktree' || workspaceMode === 'inherit') return workspaceMode;
-      // Auto multi-model isolation: when adding a writable teammate into a Git repo that
-      // already has a writable inherit member, automatically isolate into a git worktree.
-      if (!readonly) {
-        const gitInfo = inspectGitRepo(this.store.paths.projectRoot);
-        const canWt = gitInfo.isGitRepo && Boolean(gitInfo.headCommit);
-        const existingInheritWriters = this.store
-          .listMembers({ includeKilled: false })
-          .filter((m) => m.workspaceMode === 'inherit' && !m.readonly);
-        if (canWt && existingInheritWriters.length >= 1) return 'worktree';
-      }
-      return 'inherit';
-    })();
+    const resolvedWorkspaceMode = this._resolveWorkspaceMode(workspaceMode, readonly);
 
     const cleanName = this.store.validateNewMember({ name, engine, workspaceMode: resolvedWorkspaceMode, lang });
     let workspacePath = this.store.paths.projectRoot;
@@ -392,17 +393,20 @@ export class SwarmDispatcher {
     const source = this.store.getMember(sourceName, { includeToken: true });
     if (!source) throw new Error(`Source member "@${sourceName}" not found.`);
 
+    const resolvedReadonly = readonly !== undefined ? Boolean(readonly) : source.readonly;
+    const resolvedWorkspaceMode = this._resolveWorkspaceMode(workspaceMode, resolvedReadonly);
+
     const cleanName = this.store.validateNewMember({
       name,
       engine: source.engine,
-      workspaceMode,
+      workspaceMode: resolvedWorkspaceMode,
       lang,
     });
 
     let workspacePath = this.store.paths.projectRoot;
     let branchName = null;
     let baseCommit = null;
-    if (workspaceMode === 'worktree') {
+    if (resolvedWorkspaceMode === 'worktree') {
       const occupiedPaths = this.store
         .listMembers({ includeKilled: false })
         .map((m) => m.workspacePath)
@@ -419,7 +423,6 @@ export class SwarmDispatcher {
     const resolvedEffort = effort || source.effort;
     const resolvedRole = role || `${source.role} (Fork)`;
     const resolvedBrief = brief || source.brief;
-    const resolvedReadonly = readonly !== undefined ? Boolean(readonly) : source.readonly;
     const resolvedPolicy = source.nativePolicy || 'native';
 
     const devInstructions = buildSystemInstructions({
@@ -429,12 +432,13 @@ export class SwarmDispatcher {
         model: resolvedModel,
         role: resolvedRole,
         brief: resolvedBrief,
-        workspaceMode,
+        workspaceMode: resolvedWorkspaceMode,
         workspacePath,
         readonly: resolvedReadonly,
       },
       swarmState,
       linkedProjects: this.store.listLinkedProjects(),
+      projectCharter: this.store.getProjectCharter(),
       useMcpTools: true,
     });
 
@@ -466,7 +470,7 @@ export class SwarmDispatcher {
       effort: resolvedEffort,
       role: resolvedRole,
       brief: resolvedBrief,
-      workspaceMode,
+      workspaceMode: resolvedWorkspaceMode,
       workspacePath,
       branchName,
       baseCommit,
@@ -1493,12 +1497,21 @@ export class SwarmDispatcher {
 
   async _runTurnAsync({ turnId, claimedUpToPostId, logPath, member }, controller) {
     const sharedMemory = this.store.getSharedMemory();
+    const projectCharter = this.store.getProjectCharter();
     const roster = this.store.listMembers({ includeKilled: false });
     const tasks = this.store.listTasks();
     const linkedProjects = this.listEffectiveLinkedProjects();
     const swarmState = this.store.getSwarmState();
     const isPersistent = this.runtimeManager.usesPersistent(member.engine);
     const isFirstTurn = !member.sessionId;
+    const prevCharterHash = this._lastCharterHashByMember.get(member.name);
+    const curCharterHash = projectCharter.exists ? projectCharter.hash : '';
+    const charterChanged =
+      !isFirstTurn &&
+      curCharterHash !== '' &&
+      prevCharterHash !== undefined &&
+      prevCharterHash !== curCharterHash;
+    this._lastCharterHashByMember.set(member.name, curCharterHash);
 
     const deltaPosts = this.store.listPosts({
       sinceId: isFirstTurn ? 0 : member.lastSeenPostId,
@@ -1541,6 +1554,7 @@ export class SwarmDispatcher {
       member,
       swarmState,
       linkedProjects,
+      projectCharter,
       useMcpTools: isPersistent,
     });
 
@@ -1552,6 +1566,8 @@ export class SwarmDispatcher {
       linkedProjects,
       deltaPosts,
       sharedMemory,
+      projectCharter,
+      charterChanged,
       replyScope,
       blindRound: activeBlindRound,
       isFirstTurn,

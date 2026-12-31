@@ -413,3 +413,75 @@ test('multi-model Git worktree discipline: ensureGitWorktreeReady, POST /api/wor
     fs.rmSync(tmpBase, { recursive: true, force: true });
   }
 });
+
+test('project charter SWARM.md discovery, API editing, system injection, and mid-session hot-update', async () => {
+  const tmpBase = makeTempDir();
+  const prevHome = process.env.SWARM_IT_HOME;
+  process.env.SWARM_IT_HOME = path.join(tmpBase, 'home');
+  const dir = path.join(tmpBase, 'charter-proj');
+  fs.mkdirSync(dir, { recursive: true });
+
+  const captured = [];
+  const mockRunner = async ({ member, prompt }) => {
+    captured.push({ member: member.name, prompt });
+    return { ok: true, reply: `ack @${member.name}`, sessionId: `sess-${member.name}` };
+  };
+
+  const hub = new SwarmHub(dir, {
+    port: 0,
+    customRunners: { agy: mockRunner, codex: mockRunner },
+    leaderMemberId: 'sirius',
+    swarmName: 'charter-test',
+  });
+
+  try {
+    await hub.start();
+    hub.store.addMember({ name: 'sirius', engine: 'codex', role: 'Lead', brief: 'Lead' });
+
+    // Initially no SWARM.md created on disk (zero repo pollution)
+    const get1 = await (await fetch(`${hub.url}/api/charter`)).json();
+    assert.equal(get1.charter.exists, false);
+    assert.ok(get1.defaultTemplate.includes('SWARM.md'));
+
+    // Save SWARM.md via API -> writes project root SWARM.md
+    const put1 = await fetch(`${hub.url}/api/charter`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: '# SWARM.md\n- RULE_ALPHA: Never use var.\n' }),
+    });
+    assert.equal(put1.status, 200);
+    const put1Data = await put1.json();
+    assert.equal(put1Data.charter.exists, true);
+    assert.equal(put1Data.charter.relativePath, 'SWARM.md');
+    assert.equal(fs.existsSync(path.join(dir, 'SWARM.md')), true);
+
+    // First turn injects RULE_ALPHA via buildSystemInstructions (inlined in customRunner mode)
+    await fetch(`${hub.url}/api/board`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ body: 'Turn 1 check' }),
+    });
+    await waitFor(() => hub.store.getMember('sirius').totalTurns >= 1 && hub.store.getMember('sirius').status === 'waiting');
+    assert.match(captured[0].prompt, /Project Charter \(`SWARM\.md`/);
+    assert.match(captured[0].prompt, /RULE_ALPHA/);
+
+    // Edit SWARM.md mid-session -> second turn hot-injects RULE_BETA automatically!
+    await fetch(`${hub.url}/api/charter`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: '# SWARM.md\n- RULE_BETA: Always write unit tests.\n' }),
+    });
+    await fetch(`${hub.url}/api/board`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ body: 'Turn 2 check' }),
+    });
+    await waitFor(() => hub.store.getMember('sirius').totalTurns >= 2 && hub.store.getMember('sirius').status === 'waiting');
+    assert.match(captured[1].prompt, /RULE_BETA/);
+  } finally {
+    await hub.stop();
+    if (prevHome === undefined) delete process.env.SWARM_IT_HOME;
+    else process.env.SWARM_IT_HOME = prevHome;
+    fs.rmSync(tmpBase, { recursive: true, force: true });
+  }
+});

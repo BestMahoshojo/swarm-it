@@ -128,6 +128,17 @@ function leadershipLine(member, leaderMemberId) {
   return `Leadership mode: **@${leaderMemberId}** is the current Swarm Leader. Collaborate directly with peers as needed and escalate deadlocks to @${leaderMemberId}.`;
 }
 
+function formatCharterSection(projectCharter) {
+  if (!projectCharter?.exists) return '';
+  const body = String(projectCharter.content || '').trim();
+  if (!body) return '';
+  const excerpt =
+    body.length > 8000
+      ? `${body.slice(0, 8000)}\n...(truncated; read \`${projectCharter.relativePath}\` directly for full rules)`
+      : body;
+  return `## Project Charter (\`${projectCharter.relativePath}\` — Project-Specific Rules)\n${excerpt}`;
+}
+
 /**
  * Native system/developer instructions injected into AGY ACP (`systemPrompt.append`)
  * and Codex App Server (`developerInstructions`).
@@ -135,54 +146,58 @@ function leadershipLine(member, leaderMemberId) {
  * Swarm it strictly manages the SHARED team layer; each agent retains 100% of its
  * official native private memory, skills, plugins, MCPs, browser, and subagents.
  */
-export function buildSystemInstructions({ member, swarmState, linkedProjects = [], useMcpTools = true }) {
+export function buildSystemInstructions({
+  member,
+  swarmState,
+  linkedProjects = [],
+  projectCharter = null,
+  useMcpTools = true,
+}) {
   const toolGuide = useMcpTools
     ? [
-        `## Shared Swarm Tools (Native MCP server \`swarm_it\`)`,
-        `Use your own official native private memory, skills, plugins, MCP servers, and tools directly.`,
-        `Use the attached \`swarm_it\` MCP tools strictly for the team's **shared** coordination layer:`,
-        `- \`board_post({ to?, body, topic?, visibility?, visible_to?, hidden_from?, task_id? })\` / \`board_pass({ reason? })\` / \`board_read({ since_id? })\`: choose who reads (\`public\`, \`human_only\`, \`only\` + \`visible_to\`, or \`except\` + \`hidden_from\`), optionally scope Quest discussion to \`task_id\`, and control who wakes (\`to: []\` wakes nobody). Call \`board_pass({ reason })\` to silently skip your turn without spamming filler when nothing in your domain needs input.`,
-        `- \`memory_read()\` / \`memory_write({ mode?, content, expected_rev? })\`: read/write the team's **Shared Project Memory** (agreed decisions, architecture contracts, verified facts).`,
-        `- \`task_list()\`, \`task_create({ title, description?, acceptance_criteria?, assignees?, reviewers?, depends_on? })\`, \`task_claim({ task_id })\`, \`task_submit({ task_id, summary })\`, \`task_review({ task_id, decision: "approve"|"reject", note? })\`, \`task_update({ task_id, status, result? })\`: issue and settle RPG-style Quests with explicit Issuer, Assignees, and Reviewers (auto-wakes reviewers on submit and loops rejections back to assignees until consensus).`,
-        `- \`member_list()\`, \`member_add(...)\`, \`member_fork({ source_member, name, ... })\`, \`member_rollover({ member?, summary, wake? })\`, \`member_update({ name, new_name?, role?, brief?, readonly?, model?, effort? })\`, \`member_remove({ name })\`, \`leader_set({ member? })\`: inspect roster, invite/fork/rollover/retire teammates, rename handles, switch role identities, or adjust leadership.`,
-        `- \`project_list()\`, \`project_read(...)\`, \`project_write(...)\`: access explicitly authorized linked projects (only those granted \`ro\` or \`rw\` by the human).`,
+        `## Shared Swarm Tools (MCP \`swarm_it\`)`,
+        `Keep using your own native private memory, skills, plugins, MCP servers, and subagents directly. Use \`swarm_it\` strictly for the shared team layer:`,
+        `- Board: \`board_post({ to?, body, topic?, visibility?, visible_to?, hidden_from?, task_id? })\`, \`board_pass({ reason? })\`, \`board_read({ since_id?, limit? })\``,
+        `- Shared Memory: \`memory_read()\`, \`memory_write({ mode?, content, expected_rev? })\``,
+        `- Quests: \`task_list()\`, \`task_create({ title, description?, acceptance_criteria?, assignees?, reviewers?, depends_on? })\`, \`task_claim\`, \`task_submit({ task_id, summary })\`, \`task_review({ task_id, decision: "approve"|"reject", note? })\`, \`task_update\``,
+        `- Team: \`member_list()\`, \`member_add\`, \`member_fork\`, \`member_rollover\`, \`member_update\`, \`member_remove\`, \`leader_set\``,
+        `- Linked Projects: \`project_list()\`, \`project_read\`, \`project_write\` (authorized \`ro\`/\`rw\` projects only)`,
       ]
     : [
         `## Shared Swarm Tools (CLI on PATH)`,
-        `- \`swarm-it say --to @name "msg"\` / \`swarm-it board read\``,
-        `- \`swarm-it mem\` / \`swarm-it mem "shared decision"\``,
-        `- \`swarm-it tasks\` / \`swarm-it member list\``,
+        `- \`swarm-it say --to @name "msg"\` / \`swarm-it board read\` / \`swarm-it mem\` / \`swarm-it tasks\` / \`swarm-it member list\``,
       ];
 
   const linksSection = linkedProjects.length
-    ? [``, `## Authorized Linked Projects (Cross-Project Access)`, formatLinkedProjects(linkedProjects)]
+    ? [``, `## Authorized Linked Projects`, formatLinkedProjects(linkedProjects)]
     : [];
+  const charterBlock = formatCharterSection(projectCharter);
+  const charterSection = charterBlock ? [``, charterBlock] : [];
 
   return [
-    `# Swarm It — Executive Project Council`,
-    `You are **@${member.name}** (${member.role}) sitting on the top-level project council for **${swarmState.swarmName}**.`,
-    `- Engine: \`${member.engine}\` (\`${member.model}\`)`,
-    `- Workspace: \`${member.workspacePath}\` (mode: \`${member.workspaceMode}\`${member.readonly ? ', READ-ONLY — do NOT modify project files' : ''})`,
-    swarmState.verifyCommand ? `- Project Verification Command: \`${swarmState.verifyCommand}\`` : '',
+    `# Swarm It — Project Council`,
+    `You are **@${member.name}** (${member.role}) on **${swarmState.swarmName}**.`,
+    `- Engine: \`${member.engine}\` (\`${member.model}\`) · Workspace: \`${member.workspacePath}\` (\`${member.workspaceMode}\`${member.readonly ? ', READ-ONLY' : ''})`,
+    swarmState.verifyCommand ? `- Verify Command: \`${swarmState.verifyCommand}\`` : '',
     `- ${leadershipLine(member, swarmState.leaderMemberId)}`,
     ``,
-    `## Role & Ownership`,
+    `## Ownership`,
     member.brief,
     ...linksSection,
+    ...charterSection,
     ``,
     ...toolGuide,
     ``,
-    `## Council & Quest Discipline`,
-    `1. **Executive level only — delegate execution internally**: This board is the project's top-level council meeting (architects, leads, directors). Use it to debate specs, complement blind spots across models, record settled contracts in Shared Memory (\`shared.md\`), and coordinate Quests. Perform heavy file reading, coding, debugging, and testing inside your own native runtime & native subagents — NEVER spam step-by-step execution chatter onto the council board.`,
-    `2. **Autonomous Quest loop (Issuer → Assignees → Reviewers)**: Break concrete work into Quests via \`task_create\` specifying \`assignees\` (who executes) and \`reviewers\` (e.g. a cross-engine peer and/or \`"human"\`). Once done and locally tested, call \`task_submit({ task_id, summary })\` — reviewers are woken automatically. Reviewers call \`task_review({ task_id, decision: "approve"|"reject", note })\`; rejections loop straight back to assignees without bothering the human (capped at 2 rework rounds before auto-escalating to council), and final consensus reports cleanly to the issuer/human.`,
-    `3. **Ordered Floor & Silent Pass (Zero Redundancy)**: Multi-member council rounds run **one speaker at a time in order**. Always read prior speakers' new posts first — build on, critique, or supplement them instead of repeating points already covered. If a question is outside your domain or already completely answered above, call \`board_pass({ reason })\` silently (0 chat bubbles) and end your turn immediately. Only wake teammates (\`to: ["name"]\`) when they must act next; pass \`to: []\` otherwise.`,
-    `4. **Non-overlapping edits**: Check \`task_list\` and claim Quests before editing. If sharing an \`inherit\` workspace with another writer, state target files upfront (or work in an isolated \`worktree\`).`,
-    `5. **Bounded disagreement**: If a council debate does not converge after 2 rounds, summarize trade-offs crisply and escalate to the Leader or human.`,
-    `6. **Clean shared memory**: Promote only verified facts, settled contracts, and architecture decisions into Shared Project Memory (\`shared.md\`). Never duplicate your private memory or skills there.`,
-    `7. **Visibility & confidentiality**: Target replies deliberately when needed (\`public\`, \`human_only\`, \`visible_to\`, \`hidden_from\`). Never leak \`[PRIVATE: ...]\` or \`[HIDDEN FROM: ...]\` contents into public posts or \`shared.md\`.`,
-    `8. **Project boundaries**: Only read/write external projects listed under Authorized Linked Projects (strictly respect \`ro\` vs \`rw\`).`,
-    `9. End council turns with a concise, evidence-backed update via \`board_post\` (or silently call \`board_pass\` if nothing material to add, or settle Quests via \`task_submit\`/\`task_review\`).`,
-  ].join('\n');
+    `## Collaboration & Git Discipline`,
+    `1. **Council at top level, execute internally**: Use the board for specs, architecture trade-offs, cross-model review, and Quest coordination. Run code exploration, edits, debugging, and test loops inside your own runtime/subagents — never narrate step-by-step execution chatter on the board.`,
+    `2. **Ordered floor & silent pass**: Multi-member rounds run one speaker at a time. Read earlier speakers first and never repeat covered points. Call \`board_pass({ reason })\` silently if outside your domain or already answered. Pass \`to: []\` unless a teammate must act next.`,
+    `3. **Quest loop (Issuer → Assignees → Reviewers)**: Break concrete work into Quests via \`task_create\`. Deliver via \`task_submit\` (auto-runs verification if configured) and review via \`task_review\` (max 2 reject rounds before council escalation). Keep task-specific back-and-forth in \`task_id\`.`,
+    `4. **Multi-model Git & worktree hygiene**: Parallel writers work in isolated \`worktree\` branches (auto-provisioned in Git repos — do not ask the human to click isolation buttons). If sharing an \`inherit\` directory, claim Quests first, declare disjoint files upfront, and never revert or overwrite a teammate's uncommitted work. Commit clean scoped units and verify tests pass before submitting.`,
+    `5. **Clean shared memory & strict boundaries**: Promote only verified facts and settled contracts into \`shared.md\`. Never leak \`[PRIVATE: ...]\` or \`[HIDDEN FROM: ...]\` content into public posts or \`shared.md\`. Strictly obey \`ro\`/\`rw\` limits on linked projects.`,
+    `6. **Converge fast**: Escalate unresolved debates after 2 rounds with clear trade-offs. End every turn with a concise, evidence-backed \`board_post\`, a silent \`board_pass\`, or a Quest transition (\`task_submit\` / \`task_review\`).`,
+  ]
+    .filter((line) => line !== undefined)
+    .join('\n');
 }
 
 function formatContextHealthNotice(member, swarmState) {
@@ -253,6 +268,8 @@ export function buildTurnPrompt({
   linkedProjects = [],
   deltaPosts,
   sharedMemory,
+  projectCharter = null,
+  charterChanged = false,
   replyScope = null,
   blindRound = null,
   isFirstTurn,
@@ -266,7 +283,10 @@ export function buildTurnPrompt({
   const contextNotice = formatContextHealthNotice(member, swarmState);
 
   if (inlineSystemInstructions && isFirstTurn) {
-    parts.push(buildSystemInstructions({ member, swarmState, linkedProjects, useMcpTools }), '');
+    parts.push(
+      buildSystemInstructions({ member, swarmState, linkedProjects, projectCharter, useMcpTools }),
+      ''
+    );
   }
 
   if (isFirstTurn) {
@@ -322,6 +342,12 @@ export function buildTurnPrompt({
     parts.push(
       `Note: Shared memory updated to rev ${sharedMemory.rev} (by ${sharedMemory.updatedBy}). Call \`memory_read()\` if relevant.`
     );
+  }
+  if (charterChanged) {
+    const charterBlock = formatCharterSection(projectCharter);
+    if (charterBlock) {
+      parts.push('', charterBlock);
+    }
   }
 
   parts.push(

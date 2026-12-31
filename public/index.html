@@ -290,7 +290,6 @@
                 <select id="board-viewer-select" class="board-viewer-select" aria-label="View perspective"></select>
                 <span id="board-viewer-note" class="tiny muted"></span>
               </div>
-              <div id="inherit-warn-pill" class="inherit-warn-pill hidden"></div>
             </div>
 
             <div id="board-feed" class="board-feed">
@@ -422,18 +421,36 @@
               <div id="tasks-list" class="tasks-list"></div>
             </div>
 
-            <!-- Tab: Shared Memory -->
+            <!-- Tab: Shared Memory & Project Charter (SWARM.md) -->
             <div id="tab-shared" class="tab-pane">
-              <div class="pane-toolbar">
-                <span id="shared-rev" class="muted small">rev 1</span>
-                <div>
-                  <button id="btn-shared-edit" class="btn btn-secondary btn-xs" data-i18n="edit">Edit</button>
-                  <button id="btn-shared-save" class="btn btn-primary btn-xs hidden" data-i18n="save">Save</button>
-                  <button id="btn-shared-cancel" class="btn btn-ghost btn-xs hidden" data-i18n="cancel">Cancel</button>
-                </div>
+              <div class="subtabs subtabs-compact">
+                <button type="button" class="subtab active" data-shared-doc="memory" data-i18n="sharedDocMemory">Shared Memory</button>
+                <button type="button" class="subtab" data-shared-doc="charter" data-i18n="sharedDocCharter">SWARM.md</button>
               </div>
-              <div id="shared-view" class="memory-view markdown-body"></div>
-              <textarea id="shared-editor" class="memory-editor hidden"></textarea>
+              <div id="shared-doc-memory" class="shared-doc-pane active">
+                <div class="pane-toolbar">
+                  <span id="shared-rev" class="muted small">rev 1</span>
+                  <div>
+                    <button id="btn-shared-edit" class="btn btn-secondary btn-xs" data-i18n="edit">Edit</button>
+                    <button id="btn-shared-save" class="btn btn-primary btn-xs hidden" data-i18n="save">Save</button>
+                    <button id="btn-shared-cancel" class="btn btn-ghost btn-xs hidden" data-i18n="cancel">Cancel</button>
+                  </div>
+                </div>
+                <div id="shared-view" class="memory-view markdown-body"></div>
+                <textarea id="shared-editor" class="memory-editor hidden"></textarea>
+              </div>
+              <div id="shared-doc-charter" class="shared-doc-pane hidden">
+                <div class="pane-toolbar">
+                  <span id="charter-meta" class="muted small">SWARM.md</span>
+                  <div>
+                    <button id="btn-charter-edit" class="btn btn-secondary btn-xs" data-i18n="edit">Edit</button>
+                    <button id="btn-charter-save" class="btn btn-primary btn-xs hidden" data-i18n="save">Save</button>
+                    <button id="btn-charter-cancel" class="btn btn-ghost btn-xs hidden" data-i18n="cancel">Cancel</button>
+                  </div>
+                </div>
+                <div id="charter-view" class="memory-view markdown-body"></div>
+                <textarea id="charter-editor" class="memory-editor hidden"></textarea>
+              </div>
             </div>
 
             <!-- Tab: System Notifications Center -->

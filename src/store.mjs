@@ -1650,6 +1650,69 @@ export class SwarmStore {
     };
   }
 
+  // ---- Project Collaboration Charter (SWARM.md, similar to AGENTS.md) ----
+
+  getProjectCharter() {
+    const candidates = [
+      { path: this.paths.charterRootPath, relativePath: 'SWARM.md', location: 'root' },
+      { path: this.paths.charterStatePath, relativePath: '.swarm-it/SWARM.md', location: 'state' },
+    ];
+    for (const c of candidates) {
+      if (fs.existsSync(c.path)) {
+        try {
+          const stat = fs.statSync(c.path);
+          if (!stat.isFile()) continue;
+          const content = fs.readFileSync(c.path, 'utf8');
+          const hash = crypto.createHash('sha1').update(content).digest('hex').slice(0, 12);
+          return {
+            exists: true,
+            path: c.path,
+            relativePath: c.relativePath,
+            location: c.location,
+            content,
+            updatedAt: stat.mtime.toISOString(),
+            hash,
+          };
+        } catch {
+          // Try next candidate
+        }
+      }
+    }
+    return {
+      exists: false,
+      path: this.paths.charterRootPath,
+      relativePath: 'SWARM.md',
+      location: 'root',
+      content: '',
+      updatedAt: null,
+      hash: '',
+    };
+  }
+
+  writeProjectCharter({ content = '', location = null } = {}) {
+    const text = String(content ?? '');
+    const current = this.getProjectCharter();
+    const targetLocation =
+      location === 'state' || location === 'root'
+        ? location
+        : current.exists
+          ? current.location
+          : 'root';
+    const targetPath =
+      targetLocation === 'state' ? this.paths.charterStatePath : this.paths.charterRootPath;
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+    fs.writeFileSync(targetPath, text, 'utf8');
+    const updated = this.getProjectCharter();
+    const ev = this._recordEvent('charter.updated', {
+      exists: updated.exists,
+      relativePath: updated.relativePath,
+      updatedAt: updated.updatedAt,
+      hash: updated.hash,
+    });
+    this._notify(ev);
+    return updated;
+  }
+
   listLinkedProjects() {
     return this.db
       .prepare('SELECT alias, path, mode, created_at FROM linked_projects ORDER BY alias ASC')

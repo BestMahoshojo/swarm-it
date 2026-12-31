@@ -11,6 +11,10 @@ const state = {
   tasks: [],
   pendingApprovals: [],
   sharedMemory: { content: '', rev: 1 },
+  projectCharter: { exists: false, relativePath: 'SWARM.md', content: '', updatedAt: null, hash: '' },
+  defaultCharterTemplate: '',
+  activeSharedDoc: 'memory', // 'memory' | 'charter'
+  editingCharter: false,
   linkedProjects: [],
   runningProjects: [],
   discoveredProjects: { codex: [], agy: [], all: [] },
@@ -27,7 +31,6 @@ const state = {
   pendingMergeKey: null,
   pendingMergeTimer: null,
   composerBlind: false,
-  inheritWarnDismissed: false,
   boardViewerFilter: 'all', // 'all' | 'public' | 'member:<name>'
   activeChannel: { kind: 'hall', target: null }, // 'hall' | 'dm' | 'quest'
   unreadDms: {},
@@ -734,8 +737,7 @@ function renderBoardTopStrip() {
   const viewerWrap = $('board-viewer-wrap');
   const viewerSel = $('board-viewer-select');
   const viewerNote = $('board-viewer-note');
-  const warnPill = $('inherit-warn-pill');
-  if (!strip || !viewerWrap || !viewerSel || !warnPill) return;
+  if (!strip || !viewerWrap || !viewerSel) return;
 
   pruneBoardViewerFilter();
   const alive = state.members.filter((m) => m.status !== 'killed');
@@ -772,24 +774,7 @@ function renderBoardTopStrip() {
     viewerWrap.classList.add('hidden');
   }
 
-  const inheritWriters = alive.filter((m) => m.workspaceMode === 'inherit' && !m.readonly);
-  if (inheritWriters.length < 2) state.inheritWarnDismissed = false;
-  const showInheritWarn = inheritWriters.length >= 2 && !state.inheritWarnDismissed;
-  if (showInheritWarn) {
-    const canWt = Boolean(state.git?.isGitRepo && state.git?.hasCommits);
-    const btnLabel = canWt ? t('inheritWarnAction') : t('inheritWarnInitGit');
-    warnPill.classList.remove('hidden');
-    warnPill.innerHTML = `
-      <span>${escapeHtml(t('inheritWarnShort', { n: inheritWriters.length }))}</span>
-      <button type="button" class="inherit-warn-action" data-isolate-wt="${canWt ? '0' : '1'}">${escapeHtml(btnLabel)}</button>
-      <button type="button" class="inherit-warn-dismiss" data-dismiss-inherit="1" aria-label="${escapeHtml(t('dismissErrorTitle'))}">×</button>
-    `;
-  } else {
-    warnPill.classList.add('hidden');
-    warnPill.innerHTML = '';
-  }
-
-  strip.classList.toggle('hidden', !showViewerBar && !showInheritWarn);
+  strip.classList.toggle('hidden', !showViewerBar);
 }
 
 function shortPolicyLabel(engine, policyId) {
@@ -2018,6 +2003,37 @@ function renderSharedMemory() {
   if (!state.editingShared) {
     $('shared-editor').value = state.sharedMemory.content;
   }
+  renderProjectCharter();
+}
+
+function renderProjectCharter() {
+  const metaEl = $('charter-meta');
+  const viewEl = $('charter-view');
+  const editorEl = $('charter-editor');
+  const editBtn = $('btn-charter-edit');
+  if (!metaEl || !viewEl || !editorEl || !editBtn) return;
+
+  const ch = state.projectCharter || { exists: false, relativePath: 'SWARM.md', content: '' };
+  if (ch.exists) {
+    metaEl.textContent = ch.relativePath || 'SWARM.md';
+    editBtn.textContent = t('edit');
+    viewEl.innerHTML = renderMarkdown(ch.content || '');
+    if (!state.editingCharter) editorEl.value = ch.content || '';
+  } else {
+    metaEl.textContent = t('charterNotCreated');
+    editBtn.textContent = t('charterCreateBtn');
+    viewEl.innerHTML = `<p class="muted small">${inlineMd(escapeHtml(t('charterEmptyHint')))}</p>`;
+    if (!state.editingCharter) editorEl.value = state.defaultCharterTemplate || '';
+  }
+}
+
+function switchSharedDoc(doc) {
+  state.activeSharedDoc = doc === 'charter' ? 'charter' : 'memory';
+  for (const btn of document.querySelectorAll('[data-shared-doc]')) {
+    btn.classList.toggle('active', btn.dataset.sharedDoc === state.activeSharedDoc);
+  }
+  $('shared-doc-memory')?.classList.toggle('hidden', state.activeSharedDoc !== 'memory');
+  $('shared-doc-charter')?.classList.toggle('hidden', state.activeSharedDoc !== 'charter');
 }
 
 function renderLinks() {
@@ -2230,6 +2246,17 @@ async function refreshSharedMemory() {
   }
 }
 
+async function refreshProjectCharter() {
+  try {
+    const data = await api('GET', '/api/charter');
+    if (data?.charter) state.projectCharter = data.charter;
+    if (data?.defaultTemplate) state.defaultCharterTemplate = data.defaultTemplate;
+    renderProjectCharter();
+  } catch {
+    // Ignore
+  }
+}
+
 async function bootstrap() {
   const data = await api('GET', '/api/state');
   state.lastEventId = Number(data.latestEventId || 0);
@@ -2241,6 +2268,8 @@ async function bootstrap() {
   state.tasks = data.tasks || [];
   state.pendingApprovals = data.pendingApprovals || [];
   state.sharedMemory = data.sharedMemory;
+  if (data.projectCharter) state.projectCharter = data.projectCharter;
+  if (data.defaultCharterTemplate) state.defaultCharterTemplate = data.defaultCharterTemplate;
   state.linkedProjects = data.linkedProjects || [];
   state.runningProjects = data.runningProjects || [];
   state.liveStreams = data.liveStreams || {};
@@ -2411,6 +2440,10 @@ function connectSse() {
   es.addEventListener('memory.shared.updated', (e) => {
     trackId(e);
     refreshSharedMemory();
+  });
+  es.addEventListener('charter.updated', (e) => {
+    trackId(e);
+    refreshProjectCharter();
   });
   es.addEventListener('links.updated', (e) => {
     trackId(e);
@@ -3195,29 +3228,6 @@ $('btn-blind-toggle')?.addEventListener('click', () => {
   renderComposerRouteHint();
 });
 
-$('inherit-warn-pill')?.addEventListener('click', async (e) => {
-  if (e.target.closest('[data-dismiss-inherit]')) {
-    state.inheritWarnDismissed = true;
-    renderBoardTopStrip();
-    return;
-  }
-  const isoBtn = e.target.closest('[data-isolate-wt]');
-  if (!isoBtn) return;
-  const needInitGit = isoBtn.dataset.isolateWt === '1';
-  isoBtn.disabled = true;
-  isoBtn.textContent = t('inheritWarnBusy');
-  try {
-    const res = await api('POST', '/api/worktrees/isolate', { initGit: needInitGit });
-    if (res?.git) state.git = res.git;
-    await bootstrap();
-    const count = Array.isArray(res?.isolated) ? res.isolated.length : 0;
-    showToast(count > 0 ? t('toastIsolatedWorktrees', { n: count }) : t('toastAlreadyIsolated'));
-  } catch (err) {
-    showToast(err.message);
-    renderBoardTopStrip();
-  }
-});
-
 // Delivery Card & Blind Round inline actions inside the chat board
 $('board-posts')?.addEventListener('click', async (e) => {
   const diffBtn = e.target.closest('[data-delivery-diff]');
@@ -3841,6 +3851,47 @@ $('btn-shared-save').addEventListener('click', async () => {
     closeSharedEditor();
     renderSharedMemory();
     showToast(t('toastSharedSaved', { rev: updated.rev }));
+  } catch (err) {
+    showToast(err.message);
+  }
+});
+
+document.querySelectorAll('[data-shared-doc]').forEach((btn) => {
+  btn.addEventListener('click', () => switchSharedDoc(btn.dataset.sharedDoc));
+});
+
+function closeCharterEditor() {
+  state.editingCharter = false;
+  $('charter-view')?.classList.remove('hidden');
+  $('charter-editor')?.classList.add('hidden');
+  $('btn-charter-edit')?.classList.remove('hidden');
+  $('btn-charter-save')?.classList.add('hidden');
+  $('btn-charter-cancel')?.classList.add('hidden');
+}
+
+$('btn-charter-edit')?.addEventListener('click', () => {
+  state.editingCharter = true;
+  const ch = state.projectCharter;
+  $('charter-editor').value = ch?.exists ? ch.content || '' : state.defaultCharterTemplate || '';
+  $('charter-view')?.classList.add('hidden');
+  $('charter-editor')?.classList.remove('hidden');
+  $('btn-charter-edit')?.classList.add('hidden');
+  $('btn-charter-save')?.classList.remove('hidden');
+  $('btn-charter-cancel')?.classList.remove('hidden');
+  $('charter-editor')?.focus();
+});
+
+$('btn-charter-cancel')?.addEventListener('click', closeCharterEditor);
+
+$('btn-charter-save')?.addEventListener('click', async () => {
+  try {
+    const res = await api('PUT', '/api/charter', {
+      content: $('charter-editor').value,
+    });
+    if (res?.charter) state.projectCharter = res.charter;
+    closeCharterEditor();
+    renderProjectCharter();
+    showToast(t('toastCharterSaved', { path: state.projectCharter?.relativePath || 'SWARM.md' }));
   } catch (err) {
     showToast(err.message);
   }
