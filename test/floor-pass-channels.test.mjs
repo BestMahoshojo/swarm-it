@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { SwarmHub } from '../src/hub.mjs';
-import { buildTurnPrompt } from '../src/prompt.mjs';
+import { buildSystemInstructions, buildTurnPrompt } from '../src/prompt.mjs';
 import { ensureGitWorktreeReady, inspectGitRepo } from '../src/worktree.mjs';
 
 function makeTempDir() {
@@ -478,6 +479,159 @@ test('project charter SWARM.md discovery, API editing, system injection, and mid
     });
     await waitFor(() => hub.store.getMember('sirius').totalTurns >= 2 && hub.store.getMember('sirius').status === 'waiting');
     assert.match(captured[1].prompt, /RULE_BETA/);
+  } finally {
+    await hub.stop();
+    if (prevHome === undefined) delete process.env.SWARM_IT_HOME;
+    else process.env.SWARM_IT_HOME = prevHome;
+    fs.rmSync(tmpBase, { recursive: true, force: true });
+  }
+});
+
+test('dogfood regression fixes: speaker identity/anti-sycophancy, roster branch names, task_create wake:false, settled auto_reply suppression, non-stale delivery cards, and branch merge sync', async () => {
+  const tmpBase = makeTempDir();
+  const prevHome = process.env.SWARM_IT_HOME;
+  process.env.SWARM_IT_HOME = path.join(tmpBase, 'home');
+  const dir = path.join(tmpBase, 'dogfood-reg');
+  fs.mkdirSync(dir, { recursive: true });
+  ensureGitWorktreeReady(dir);
+
+  // 1. Prompt speaker identity, anti-sycophancy discipline & worktree branch visibility
+  const roster = [
+    { name: 'sirius', engine: 'agy', model: 'gemini-4-neon-high', role: 'Architect', workspaceMode: 'worktree', branchName: 'swarm-it/m-sirius', status: 'waiting', readonly: false },
+    { name: 'vega', engine: 'agy', model: 'claude-sonnet-5-5-high', role: 'Backend', workspaceMode: 'worktree', branchName: 'swarm-it/m-vega', status: 'waiting', readonly: false },
+  ];
+  const sysPrompt = buildSystemInstructions({
+    member: roster[0],
+    swarmState: { swarmName: 'reg', leaderMemberId: 'vega' },
+    useMcpTools: true,
+  });
+  assert.match(sysPrompt, /no sycophancy/i);
+  assert.match(sysPrompt, /HUMAN \[PROJECT OWNER\]/);
+  assert.match(sysPrompt, /NOT the human user/);
+  assert.match(sysPrompt, /wake: false/);
+
+  const turnPrompt = buildTurnPrompt({
+    member: { ...roster[0], lastSeenSharedRev: 1 },
+    swarmState: { swarmName: 'reg', leaderMemberId: 'vega', autoDispatchesUsed: 0, maxAutoDispatches: 12 },
+    roster,
+    tasks: [],
+    deltaPosts: [
+      { id: 1, author: 'human', authorEngine: 'human', mentions: [], visibility: 'public', visibilityTargets: [], body: 'Human instruction', createdAt: '2026-01-01T00:00:00Z' },
+      { id: 2, author: 'vega', authorEngine: 'agy', mentions: ['sirius'], visibility: 'public', visibilityTargets: [], body: 'Peer proposal', createdAt: '2026-01-01T00:01:00Z' },
+    ],
+    sharedMemory: { rev: 1, content: '', updatedBy: 'system' },
+    isFirstTurn: false,
+  });
+  assert.match(turnPrompt, /worktree:swarm-it\/m-sirius/);
+  assert.match(turnPrompt, /worktree:swarm-it\/m-vega/);
+  assert.match(turnPrompt, /\[#1\] HUMAN \[PROJECT OWNER\]/);
+  assert.match(turnPrompt, /\[#2\] @vega \[AI LEADER · Backend, AGY\/claude-sonnet-5-5-high\]/);
+
+  // 2. End-to-end: wake:false, non-stale delivery card, settled auto_reply suppression, and branch merge sync
+  const turnActions = new Map();
+  const mockRunner = async ({ member }) => {
+    const fn = turnActions.get(member.name);
+    if (typeof fn === 'function') {
+      turnActions.delete(member.name);
+      return await fn({ member });
+    }
+    return { ok: true, reply: `Default @${member.name}`, sessionId: `s-${member.name}` };
+  };
+
+  const hub = new SwarmHub(dir, {
+    port: 0,
+    customRunners: { agy: mockRunner, codex: mockRunner },
+    leaderMemberId: null,
+    swarmName: 'reg-hub',
+  });
+
+  try {
+    await hub.start();
+    hub.dispatcher.provisionAndAddMember({ name: 'sirius', engine: 'agy', role: 'Arch', brief: 'A', workspaceMode: 'worktree', postBrief: false });
+    hub.dispatcher.provisionAndAddMember({ name: 'vega', engine: 'codex', role: 'Dev', brief: 'B', workspaceMode: 'worktree', postBrief: false });
+    const sirius = hub.store.getMember('sirius', { includeToken: true });
+    const vega = hub.store.getMember('vega', { includeToken: true });
+
+    // task_create with wake:false creates Quest without waking assignee
+    const draftQ = await callMcp(hub.url, sirius.token, 'task_create', {
+      title: 'Draft Quest awaiting sign-off',
+      assignees: ['vega'],
+      reviewers: ['sirius'],
+      wake: false,
+    });
+    assert.equal(draftQ.isError, false);
+    assert.deepEqual(draftQ.data.wokeMembers, []);
+    assert.equal(hub.store.getMember('vega').pendingWake, false);
+    assert.equal(hub.store.getMember('vega').totalTurns, 0);
+
+    // Turn 1: sirius edits and commits a real file in its worktree -> Delivery Card MUST attach to Turn 1 post
+    turnActions.set('sirius', async ({ member }) => {
+      fs.writeFileSync(path.join(member.workspacePath, 'feature.txt'), 'hello world\n', 'utf8');
+      execFileSync('git', ['add', 'feature.txt'], { cwd: member.workspacePath, stdio: 'pipe' });
+      execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@local', 'commit', '-m', 'feat: feature.txt'], {
+        cwd: member.workspacePath,
+        stdio: 'pipe',
+      });
+      return { ok: true, reply: 'Implemented feature.txt on my worktree.', sessionId: 's-sirius' };
+    });
+    await fetch(`${hub.url}/api/board`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ body: '@sirius create feature.txt' }),
+    });
+    await waitFor(() => hub.store.getMember('sirius').totalTurns === 1 && hub.store.getMember('sirius').status === 'waiting');
+    const post1 = hub.store.listPosts().find((p) => p.author === 'sirius' && p.body.includes('feature.txt'));
+    assert.ok(post1?.meta?.delivery, 'Delivery card must attach when turn actually edited worktree');
+    assert.equal(post1.meta.delivery.merged, false);
+
+    // Turn 2: sirius replies WITHOUT modifying its worktree -> MUST NOT attach stale Delivery Card!
+    turnActions.set('sirius', async () => ({
+      ok: true,
+      reply: 'Just a discussion comment, no code edits this turn.',
+      sessionId: 's-sirius',
+    }));
+    await fetch(`${hub.url}/api/board`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ body: '@sirius quick question only' }),
+    });
+    await waitFor(() => hub.store.getMember('sirius').totalTurns === 2 && hub.store.getMember('sirius').status === 'waiting');
+    const post2 = hub.store.listPosts().find((p) => p.author === 'sirius' && p.body.includes('no code edits'));
+    assert.ok(post2);
+    assert.equal(post2.meta?.delivery, undefined, 'Stale Delivery Card must NOT attach on non-editing turns');
+
+    // Turn 3: vega submits Draft Quest #1 -> sirius wakes to review and calls task_review ->
+    // MUST suppress duplicate auto_reply even if sirius returns non-empty stdout text!
+    turnActions.set('sirius', async () => {
+      const rev = await callMcp(hub.url, sirius.token, 'task_review', {
+        task_id: draftQ.data.task.id,
+        decision: 'approve',
+        note: 'Looks solid.',
+      });
+      assert.equal(rev.isError, false);
+      return { ok: true, reply: 'STRAY_DUPLICATE_AUTOREPLY_MUST_BE_SUPPRESSED', sessionId: 's-sirius' };
+    });
+    await callMcp(hub.url, vega.token, 'task_submit', {
+      task_id: draftQ.data.task.id,
+      summary: 'Done',
+    });
+    await waitFor(() => hub.store.getMember('sirius').totalTurns === 3 && hub.store.getMember('sirius').status === 'waiting');
+    const allPosts = hub.store.listPosts();
+    assert.equal(
+      allPosts.some((p) => p.body.includes('STRAY_DUPLICATE_AUTOREPLY_MUST_BE_SUPPRESSED')),
+      false,
+      'auto_reply must be suppressed when turn settled via task_review'
+    );
+
+    // Merging sirius branch WITHOUT passing postId still marks post1's Delivery Card as merged=true!
+    const mergeRes = await fetch(`${hub.url}/api/members/sirius/merge`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(mergeRes.status, 200);
+    const refreshedPost1 = hub.store.getPost(post1.id);
+    assert.equal(refreshedPost1.meta?.delivery?.merged, true, 'All delivery cards on merged branch must sync to merged=true');
   } finally {
     await hub.stop();
     if (prevHome === undefined) delete process.env.SWARM_IT_HOME;

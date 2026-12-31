@@ -335,7 +335,7 @@ async function api(method, path, body) {
 }
 
 function engineLabel(engine) {
-  if (engine === 'agy') return 'Gemini';
+  if (engine === 'agy') return 'AGY';
   if (engine === 'codex') return 'Codex';
   if (engine === 'human') return t('engineHuman');
   return engine;
@@ -1961,7 +1961,13 @@ function renderTasks() {
         }
       </div>
       ${tsk.acceptanceCriteria ? `<div class="quest-criteria">${escapeHtml(tsk.acceptanceCriteria)}</div>` : ''}
-      ${tsk.submission?.summary ? `<div class="muted tiny">${escapeHtml(tsk.submission.summary)}</div>` : tsk.result ? `<div class="muted tiny">${escapeHtml(t('taskResult', { result: tsk.result }))}</div>` : ''}
+      ${
+        tsk.submission?.summary
+          ? `<div class="muted tiny quest-summary-clamp" title="${escapeHtml(tsk.submission.summary)}">${escapeHtml(tsk.submission.summary)}</div>`
+          : tsk.result
+            ? `<div class="muted tiny quest-summary-clamp" title="${escapeHtml(tsk.result)}">${escapeHtml(t('taskResult', { result: tsk.result }))}</div>`
+            : ''
+      }
       ${
         isRejecting
           ? `<form class="quest-reject-form" data-reject-form="${tsk.id}">

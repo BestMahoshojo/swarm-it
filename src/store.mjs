@@ -188,6 +188,7 @@ export class SwarmStore {
         blind_round_id INTEGER,
         passed INTEGER NOT NULL DEFAULT 0,
         pass_reason TEXT,
+        settled INTEGER NOT NULL DEFAULT 0,
         started_at TEXT NOT NULL,
         ended_at TEXT,
         status TEXT NOT NULL DEFAULT 'running',
@@ -356,6 +357,9 @@ export class SwarmStore {
     }
     if (!turnCols.has('pass_reason')) {
       this.db.exec('ALTER TABLE turns ADD COLUMN pass_reason TEXT');
+    }
+    if (!turnCols.has('settled')) {
+      this.db.exec('ALTER TABLE turns ADD COLUMN settled INTEGER NOT NULL DEFAULT 0');
     }
     const taskCols = new Set(
       this.db
@@ -2142,6 +2146,41 @@ export class SwarmStore {
     };
   }
 
+  markTurnSettled(turnId) {
+    if (turnId == null) return;
+    this.db.prepare('UPDATE turns SET settled = 1 WHERE id = ?').run(Number(turnId));
+  }
+
+  markBranchDeliveriesMerged({ branchName = null, memberName = null, mergedAt = null, completedTaskId = null } = {}) {
+    const cleanBranch = branchName ? String(branchName).trim() : null;
+    const cleanMember = memberName ? String(memberName).trim().replace(/^@+/, '').toLowerCase() : null;
+    if (!cleanBranch && !cleanMember) return [];
+    const ts = mergedAt || nowIso();
+    const rows = this.db
+      .prepare(`SELECT id, meta_json FROM posts WHERE meta_json LIKE '%"delivery"%'`)
+      .all();
+    const updatedPosts = [];
+    for (const row of rows) {
+      const meta = safeJsonParse(row.meta_json || '{}', {});
+      const d = meta?.delivery;
+      if (!d || d.merged) continue;
+      const branchMatch = cleanBranch && d.branch === cleanBranch;
+      const memberMatch = cleanMember && !cleanBranch && String(d.memberName || '').toLowerCase() === cleanMember;
+      if (!branchMatch && !memberMatch) continue;
+      const nextDelivery = {
+        ...d,
+        merged: true,
+        mergedAt: ts,
+        taskCompleted:
+          Boolean(d.taskCompleted) ||
+          (completedTaskId != null && Number(d.taskId) === Number(completedTaskId)),
+      };
+      const updated = this.updatePostMeta(Number(row.id), { delivery: nextDelivery });
+      if (updated) updatedPosts.push(updated);
+    }
+    return updatedPosts;
+  }
+
   passTurn(turnId, memberName, reason = '') {
     const cleanName = String(memberName || '').trim().replace(/^@+/, '').toLowerCase();
     const cleanReason = String(reason || '').trim().slice(0, 300);
@@ -2687,10 +2726,11 @@ export class SwarmStore {
         : safeJsonParse(turn.reply_visibility_targets_json || '[]', []);
       const turnTaskId = turn.reply_task_id != null ? Number(turn.reply_task_id) : null;
       const didPass = Number(turn.passed || 0) === 1;
+      const didSettle = Number(turn.settled || 0) === 1;
 
       if (ok) {
         nextSeenPostId = Math.max(nextSeenPostId, Number(claimedUpToPostId || 0));
-        if (!didPass && Number(turn.explicit_posts || 0) === 0 && reply && reply.trim()) {
+        if (!didPass && !didSettle && Number(turn.explicit_posts || 0) === 0 && reply && reply.trim()) {
           const autoScopeDraft = { author: memberName, visibility: turnVis, visibilityTargets: turnVisTargets };
           const cleanMentions = inOpenBlind
             ? []

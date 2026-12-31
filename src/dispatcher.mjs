@@ -18,6 +18,7 @@ import {
   createMemberWorktree,
   ensureGitExclude,
   ensureGitWorktreeReady,
+  getWorktreeFingerprint,
   inspectGitRepo,
   mergeMemberWorktree,
   removeMemberWorktree,
@@ -47,6 +48,7 @@ export class SwarmDispatcher {
     this.liveStreams = new Map(); // memberName -> { memberName, engine, text, thought, tool, updatedAt }
     this.contextUsages = new Map(); // memberName -> { used, size, pct }
     this._lastCharterHashByMember = new Map(); // memberName -> last injected SWARM.md sha1
+    this._lastDeliveredWorktreeSig = new Map(); // memberName -> worktree fingerprint already surfaced on a Delivery Card
     this._activityListeners = new Set();
     this._streamListeners = new Set();
     this._contextListeners = new Set();
@@ -857,6 +859,13 @@ export class SwarmDispatcher {
         });
       }
     }
+    // Sync every unmerged Delivery Card referencing this branch so stale "Merge" buttons never linger
+    this.store.markBranchDeliveriesMerged({
+      branchName: merged.branchName,
+      memberName: member.name,
+      mergedAt,
+      completedTaskId,
+    });
     this.store.addPost({
       author: 'system',
       authorEngine: 'system',
@@ -1047,6 +1056,7 @@ export class SwarmDispatcher {
     if (!member || member.workspaceMode !== 'worktree') return null;
     const wtSummary = summarizeWorktreeChanges(member.workspacePath, member.baseCommit);
     if (!wtSummary.hasChanges) return null;
+    this._lastDeliveredWorktreeSig.set(member.name, getWorktreeFingerprint(member.workspacePath));
     return {
       memberName: member.name,
       engine: member.engine,
@@ -1144,6 +1154,9 @@ export class SwarmDispatcher {
       worktreePath: submitterMember?.workspacePath || null,
       verify,
     });
+    if (actor !== 'human') {
+      this.store.markTurnSettled(this.getActiveTurnId(actor));
+    }
 
     const aiReviewers = task.reviewers.filter((r) => r !== 'human');
     let wokeMembers = [];
@@ -1229,6 +1242,9 @@ export class SwarmDispatcher {
       decision,
       note,
     });
+    if (cleanReviewer !== 'human') {
+      this.store.markTurnSettled(this.getActiveTurnId(cleanReviewer));
+    }
 
     let wokeMembers = [];
     let councilPost = null;
@@ -1758,34 +1774,40 @@ export class SwarmDispatcher {
         aborted: Boolean(result.aborted),
       });
 
-      // Attach inline Worktree Delivery Card if this isolated builder produced real workspace changes
-      if (result.ok && member.workspaceMode === 'worktree') {
-        const wtSummary = summarizeWorktreeChanges(member.workspacePath, member.baseCommit);
-        if (wtSummary.hasChanges) {
-          const targetPost = completed?.fallbackPost || this.store.getLatestPostForTurn(turnId);
-          if (targetPost) {
-            const activeTask =
-              this.store
-                .listTasks()
-                .find((t) => t.owner === member.name && t.status === 'in_progress') || null;
-            this.store.updatePostMeta(targetPost.id, {
-              delivery: {
-                memberName: member.name,
-                engine: member.engine,
-                branch: wtSummary.branch || member.branchName || null,
-                fileCount: wtSummary.fileCount,
-                additions: wtSummary.additions,
-                deletions: wtSummary.deletions,
-                files: wtSummary.files.slice(0, 8),
-                commitsAhead: wtSummary.commitsAhead,
-                dirty: wtSummary.dirty,
-                taskId: activeTask?.id ?? null,
-                taskTitle: activeTask?.title ?? null,
-                verifyCommand: this.store.getSwarmState().verifyCommand || '',
-                verify: null,
-                merged: false,
-              },
-            });
+      // Attach inline Worktree Delivery Card ONLY when this member's worktree has new unreported changes
+      // (deduplicated by worktree fingerprint so subsequent review/chat turns never re-attach stale cards)
+      if (result.ok && member.workspaceMode === 'worktree' && !member.readonly) {
+        const afterWorktreeSig = getWorktreeFingerprint(member.workspacePath);
+        const prevDeliveredSig = this._lastDeliveredWorktreeSig.get(member.name);
+        if (afterWorktreeSig && afterWorktreeSig !== prevDeliveredSig) {
+          const wtSummary = summarizeWorktreeChanges(member.workspacePath, member.baseCommit);
+          if (wtSummary.hasChanges) {
+            const targetPost = completed?.fallbackPost || this.store.getLatestPostForTurn(turnId);
+            if (targetPost && !targetPost.meta?.delivery) {
+              const activeTask =
+                this.store
+                  .listTasks()
+                  .find((t) => t.owner === member.name && t.status === 'in_progress') || null;
+              this.store.updatePostMeta(targetPost.id, {
+                delivery: {
+                  memberName: member.name,
+                  engine: member.engine,
+                  branch: wtSummary.branch || member.branchName || null,
+                  fileCount: wtSummary.fileCount,
+                  additions: wtSummary.additions,
+                  deletions: wtSummary.deletions,
+                  files: wtSummary.files.slice(0, 8),
+                  commitsAhead: wtSummary.commitsAhead,
+                  dirty: wtSummary.dirty,
+                  taskId: activeTask?.id ?? null,
+                  taskTitle: activeTask?.title ?? null,
+                  verifyCommand: this.store.getSwarmState().verifyCommand || '',
+                  verify: null,
+                  merged: false,
+                },
+              });
+              this._lastDeliveredWorktreeSig.set(member.name, afterWorktreeSig);
+            }
           }
         }
       }

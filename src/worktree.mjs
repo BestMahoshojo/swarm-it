@@ -197,6 +197,29 @@ export function getWorktreeStatusAndDiff(workspacePath, baseCommit = null) {
 }
 
 /**
+ * Lightweight fingerprint of a worktree's current state (HEAD + porcelain status + numstat).
+ * Used before/after a turn so Delivery Cards only attach when THAT turn actually produced changes.
+ */
+export function getWorktreeFingerprint(workspacePath) {
+  if (!workspacePath || !fs.existsSync(workspacePath)) return '';
+  const info = inspectGitRepo(workspacePath);
+  if (!info.isGitRepo) return '';
+  let porcelain = '';
+  let numstat = '';
+  try {
+    porcelain = runGit(workspacePath, ['status', '--porcelain']);
+  } catch {
+    porcelain = '';
+  }
+  try {
+    numstat = runGit(workspacePath, ['diff', '--numstat']);
+  } catch {
+    numstat = '';
+  }
+  return `${info.headCommit || ''}\n---\n${porcelain}\n---\n${numstat}`;
+}
+
+/**
  * Compute a concise, structured summary of changes in a member's worktree
  * (both committed changes since baseCommit and uncommitted/untracked files)
  * for inline Delivery Cards in the chat stream.

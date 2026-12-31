@@ -4182,3 +4182,12 @@ body.welcome-page {
 .shared-doc-pane.hidden {
   display: none;
 }
+
+.quest-summary-clamp {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.45;
+  word-break: break-word;
+}

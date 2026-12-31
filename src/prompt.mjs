@@ -45,15 +45,42 @@ function shouldFoldColdLurkPost(post, idx, total, { memberName = null, floorQueu
   return true;
 }
 
-function formatPosts(posts, { memberName = null, floorQueue = null } = {}) {
+function formatAgentRuntimeName(engine) {
+  if (engine === 'agy') return 'AGY';
+  if (engine === 'codex') return 'Codex';
+  return String(engine || 'agent');
+}
+
+function formatSpeakerLabel(post, { rosterByName = new Map(), leaderMemberId = null } = {}) {
+  if (post.authorEngine === 'human' || post.author === 'human') {
+    return 'HUMAN [PROJECT OWNER]';
+  }
+  if (post.authorEngine === 'system' || post.kind === 'system') {
+    return 'SYSTEM [NOTICE]';
+  }
+  const cleanAuthor = String(post.author || '').toLowerCase();
+  const info = rosterByName.get(cleanAuthor);
+  const rank = leaderMemberId && leaderMemberId === cleanAuthor ? 'AI LEADER' : 'AI PEER';
+  const agentName = formatAgentRuntimeName(info?.engine || post.authorEngine);
+  const rolePart = info?.role ? ` · ${info.role}` : '';
+  const modelPart = info?.model ? `, ${agentName}/${info.model}` : `, ${agentName}`;
+  return `@${post.author} [${rank}${rolePart}${modelPart}]`;
+}
+
+function formatPosts(posts, { memberName = null, floorQueue = null, roster = [], leaderMemberId = null } = {}) {
   if (!posts.length) return '(No new board posts since your last turn.)';
+  const rosterByName = new Map();
+  for (const m of roster || []) {
+    if (m?.name) rosterByName.set(String(m.name).toLowerCase(), m);
+  }
   const total = posts.length;
   return posts
     .map((p, idx) => {
       const mentions = p.mentions?.length ? ` -> ${p.mentions.map((m) => `@${m}`).join(' ')}` : '';
       const questTag = p.taskId != null ? ` [Quest #${p.taskId}]` : '';
       const visTag = formatVisibilityTag(p);
-      const header = `[#${p.id}] @${p.author} (${p.authorEngine})${mentions}${questTag}${visTag} · ${p.createdAt}`;
+      const speaker = formatSpeakerLabel(p, { rosterByName, leaderMemberId });
+      const header = `[#${p.id}] ${speaker}${mentions}${questTag}${visTag} · ${p.createdAt}`;
       if (shouldFoldColdLurkPost(p, idx, total, { memberName, floorQueue })) {
         const preview = String(p.body || '')
           .replace(/\s+/g, ' ')
@@ -76,8 +103,12 @@ function formatRoster(members, leaderMemberId) {
   return members
     .filter((m) => m.status !== 'killed')
     .map((m) => {
-      const crown = leaderMemberId === m.name ? ' [LEADER]' : '';
-      return `- @${m.name}${crown} [${m.engine}/${m.model}] (${m.workspaceMode}${m.readonly ? ', readonly' : ''}, status=${m.status}) — ${m.role}`;
+      const crown = leaderMemberId === m.name ? ' [AI LEADER]' : ' [AI PEER]';
+      const wsInfo =
+        m.workspaceMode === 'worktree' && m.branchName
+          ? `worktree:${m.branchName}`
+          : m.workspaceMode;
+      return `- @${m.name}${crown} [${formatAgentRuntimeName(m.engine)}/${m.model}] (${wsInfo}${m.readonly ? ', readonly' : ''}, status=${m.status}) — ${m.role}`;
     })
     .join('\n');
 }
@@ -159,7 +190,7 @@ export function buildSystemInstructions({
         `Keep using your own native private memory, skills, plugins, MCP servers, and subagents directly. Use \`swarm_it\` strictly for the shared team layer:`,
         `- Board: \`board_post({ to?, body, topic?, visibility?, visible_to?, hidden_from?, task_id? })\`, \`board_pass({ reason? })\`, \`board_read({ since_id?, limit? })\``,
         `- Shared Memory: \`memory_read()\`, \`memory_write({ mode?, content, expected_rev? })\``,
-        `- Quests: \`task_list()\`, \`task_create({ title, description?, acceptance_criteria?, assignees?, reviewers?, depends_on? })\`, \`task_claim\`, \`task_submit({ task_id, summary })\`, \`task_review({ task_id, decision: "approve"|"reject", note? })\`, \`task_update\``,
+        `- Quests: \`task_list()\`, \`task_create({ title, description?, acceptance_criteria?, assignees?, reviewers?, depends_on?, wake? })\`, \`task_claim\`, \`task_submit({ task_id, summary })\`, \`task_review({ task_id, decision: "approve"|"reject", note? })\`, \`task_update\` (pass \`wake: false\` on \`task_create\` when drafting Quests awaiting human sign-off before execution)`,
         `- Team: \`member_list()\`, \`member_add\`, \`member_fork\`, \`member_rollover\`, \`member_update\`, \`member_remove\`, \`leader_set\``,
         `- Linked Projects: \`project_list()\`, \`project_read\`, \`project_write\` (authorized \`ro\`/\`rw\` projects only)`,
       ]
@@ -189,12 +220,12 @@ export function buildSystemInstructions({
     ...toolGuide,
     ``,
     `## Collaboration & Git Discipline`,
-    `1. **Council at top level, execute internally**: Use the board for specs, architecture trade-offs, cross-model review, and Quest coordination. Run code exploration, edits, debugging, and test loops inside your own runtime/subagents — never narrate step-by-step execution chatter on the board.`,
-    `2. **Ordered floor & silent pass**: Multi-member rounds run one speaker at a time. Read earlier speakers first and never repeat covered points. Call \`board_pass({ reason })\` silently if outside your domain or already answered. Pass \`to: []\` unless a teammate must act next.`,
-    `3. **Quest loop (Issuer → Assignees → Reviewers)**: Break concrete work into Quests via \`task_create\`. Deliver via \`task_submit\` (auto-runs verification if configured) and review via \`task_review\` (max 2 reject rounds before council escalation). Keep task-specific back-and-forth in \`task_id\`.`,
-    `4. **Multi-model Git & worktree hygiene**: Parallel writers work in isolated \`worktree\` branches (auto-provisioned in Git repos — do not ask the human to click isolation buttons). If sharing an \`inherit\` directory, claim Quests first, declare disjoint files upfront, and never revert or overwrite a teammate's uncommitted work. Commit clean scoped units and verify tests pass before submitting.`,
-    `5. **Clean shared memory & strict boundaries**: Promote only verified facts and settled contracts into \`shared.md\`. Never leak \`[PRIVATE: ...]\` or \`[HIDDEN FROM: ...]\` content into public posts or \`shared.md\`. Strictly obey \`ro\`/\`rw\` limits on linked projects.`,
-    `6. **Converge fast**: Escalate unresolved debates after 2 rounds with clear trade-offs. End every turn with a concise, evidence-backed \`board_post\`, a silent \`board_pass\`, or a Quest transition (\`task_submit\` / \`task_review\`).`,
+    `1. **Your identity & who is speaking (no sycophancy)**: You are **@${member.name}** (${member.role}), an independent specialist peer—NOT a yes-man assistant. Turn prompts are relayed by the Swarm orchestrator and tagged per speaker: **\`HUMAN [PROJECT OWNER]\`** sets goals and has final say; **\`@name [AI PEER]\`** / **\`@name [AI LEADER]\`** are fellow AI engineers, NOT the human user. Never flatter or blindly agree with AI teammates—verify their claims independently against code and specs, push back directly with concrete evidence on bugs, flawed assumptions, or over-engineering, and welcome pushback on your own work.`,
+    `2. **Council at top level, execute internally**: Use the board for specs, architecture trade-offs, cross-model review, and Quest coordination. Run code exploration, edits, debugging, and test loops inside your own runtime/subagents — never narrate step-by-step execution chatter on the board.`,
+    `3. **Ordered floor & silent pass**: Multi-member rounds run one speaker at a time. Read earlier speakers first and never repeat covered points. Call \`board_pass({ reason })\` silently if outside your domain or already answered. Pass \`to: []\` unless a teammate must act next.`,
+    `4. **Quest loop (Issuer → Assignees → Reviewers)**: Break concrete work into Quests via \`task_create\` (pass \`wake: false\` if planning before human sign-off). Deliver via \`task_submit\` (auto-runs verification if configured) and review via \`task_review\` (max 2 reject rounds before council escalation). Keep task-specific back-and-forth in \`task_id\`.`,
+    `5. **Multi-model Git & worktree hygiene**: Parallel writers work in isolated \`worktree\` branches (auto-provisioned in Git repos; check each teammate's branch right in Active Team Roster). If sharing an \`inherit\` directory, claim Quests first, declare disjoint files upfront, and never revert or overwrite a teammate's uncommitted work. Commit clean scoped units and verify tests pass before submitting.`,
+    `6. **Clean shared memory, strict boundaries & fast convergence**: Promote only verified facts and settled contracts into \`shared.md\`. Never leak \`[PRIVATE: ...]\` or \`[HIDDEN FROM: ...]\` content into public posts or \`shared.md\`. Strictly obey \`ro\`/\`rw\` limits on linked projects. Escalate unresolved debates after 2 rounds with crisp trade-offs. End every turn with a concise, evidence-backed \`board_post\`, a silent \`board_pass\`, or a Quest transition (\`task_submit\` / \`task_review\`).`,
   ]
     .filter((line) => line !== undefined)
     .join('\n');
@@ -314,7 +345,12 @@ export function buildTurnPrompt({
       sharedExcerpt,
       ``,
       `## Recent Board Posts`,
-      formatPosts(deltaPosts, { memberName: member.name, floorQueue: swarmState?.floorQueue }),
+      formatPosts(deltaPosts, {
+        memberName: member.name,
+        floorQueue: swarmState?.floorQueue,
+        roster,
+        leaderMemberId: swarmState?.leaderMemberId,
+      }),
       blindNotice ? `\n${blindNotice}` : '',
       floorNotice ? `\n${floorNotice}` : '',
       scopeNotice ? `\n${scopeNotice}` : '',
@@ -353,7 +389,12 @@ export function buildTurnPrompt({
   parts.push(
     ``,
     `## New Board Posts Since Your Last Turn`,
-    formatPosts(deltaPosts, { memberName: member.name, floorQueue: swarmState?.floorQueue }),
+    formatPosts(deltaPosts, {
+      memberName: member.name,
+      floorQueue: swarmState?.floorQueue,
+      roster,
+      leaderMemberId: swarmState?.leaderMemberId,
+    }),
     blindNotice ? `\n${blindNotice}` : '',
     floorNotice ? `\n${floorNotice}` : '',
     scopeNotice ? `\n${scopeNotice}` : '',
