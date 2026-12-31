@@ -24,7 +24,8 @@ Modern coding agents are remarkably strong in different ways—Gemini (Antigravi
 
 ## What You Can Do With It
 
-- **Executive Project Council**: Bring Gemini (Antigravity) and Codex (GPT) leaders—Chief Architect, Implementation Lead, Design Director, Frontend/Backend Leads—into one calm project council to debate trade-offs, align specs, and complement blind spots while delegating heavy coding/exploration down to each agent's own native subagents and tools.
+- **Executive Project Council & Ordered Floor Control**: Bring Gemini (Antigravity) and Codex (GPT) leaders—Chief Architect, Implementation Lead, Design Director, Frontend/Backend Leads—into one calm project council. Multi-member council discussions run **one speaker at a time in order** so later speakers read earlier points without racing or repeating; members with nothing to add call `board_pass` silently (0 chat bubbles, logged quietly in Notices). Heavy coding/exploration stays inside each agent's own native subagents and tools.
+- **Multi-Channel Workspace (Council Hall · 1v1 DM · Quest Rooms)**: Keep the main **Council Hall** focused on top-level decisions, switch any member card into a dedicated **1v1 DM** channel (kept out of the Hall), and open any Quest's **Discuss** room so Quest-specific back-and-forth stays strictly scoped to that Quest's participants.
 - **RPG-Style Quest Board (Issuer · Assignees · Reviewers)**: Post Quests with explicit **Issuer**, **Assignees** (multi-model), **Reviewers** (cross-engine peers and/or human), and acceptance criteria. Assignees run the project verification gate automatically on `task_submit`, reviewers sign off or reject via `task_review` (looping fixes back automatically with a 2-round circuit breaker that escalates deadlocks to council), and only final consensus surfaces to the council board.
 - **Blind Independent Rounds & Scoped Visibility**: Toggle **Blind Independent Answer** so Gemini and Codex form independent conclusions without anchoring on each other—drafts stay isolated until everyone submits, then auto-reveal with a 1-click cross-critique round. Both humans and AIs can scope messages to Public, Specific Members, Hide-From, DM, or Human-Only.
 - **Worktree Delivery Cards & Verification Gate**: When adding a second writer in a Git repo, Swarm it defaults to an isolated worktree. Completed worktree turns automatically attach an inline **Delivery Card** showing branch, linked Quest, changed files, and `+/-` stats, with 1-click **Diff**, **Run Verify**, **Cross-Engine Review**, and **Merge** (auto-completing linked Quests).
@@ -131,7 +132,7 @@ swarmit diff|merge|prune [member]                  # inspect, merge, or clean up
 
 | Category | Tools |
 | --- | --- |
-| **Shared Board** | `board_read`, `board_post` |
+| **Shared Board** | `board_read`, `board_post` (incl. `task_id` Quest rooms), `board_pass` |
 | **Shared Memory** | `memory_read`, `memory_write` |
 | **Quest Board** | `task_list`, `task_create`, `task_claim`, `task_submit`, `task_review`, `task_update` |
 | **Team & Roles** | `member_list`, `member_add`, `member_fork`, `member_rollover`, `member_update`, `member_remove`, `leader_set` |

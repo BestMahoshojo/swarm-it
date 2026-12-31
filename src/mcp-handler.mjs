@@ -49,6 +49,25 @@ export const SWARM_MCP_TOOLS = [
           items: { type: 'string' },
           description: 'Member names hidden from reading this post (implies visibility="except").',
         },
+        task_id: {
+          type: 'integer',
+          description:
+            'Optional Quest ID to post inside that Quest’s focused discussion room (auto-scopes visibility to that Quest’s participants and keeps the main Council Hall clean).',
+        },
+      },
+    },
+  },
+  {
+    name: 'board_pass',
+    description:
+      'Silently pass your current turn without posting a chat bubble to the Council Hall (e.g. when a question is outside your domain or already covered by earlier speakers). Logs a quiet notice in the Notifications drawer and immediately hands the floor to the next speaker.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        reason: {
+          type: 'string',
+          description: 'Optional brief reason for passing (e.g. "UI-only change, backend unaffected" or "agree with @member above").',
+        },
       },
     },
   },
@@ -751,6 +770,7 @@ export async function handleHubMcpRpc({ rpc, identity, store, dispatcher }) {
           visibility: args.visibility ?? null,
           visibleTo: args.visible_to ?? null,
           hiddenFrom: args.hidden_from ?? null,
+          taskId: args.task_id ?? null,
           body: args.body,
           topic: args.topic || null,
           turnId: activeTurnId,
@@ -758,6 +778,15 @@ export async function handleHubMcpRpc({ rpc, identity, store, dispatcher }) {
           isHuman: identity.kind === 'human',
         });
         dispatcher.schedule();
+        break;
+      }
+
+      case 'board_pass': {
+        if (identity.kind !== 'member') {
+          throw new Error('board_pass can only be called by an AI member during its turn.');
+        }
+        const activeTurnId = dispatcher.getActiveTurnId(identity.name);
+        data = store.passTurn(activeTurnId, identity.name, args.reason || '');
         break;
       }
 

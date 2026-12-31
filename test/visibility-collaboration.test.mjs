@@ -210,7 +210,12 @@ test('end-to-end visibility isolation across prompt, auto_reply, MCP board_read/
     });
     assert.equal(hideRes.status, 201);
     const hideData = await hideRes.json();
-    assert.deepEqual(hideData.wokeMembers.sort(), ['codex-lead', 'gemini-rev']);
+    assert.deepEqual(
+      [...hideData.wokeMembers, ...(hideData.queuedMembers || [])].sort(),
+      ['codex-lead', 'gemini-rev']
+    );
+    assert.equal(hideData.wokeMembers.length, 1);
+    assert.equal((hideData.queuedMembers || []).length, 1);
 
     await waitFor(
       () =>
@@ -396,7 +401,11 @@ test('end-to-end visibility isolation across prompt, auto_reply, MCP board_read/
     });
     assert.equal(peerPub.status, 201);
     const peerPubData = await peerPub.json();
-    assert.deepEqual(peerPubData.wokeMembers.sort(), ['codex-lead', 'gemini-dev', 'gemini-rev']);
+    assert.equal(peerPubData.wokeMembers.length, 1);
+    assert.deepEqual(
+      [...peerPubData.wokeMembers, ...(peerPubData.queuedMembers || [])].sort(),
+      ['codex-lead', 'gemini-dev', 'gemini-rev']
+    );
 
     const peerExcept = await fetch(`${hub.url}/api/board`, {
       method: 'POST',
@@ -409,7 +418,11 @@ test('end-to-end visibility isolation across prompt, auto_reply, MCP board_read/
     });
     assert.equal(peerExcept.status, 201);
     const peerExceptData = await peerExcept.json();
-    assert.deepEqual(peerExceptData.wokeMembers.sort(), ['codex-lead', 'gemini-rev']);
+    assert.equal(peerExceptData.wokeMembers.length, 1);
+    assert.deepEqual(
+      [...peerExceptData.wokeMembers, ...(peerExceptData.queuedMembers || [])].sort(),
+      ['codex-lead', 'gemini-rev']
+    );
 
     const peerSingle = await fetch(`${hub.url}/api/board`, {
       method: 'POST',
@@ -422,6 +435,7 @@ test('end-to-end visibility isolation across prompt, auto_reply, MCP board_read/
     assert.equal(peerSingle.status, 201);
     const peerSingleData = await peerSingle.json();
     assert.deepEqual(peerSingleData.wokeMembers, ['gemini-rev']);
+    assert.deepEqual(peerSingleData.queuedMembers, []);
   } finally {
     await hub.stop();
     if (prevHome === undefined) delete process.env.SWARM_IT_HOME;

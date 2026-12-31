@@ -29,6 +29,9 @@ const state = {
   composerScope: { mode: 'public', targets: [], sticky: false, blind: false },
   scopePopoverOpen: false,
   boardViewerFilter: 'all', // 'all' | 'public' | 'member:<name>'
+  activeChannel: { kind: 'hall', target: null }, // 'hall' | 'dm' | 'quest'
+  unreadDms: {},
+  unreadQuests: {},
   activeRightTab: 'tasks',
   unreadNotifCount: 0,
   questDraftAssignees: [],
@@ -570,6 +573,8 @@ function renderTopbar() {
   const routeHint = $('composer-route-hint');
   if (routeHint) renderComposerRouteHint();
   renderScopePill();
+  renderChannelHeader();
+  renderFloorQueueBar();
   renderBoardTopStrip();
 
   const banner = $('pause-banner');
@@ -709,11 +714,20 @@ function pruneComposerScope() {
 
 function renderScopePill({ rerenderPopover = true } = {}) {
   pruneComposerScope();
+  const wrap = document.querySelector('.scope-pill-wrap');
   const btn = $('btn-scope');
   const iconEl = $('scope-pill-icon');
   const labelEl = $('scope-pill-label');
   const resetBtn = $('btn-scope-reset');
   if (!btn || !iconEl || !labelEl || !resetBtn) return;
+
+  if (state.activeChannel.kind !== 'hall') {
+    wrap?.classList.add('hidden');
+    state.scopePopoverOpen = false;
+    $('scope-popover')?.classList.add('hidden');
+    return;
+  }
+  wrap?.classList.remove('hidden');
 
   const { mode, targets, blind } = state.composerScope;
   btn.className = `scope-pill mode-${mode}${blind ? ' mode-blind' : ''}`;
@@ -821,8 +835,13 @@ function renderBoardTopStrip() {
 
   pruneComposerScope();
   const alive = state.members.filter((m) => m.status !== 'killed');
-  const hasScopedPosts = state.posts.some((p) => p.visibility && p.visibility !== 'public');
-  const showViewerBar = hasScopedPosts || state.boardViewerFilter !== 'all';
+  const inHall = state.activeChannel.kind === 'hall';
+  const hasScopedPosts =
+    inHall &&
+    state.posts.some(
+      (p) => !isSystemNotificationPost(p) && p.taskId == null && !getPureDmMember(p) && p.visibility && p.visibility !== 'public'
+    );
+  const showViewerBar = inHall && (hasScopedPosts || state.boardViewerFilter !== 'all');
 
   if (showViewerBar) {
     viewerWrap.classList.remove('hidden');
@@ -953,7 +972,28 @@ function extractDraftMentions(text) {
 
 function renderComposerRouteHint() {
   const routeHint = $('composer-route-hint');
+  const input = $('composer-input');
   if (!routeHint || !state.swarm) return;
+
+  if (state.activeChannel.kind === 'dm' && state.activeChannel.target) {
+    const target = state.activeChannel.target;
+    if (input) input.placeholder = t('channelDmPlaceholder', { name: target });
+    routeHint.textContent = t('channelDmRouteHint', { name: target });
+    return;
+  }
+  if (state.activeChannel.kind === 'quest' && state.activeChannel.target != null) {
+    const id = state.activeChannel.target;
+    const tsk = state.tasks.find((x) => x.id === id);
+    const participants = getQuestParticipants(tsk);
+    const membersText = participants.length
+      ? participants.map((m) => `@${m}`).join(' → ')
+      : t('channelQuestNoMembers');
+    if (input) input.placeholder = t('channelQuestPlaceholder', { id });
+    routeHint.textContent = t('channelQuestRouteHint', { id, members: membersText });
+    return;
+  }
+  if (input) input.placeholder = t('composerPlaceholder');
+
   const { mode, targets, blind } = state.composerScope;
   if (blind) {
     routeHint.textContent = t('routeBlindHint');
@@ -1107,11 +1147,155 @@ function hideContextRingTooltip() {
   $('ctx-ring-tooltip')?.classList.add('hidden');
 }
 
+function getPureDmMember(post) {
+  if (!post || isSystemNotificationPost(post)) return null;
+  if (post.taskId != null) return null;
+  if (post.meta?.blind) return null;
+  if ((post.visibility || 'public') !== 'only') return null;
+  const targets = Array.isArray(post.visibilityTargets) ? post.visibilityTargets : [];
+  if (targets.length !== 1) return null;
+  return targets[0] || null;
+}
+
+function getQuestParticipants(task) {
+  if (!task) return [];
+  const alive = new Set(state.members.filter((m) => m.status !== 'killed').map((m) => m.name));
+  const raw = [
+    ...(Array.isArray(task.assignees) ? task.assignees : task.owner ? [task.owner] : []),
+    ...(Array.isArray(task.reviewers) ? task.reviewers : []),
+    task.createdBy,
+  ];
+  const out = [];
+  const seen = new Set();
+  for (const item of raw) {
+    const n = String(item || '').trim().toLowerCase();
+    if (!n || n === 'human' || n === 'system' || !alive.has(n) || seen.has(n)) continue;
+    seen.add(n);
+    out.push(n);
+  }
+  return out;
+}
+
+function validateActiveChannel() {
+  if (state.activeChannel.kind === 'dm') {
+    const alive = state.members.some(
+      (m) => m.status !== 'killed' && m.name === state.activeChannel.target
+    );
+    if (!alive) state.activeChannel = { kind: 'hall', target: null };
+  } else if (state.activeChannel.kind === 'quest') {
+    const exists = state.tasks.some((x) => x.id === state.activeChannel.target);
+    if (!exists) state.activeChannel = { kind: 'hall', target: null };
+  }
+}
+
+function setActiveChannel(kind, target = null) {
+  if (kind === 'dm' && target) {
+    state.activeChannel = { kind: 'dm', target };
+    delete state.unreadDms[target];
+  } else if (kind === 'quest' && target != null) {
+    const id = Number(target);
+    state.activeChannel = { kind: 'quest', target: id };
+    delete state.unreadQuests[id];
+  } else {
+    state.activeChannel = { kind: 'hall', target: null };
+  }
+  state.scopePopoverOpen = false;
+  renderScopePopover();
+  renderRoster();
+  renderTasks();
+  renderBoard({ scrollToBottom: true });
+  if (kind !== 'hall') $('composer-input')?.focus();
+}
+
+function renderChannelHeader() {
+  const hdr = $('channel-header');
+  if (!hdr) return;
+  validateActiveChannel();
+  if (state.activeChannel.kind === 'hall') {
+    hdr.classList.add('hidden');
+    hdr.innerHTML = '';
+    return;
+  }
+
+  hdr.classList.remove('hidden');
+  if (state.activeChannel.kind === 'dm') {
+    const name = state.activeChannel.target;
+    const m = state.members.find((x) => x.name === name);
+    const vis = getMemberVisual(m || name);
+    hdr.innerHTML = `
+      <div class="channel-header-left ${vis.colorClass}">
+        <button type="button" id="btn-channel-back" class="channel-back-btn">${escapeHtml(t('channelBackHall'))}</button>
+        <span class="avatar-dot roster-avatar member-colored">${escapeHtml(vis.monogram)}</span>
+        <span class="channel-header-title">@${escapeHtml(name)}</span>
+        ${m ? `<span class="pill pill-xs pill-${escapeHtml(m.engine)}">${escapeHtml(engineLabel(m.engine))}</span>` : ''}
+        <span class="pill pill-xs pill-vis-only">${escapeHtml(t('channelDmBadge'))}</span>
+        ${m?.role ? `<span class="channel-header-sub">${escapeHtml(m.role)}</span>` : ''}
+      </div>
+      <div class="channel-header-right">
+        ${m?.status === 'active' ? `<span class="member-status-chip active">${escapeHtml(t('statusActive'))}</span>` : ''}
+      </div>
+    `;
+    return;
+  }
+
+  if (state.activeChannel.kind === 'quest') {
+    const id = state.activeChannel.target;
+    const tsk = state.tasks.find((x) => x.id === id);
+    if (!tsk) {
+      hdr.classList.add('hidden');
+      return;
+    }
+    const stMeta = questStatusMeta(tsk.status);
+    const participants = getQuestParticipants(tsk);
+    const membersSummary = participants.length
+      ? participants.map((m) => `@${m}`).join(' · ')
+      : t('channelQuestNoMembers');
+    hdr.innerHTML = `
+      <div class="channel-header-left">
+        <button type="button" id="btn-channel-back" class="channel-back-btn">${escapeHtml(t('channelBackHall'))}</button>
+        <span class="pill pill-xs ${stMeta.cls}">${escapeHtml(stMeta.label)}</span>
+        <span class="channel-header-title">#${tsk.id} ${escapeHtml(tsk.title)}</span>
+        <span class="channel-header-sub">${escapeHtml(membersSummary)}</span>
+      </div>
+      <div class="channel-header-right">
+        ${
+          tsk.status === 'in_review'
+            ? `<button type="button" class="btn btn-primary btn-xs" data-channel-approve="${tsk.id}">${escapeHtml(t('questApprove'))}</button>
+               <button type="button" class="btn btn-secondary btn-xs" data-channel-reject="${tsk.id}">${escapeHtml(t('questReject'))}</button>`
+            : ''
+        }
+      </div>
+    `;
+  }
+}
+
+function renderFloorQueueBar() {
+  const bar = $('floor-queue-bar');
+  if (!bar) return;
+  const fq = state.swarm?.floorQueue;
+  if (!fq || !fq.current) {
+    bar.classList.add('hidden');
+    bar.innerHTML = '';
+    return;
+  }
+  const rest = Array.isArray(fq.remaining) ? fq.remaining : [];
+  const text = rest.length
+    ? t('floorSpeakingQueue', {
+        current: fq.current,
+        queue: rest.map((m) => `@${m}`).join(' → '),
+      })
+    : t('floorSpeakingLast', { current: fq.current });
+  bar.classList.remove('hidden');
+  bar.innerHTML = `<span class="floor-queue-dot"></span><span class="floor-queue-text">${escapeHtml(text)}</span>`;
+}
+
 function renderRoster() {
+  validateActiveChannel();
   const activeCount = state.members.filter((m) => m.status !== 'killed').length;
   $('roster-count').textContent = `${activeCount}/${state.swarm?.maxMembers ?? 8}`;
   $('preset-bar').classList.toggle('hidden', activeCount > 0);
   const leaderId = state.swarm?.leaderMemberId || null;
+  const floorRemaining = new Set(state.swarm?.floorQueue?.remaining || []);
 
   const list = $('roster-list');
   list.innerHTML = '';
@@ -1141,12 +1325,17 @@ function renderRoster() {
     const abortKey = `abort:${m.name}`;
     const isKillConfirm = state.pendingDangerKey === killKey;
     const isAbortConfirm = state.pendingDangerKey === abortKey;
+    const isFloorQueued = m.status === 'waiting' && floorRemaining.has(m.name);
+    const dmUnread = Number(state.unreadDms[m.name] || 0);
+    const isDmActive = state.activeChannel.kind === 'dm' && state.activeChannel.target === m.name;
     const statusChip =
       m.status === 'active'
         ? `<span class="member-status-chip active">${escapeHtml(t('statusActive'))}</span>`
         : m.status === 'paused'
           ? `<span class="member-status-chip paused">${escapeHtml(t('statusPaused'))}</span>`
-          : '';
+          : isFloorQueued
+            ? `<span class="member-status-chip queued">${escapeHtml(t('statusFloorQueued'))}</span>`
+            : '';
     const statusTitle =
       m.status === 'active'
         ? t('statusActive')
@@ -1193,15 +1382,16 @@ function renderRoster() {
          </div>`
       : '';
     const card = document.createElement('div');
-    card.className = `member-card status-${m.status} ${vis.colorClass}`;
+    card.className = `member-card status-${m.status} ${vis.colorClass}${isDmActive ? ' channel-active' : ''}`;
     card.innerHTML = `
       <div class="member-top">
-        <div class="member-name-wrap">
+        <div class="member-name-wrap" data-act="dm" data-name="${escapeHtml(m.name)}" title="${escapeHtml(t('actDm'))}">
           <span class="avatar-dot roster-avatar member-colored" title="${escapeHtml(statusTitle)}">${escapeHtml(vis.monogram)}</span>
           ${m.status === 'active' ? `<span class="status-dot active" title="${escapeHtml(statusTitle)}"></span>` : ''}
           <span class="member-name-text" title="${escapeHtml(m.name)}">${escapeHtml(m.name)}</span>
           ${isLeader ? `<span class="pill pill-xs pill-leader">${escapeHtml(t('leaderBadge'))}</span>` : ''}
           ${statusChip}
+          ${dmUnread > 0 ? `<span class="channel-unread-dot">${dmUnread > 9 ? '9+' : dmUnread}</span>` : ''}
         </div>
         <span class="pill pill-xs pill-${escapeHtml(m.engine)}">${escapeHtml(engineLabel(m.engine))}</span>
       </div>
@@ -1332,9 +1522,18 @@ function renderLiveStreams() {
   const feed = $('board-feed');
   if (!container || !feed) return;
   const nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 110;
-  const active = Object.values(state.liveStreams || {}).filter(
-    (s) => s && !s.done && (s.text || s.thought || s.tool)
-  );
+  const active = Object.values(state.liveStreams || {}).filter((s) => {
+    if (!s || s.done || (!s.text && !s.thought && !s.tool)) return false;
+    if (state.activeChannel.kind === 'dm') {
+      return s.memberName === state.activeChannel.target;
+    }
+    if (state.activeChannel.kind === 'quest') {
+      const tsk = state.tasks.find((x) => x.id === state.activeChannel.target);
+      const participants = getQuestParticipants(tsk);
+      return participants.length === 0 || participants.includes(s.memberName);
+    }
+    return true;
+  });
   if (active.length === 0) {
     container.innerHTML = '';
     return;
@@ -1569,7 +1768,7 @@ function renderNotifications() {
   }
   const topicLabel = (topic) => {
     if (!topic) return 'sys';
-    const mapZh = { quest: '任务', roster: '成员', rollover: '换血', git: 'Git', leadership: '主导', error: '错误', steer: '纠偏' };
+    const mapZh = { quest: '任务', roster: '成员', rollover: '换血', git: 'Git', leadership: '主导', error: '错误', steer: '纠偏', pass: '跳过' };
     return state.lang === 'zh' ? mapZh[topic] || topic : topic;
   };
   list.innerHTML = [...sysPosts]
@@ -1591,31 +1790,69 @@ function renderNotifications() {
 }
 
 function renderBoard({ scrollToBottom = false } = {}) {
+  validateActiveChannel();
+  renderChannelHeader();
+  renderFloorQueueBar();
   renderBoardTopStrip();
   renderNotifications();
-  const councilPosts = state.posts.filter((p) => !isSystemNotificationPost(p));
-  const visiblePosts = councilPosts.filter((p) => {
-    if (state.boardViewerFilter === 'public' && (p.visibility || 'public') !== 'public') return false;
-    if (state.boardViewerFilter.startsWith('member:')) {
-      if (!canClientViewerSeePost(state.boardViewerFilter.slice(7), p)) return false;
-    }
-    return true;
-  });
-  $('post-count').textContent = t('postsCount', { n: councilPosts.length });
+  const nonSystemPosts = state.posts.filter((p) => !isSystemNotificationPost(p));
+  const hallPosts = nonSystemPosts.filter((p) => p.taskId == null && !getPureDmMember(p));
+
+  let visiblePosts;
+  if (state.activeChannel.kind === 'dm') {
+    const dmTarget = state.activeChannel.target;
+    visiblePosts = nonSystemPosts.filter((p) => getPureDmMember(p) === dmTarget);
+  } else if (state.activeChannel.kind === 'quest') {
+    const qId = state.activeChannel.target;
+    visiblePosts = nonSystemPosts.filter((p) => p.taskId === qId);
+  } else {
+    visiblePosts = hallPosts.filter((p) => {
+      if (state.boardViewerFilter === 'public' && (p.visibility || 'public') !== 'public') return false;
+      if (state.boardViewerFilter.startsWith('member:')) {
+        if (!canClientViewerSeePost(state.boardViewerFilter.slice(7), p)) return false;
+      }
+      return true;
+    });
+  }
+
+  $('post-count').textContent = t('postsCount', { n: hallPosts.length });
   const feed = $('board-feed');
   const postsEl = $('board-posts') || feed;
   const nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 90;
 
   if (visiblePosts.length === 0) {
-    const leaderHint = state.swarm?.leaderMemberId
-      ? t('emptyLeaderHint', { leader: escapeHtml(state.swarm.leaderMemberId) })
-      : t('emptyPeerHint');
-    postsEl.innerHTML = `
-      <div class="empty-board">
-        <h3>${escapeHtml(t('emptyTitle'))}</h3>
-        <p>${leaderHint}</p>
-      </div>
-    `;
+    if (state.activeChannel.kind === 'dm') {
+      const dmName = state.activeChannel.target;
+      postsEl.innerHTML = `
+        <div class="empty-board">
+          <h3>${escapeHtml(t('channelDmEmptyTitle', { name: dmName }))}</h3>
+          <p>${escapeHtml(t('channelDmEmptyDesc', { name: dmName }))}</p>
+        </div>
+      `;
+    } else if (state.activeChannel.kind === 'quest') {
+      const qId = state.activeChannel.target;
+      const tsk = state.tasks.find((x) => x.id === qId);
+      const participants = getQuestParticipants(tsk);
+      const membersText = participants.length
+        ? participants.map((m) => `@${m}`).join(' · ')
+        : t('channelQuestNoMembers');
+      postsEl.innerHTML = `
+        <div class="empty-board">
+          <h3>${escapeHtml(t('channelQuestEmptyTitle', { id: qId }))}</h3>
+          <p>${escapeHtml(t('channelQuestEmptyDesc', { members: membersText }))}</p>
+        </div>
+      `;
+    } else {
+      const leaderHint = state.swarm?.leaderMemberId
+        ? t('emptyLeaderHint', { leader: escapeHtml(state.swarm.leaderMemberId) })
+        : t('emptyPeerHint');
+      postsEl.innerHTML = `
+        <div class="empty-board">
+          <h3>${escapeHtml(t('emptyTitle'))}</h3>
+          <p>${leaderHint}</p>
+        </div>
+      `;
+    }
     renderLiveStreams();
     return;
   }
@@ -1633,21 +1870,24 @@ function renderBoard({ scrollToBottom = false } = {}) {
       vis === 'only' &&
       visTargets.length === 1 &&
       visTargets[0] === String(p.author || '').toLowerCase();
-    const visBadge = blindSub
-      ? blindSub.status === 'open'
-        ? `<span class="pill pill-xs pill-blind-open">${escapeHtml(t('blindSubOpen'))}</span>`
-        : `<span class="pill pill-xs pill-blind-revealed">${escapeHtml(t('blindSubRevealed'))}</span>`
-      : isAiHumanOnly
-        ? `<span class="pill pill-xs pill-vis-only">${escapeHtml(t('scopeBadgeHumanOnly'))}</span>`
-        : vis === 'only' && visTargets.length
-          ? `<span class="pill pill-xs pill-vis-only">${escapeHtml(
-              t('scopeBadgeOnly', { targets: visTargets.map((x) => `@${x}`).join(', ') })
-            )}</span>`
-          : vis === 'except' && visTargets.length
-            ? `<span class="pill pill-xs pill-vis-except">${escapeHtml(
-                t('scopeBadgeExcept', { targets: visTargets.map((x) => `@${x}`).join(', ') })
-              )}</span>`
-            : '';
+    const visBadge =
+      state.activeChannel.kind !== 'hall'
+        ? ''
+        : blindSub
+          ? blindSub.status === 'open'
+            ? `<span class="pill pill-xs pill-blind-open">${escapeHtml(t('blindSubOpen'))}</span>`
+            : `<span class="pill pill-xs pill-blind-revealed">${escapeHtml(t('blindSubRevealed'))}</span>`
+          : isAiHumanOnly
+            ? `<span class="pill pill-xs pill-vis-only">${escapeHtml(t('scopeBadgeHumanOnly'))}</span>`
+            : vis === 'only' && visTargets.length
+              ? `<span class="pill pill-xs pill-vis-only">${escapeHtml(
+                  t('scopeBadgeOnly', { targets: visTargets.map((x) => `@${x}`).join(', ') })
+                )}</span>`
+              : vis === 'except' && visTargets.length
+                ? `<span class="pill pill-xs pill-vis-except">${escapeHtml(
+                    t('scopeBadgeExcept', { targets: visTargets.map((x) => `@${x}`).join(', ') })
+                  )}</span>`
+                : '';
     const timeShort = fmtTimeShort(p.createdAt);
     const isHumanPost = p.authorEngine === 'human';
     const isSystemPost = p.authorEngine === 'system' || p.kind === 'system' || p.kind === 'brief';
@@ -1805,9 +2045,13 @@ function renderTasks() {
       })
       .join('');
     const isRejecting = state.rejectingTaskId === tsk.id;
+    const isQuestActive = state.activeChannel.kind === 'quest' && state.activeChannel.target === tsk.id;
+    const questMsgCount = state.posts.filter((p) => !isSystemNotificationPost(p) && p.taskId === tsk.id).length;
+    const questUnread = Number(state.unreadQuests[tsk.id] || 0);
+    const discussLabel = questMsgCount > 0 ? t('questDiscussCount', { n: questMsgCount }) : t('questDiscussBtn');
 
     const card = document.createElement('div');
-    card.className = `task-card quest-card status-${tsk.status}`;
+    card.className = `task-card quest-card status-${tsk.status}${isQuestActive ? ' channel-active' : ''}`;
     card.innerHTML = `
       <div class="task-head">
         <strong>#${tsk.id} ${escapeHtml(tsk.title)}</strong>
@@ -1850,6 +2094,9 @@ function renderTasks() {
           : ''
       }
       <div class="member-actions">
+        <button class="btn btn-secondary btn-xs" data-task-discuss="${tsk.id}">
+          ${escapeHtml(discussLabel)}${questUnread > 0 ? ` <span class="channel-unread-dot">${questUnread > 9 ? '9+' : questUnread}</span>` : ''}
+        </button>
         ${
           tsk.status === 'in_review'
             ? `<button class="btn btn-primary btn-xs" data-task-approve="${tsk.id}">${escapeHtml(t('questApprove'))}</button>
@@ -2150,6 +2397,10 @@ function upsertTask(task) {
   if (idx === -1) state.tasks.push(task);
   else state.tasks[idx] = task;
   renderTasks();
+  if (state.activeChannel.kind === 'quest' && state.activeChannel.target === task.id) {
+    renderChannelHeader();
+    renderComposerRouteHint();
+  }
 }
 
 function upsertApproval(approval) {
@@ -2225,8 +2476,20 @@ function connectSse() {
     }
     if (!state.posts.some((p) => p.id === post.id)) {
       state.posts.push(post);
-      if (isSystemNotificationPost(post) && state.activeRightTab !== 'notifications') {
-        state.unreadNotifCount += 1;
+      if (isSystemNotificationPost(post)) {
+        if (state.activeRightTab !== 'notifications') state.unreadNotifCount += 1;
+      } else {
+        const dmMember = getPureDmMember(post);
+        if (dmMember && (state.activeChannel.kind !== 'dm' || state.activeChannel.target !== dmMember)) {
+          state.unreadDms[dmMember] = Number(state.unreadDms[dmMember] || 0) + 1;
+          renderRoster();
+        }
+        if (post.taskId != null) {
+          if (state.activeChannel.kind !== 'quest' || state.activeChannel.target !== post.taskId) {
+            state.unreadQuests[post.taskId] = Number(state.unreadQuests[post.taskId] || 0) + 1;
+          }
+          renderTasks();
+        }
       }
       renderBoard();
     }
@@ -2984,24 +3247,31 @@ $('composer').addEventListener('submit', async (e) => {
   const attIds = state.pendingAttachments.map((a) => a.id);
   if (!body && attIds.length === 0) return;
 
-  const { mode, targets, sticky, blind } = state.composerScope;
-  if ((mode === 'only' || mode === 'except') && targets.length === 0) {
-    state.scopePopoverOpen = true;
-    renderScopePopover();
-    showToast(t('scopePickTarget'));
-    return;
-  }
-
   const payload = { body, attachments: attIds };
-  if (mode === 'only') {
+  const inChannel = state.activeChannel.kind !== 'hall';
+  if (state.activeChannel.kind === 'dm' && state.activeChannel.target) {
     payload.visibility = 'only';
-    payload.visibleTo = [...targets];
-  } else if (mode === 'except') {
-    payload.visibility = 'except';
-    payload.hiddenFrom = [...targets];
-  }
-  if (blind) {
-    payload.blind = true;
+    payload.visibleTo = [state.activeChannel.target];
+  } else if (state.activeChannel.kind === 'quest' && state.activeChannel.target != null) {
+    payload.taskId = state.activeChannel.target;
+  } else {
+    const { mode, targets, blind } = state.composerScope;
+    if ((mode === 'only' || mode === 'except') && targets.length === 0) {
+      state.scopePopoverOpen = true;
+      renderScopePopover();
+      showToast(t('scopePickTarget'));
+      return;
+    }
+    if (mode === 'only') {
+      payload.visibility = 'only';
+      payload.visibleTo = [...targets];
+    } else if (mode === 'except') {
+      payload.visibility = 'except';
+      payload.hiddenFrom = [...targets];
+    }
+    if (blind) {
+      payload.blind = true;
+    }
   }
 
   try {
@@ -3010,10 +3280,11 @@ $('composer').addEventListener('submit', async (e) => {
     const submitted = new Set(attIds);
     state.pendingAttachments = state.pendingAttachments.filter((a) => !submitted.has(a.id));
     renderPendingAttachments();
-    if (mode !== 'public' && !sticky) {
+    const { mode, sticky, blind } = state.composerScope;
+    if (!inChannel && mode !== 'public' && !sticky) {
       state.composerScope = { mode: 'public', targets: [], sticky: false, blind: false };
       renderTopbar();
-    } else if (blind) {
+    } else if (!inChannel && blind) {
       state.composerScope.blind = false;
       renderTopbar();
     } else {
@@ -3396,11 +3667,7 @@ $('roster-list').addEventListener('click', async (e) => {
       return;
     }
     if (act === 'dm') {
-      state.composerScope = { mode: 'only', targets: [name], sticky: true };
-      state.scopePopoverOpen = false;
-      renderScopePopover();
-      renderTopbar();
-      $('composer-input')?.focus();
+      setActiveChannel('dm', name);
       return;
     }
     if (act === 'diff') {
@@ -3595,7 +3862,38 @@ $('task-create-form')?.addEventListener('submit', async (e) => {
   }
 });
 
+$('channel-header')?.addEventListener('click', async (e) => {
+  if (e.target.closest('#btn-channel-back')) {
+    setActiveChannel('hall');
+    return;
+  }
+  const appBtn = e.target.closest('[data-channel-approve]');
+  if (appBtn) {
+    const id = Number(appBtn.dataset.channelApprove);
+    try {
+      await api('POST', `/api/tasks/${id}/review`, { decision: 'approve' });
+      showToast(t('toastQuestApproved', { id }));
+    } catch (err) {
+      showToast(err.message);
+    }
+    return;
+  }
+  const rejBtn = e.target.closest('[data-channel-reject]');
+  if (rejBtn) {
+    const id = Number(rejBtn.dataset.channelReject);
+    switchTab('tasks');
+    state.rejectingTaskId = id;
+    renderTasks();
+    document.querySelector(`[data-reject-input="${id}"]`)?.focus();
+  }
+});
+
 $('tasks-list')?.addEventListener('click', async (e) => {
+  const discussBtn = e.target.closest('[data-task-discuss]');
+  if (discussBtn) {
+    setActiveChannel('quest', Number(discussBtn.dataset.taskDiscuss));
+    return;
+  }
   const submitBtn = e.target.closest('[data-task-submit]');
   if (submitBtn) {
     const id = Number(submitBtn.dataset.taskSubmit);

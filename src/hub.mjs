@@ -897,7 +897,7 @@ export class SwarmHub {
           ? identity.member.engine
           : 'human';
 
-      const { post, wokeMembers, blindRound } = this.store.addPost({
+      const { post, wokeMembers, queuedMembers, blindRound } = this.store.addPost({
         author,
         authorEngine,
         mentions,
@@ -906,6 +906,7 @@ export class SwarmHub {
         visibleTo: body.visibleTo ?? body.visible_to ?? null,
         hiddenFrom: body.hiddenFrom ?? body.hidden_from ?? null,
         visibilityTargets: body.visibilityTargets ?? null,
+        taskId: body.taskId ?? body.task_id ?? null,
         blind: isHumanPost && Boolean(body.blind),
         body: text,
         topic: body.topic || null,
@@ -915,7 +916,12 @@ export class SwarmHub {
       });
 
       this.dispatcher.schedule();
-      sendJson(res, 201, { post, wokeMembers, blindRound: blindRound || null });
+      sendJson(res, 201, {
+        post,
+        wokeMembers,
+        queuedMembers: queuedMembers || [],
+        blindRound: blindRound || null,
+      });
       return;
     }
 

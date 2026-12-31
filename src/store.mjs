@@ -159,6 +159,7 @@ export class SwarmStore {
         visibility TEXT NOT NULL DEFAULT 'public',
         visibility_targets_json TEXT NOT NULL DEFAULT '[]',
         meta_json TEXT NOT NULL DEFAULT '{}',
+        task_id INTEGER,
         topic TEXT,
         body TEXT NOT NULL,
         turn_id INTEGER,
@@ -183,7 +184,10 @@ export class SwarmStore {
         from_human INTEGER NOT NULL DEFAULT 0,
         reply_visibility TEXT NOT NULL DEFAULT 'public',
         reply_visibility_targets_json TEXT NOT NULL DEFAULT '[]',
+        reply_task_id INTEGER,
         blind_round_id INTEGER,
+        passed INTEGER NOT NULL DEFAULT 0,
+        pass_reason TEXT,
         started_at TEXT NOT NULL,
         ended_at TEXT,
         status TEXT NOT NULL DEFAULT 'running',
@@ -326,6 +330,9 @@ export class SwarmStore {
     if (!postCols.has('meta_json')) {
       this.db.exec("ALTER TABLE posts ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}'");
     }
+    if (!postCols.has('task_id')) {
+      this.db.exec('ALTER TABLE posts ADD COLUMN task_id INTEGER');
+    }
     const turnCols = new Set(
       this.db
         .prepare('PRAGMA table_info(turns)')
@@ -338,8 +345,17 @@ export class SwarmStore {
     if (!turnCols.has('reply_visibility_targets_json')) {
       this.db.exec("ALTER TABLE turns ADD COLUMN reply_visibility_targets_json TEXT NOT NULL DEFAULT '[]'");
     }
+    if (!turnCols.has('reply_task_id')) {
+      this.db.exec('ALTER TABLE turns ADD COLUMN reply_task_id INTEGER');
+    }
     if (!turnCols.has('blind_round_id')) {
       this.db.exec('ALTER TABLE turns ADD COLUMN blind_round_id INTEGER');
+    }
+    if (!turnCols.has('passed')) {
+      this.db.exec('ALTER TABLE turns ADD COLUMN passed INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!turnCols.has('pass_reason')) {
+      this.db.exec('ALTER TABLE turns ADD COLUMN pass_reason TEXT');
     }
     const taskCols = new Set(
       this.db
@@ -396,6 +412,7 @@ export class SwarmStore {
       ['isolate_codex_memories', options.isolateCodexMemories === true ? '1' : '0'],
       ['paused', '0'],
       ['pause_reason', ''],
+      ['floor_queue_json', ''],
       ['auto_dispatches_used', '0'],
       ['max_auto_dispatches', String(options.maxAutoDispatches ?? DEFAULT_MAX_AUTO_DISPATCHES)],
       ['max_members', String(options.maxMembers ?? DEFAULT_MAX_MEMBERS)],
@@ -549,7 +566,20 @@ export class SwarmStore {
       turnTimeoutSec: Number(this.getMeta('turn_timeout_sec', String(DEFAULT_TURN_TIMEOUT_SEC))),
       latestPostId: this.getLatestPostId(),
       sharedMemoryRev: this.getSharedMemory().rev,
+      floorQueue: this.getFloorQueue(),
     };
+  }
+
+  getFloorQueue() {
+    const raw = this.getMeta('floor_queue_json', '');
+    if (!raw) return null;
+    const parsed = safeJsonParse(raw, null);
+    if (!parsed || !parsed.current) return null;
+    return parsed;
+  }
+
+  clearFloorQueue() {
+    this.setMeta('floor_queue_json', '');
   }
 
   setLeader(memberNameOrNull, { announce = true } = {}) {
@@ -621,6 +651,7 @@ export class SwarmStore {
     const ev = this._transaction(() => {
       if (typeof paused === 'boolean') {
         this.setMeta('paused', paused ? '1' : '0');
+        if (paused) this.setMeta('floor_queue_json', '');
         if (!paused) this.setMeta('pause_reason', '');
       }
       if (typeof pauseReason === 'string') {
@@ -1836,6 +1867,7 @@ export class SwarmStore {
       visibility: row.visibility || 'public',
       visibilityTargets: safeJsonParse(row.visibility_targets_json || '[]', []),
       meta: safeJsonParse(row.meta_json || '{}', {}),
+      taskId: row.task_id != null ? Number(row.task_id) : null,
       topic: row.topic || null,
       body: row.body,
       turnId: row.turn_id != null ? Number(row.turn_id) : null,
@@ -2021,24 +2053,54 @@ export class SwarmStore {
     return { ...round, submitted, allSubmitted: round.participants.every((p) => submitted.includes(p)) };
   }
 
-  setTurnReplyScope(turnId, { visibility = 'public', visibilityTargets = [] } = {}) {
+  setTurnReplyScope(turnId, { visibility = 'public', visibilityTargets = [], taskId = null } = {}) {
     if (turnId == null) return;
     const norm = normalizeVisibility({ visibility, visibilityTargets });
+    const cleanTaskId = taskId != null && Number.isInteger(Number(taskId)) ? Number(taskId) : null;
     this.db
-      .prepare('UPDATE turns SET reply_visibility = ?, reply_visibility_targets_json = ? WHERE id = ?')
-      .run(norm.visibility, JSON.stringify(norm.visibilityTargets), Number(turnId));
+      .prepare('UPDATE turns SET reply_visibility = ?, reply_visibility_targets_json = ?, reply_task_id = ? WHERE id = ?')
+      .run(norm.visibility, JSON.stringify(norm.visibilityTargets), cleanTaskId, Number(turnId));
   }
 
   getTurnReplyScope(turnId) {
-    if (turnId == null) return { visibility: 'public', visibilityTargets: [] };
+    if (turnId == null) return { visibility: 'public', visibilityTargets: [], taskId: null };
     const row = this.db
-      .prepare('SELECT reply_visibility, reply_visibility_targets_json FROM turns WHERE id = ?')
+      .prepare('SELECT reply_visibility, reply_visibility_targets_json, reply_task_id FROM turns WHERE id = ?')
       .get(Number(turnId));
-    if (!row) return { visibility: 'public', visibilityTargets: [] };
+    if (!row) return { visibility: 'public', visibilityTargets: [], taskId: null };
     return {
       visibility: row.reply_visibility || 'public',
       visibilityTargets: safeJsonParse(row.reply_visibility_targets_json || '[]', []),
+      taskId: row.reply_task_id != null ? Number(row.reply_task_id) : null,
     };
+  }
+
+  passTurn(turnId, memberName, reason = '') {
+    const cleanName = String(memberName || '').trim().replace(/^@+/, '').toLowerCase();
+    const cleanReason = String(reason || '').trim().slice(0, 300);
+    const ts = nowIso();
+    const { notice, events } = this._transaction(() => {
+      const emitted = [];
+      if (turnId != null) {
+        this.db
+          .prepare('UPDATE turns SET passed = 1, pass_reason = ? WHERE id = ?')
+          .run(cleanReason || null, Number(turnId));
+      }
+      const body = cleanReason
+        ? `@${cleanName} 本轮选择静默跳过（${cleanReason}）`
+        : `@${cleanName} 本轮选择静默跳过发言`;
+      const res = this.db
+        .prepare(
+          `INSERT INTO posts (author, author_engine, mentions_json, topic, body, turn_id, kind, created_at)
+           VALUES ('system', 'system', '[]', 'pass', ?, ?, 'system', ?)`
+        )
+        .run(body, turnId ?? null, ts);
+      const post = this.getPost(Number(res.lastInsertRowid));
+      emitted.push(this._recordEvent('post.created', post));
+      return { notice: post, events: emitted };
+    });
+    for (const ev of events) this._notify(ev);
+    return { passed: true, member: cleanName, reason: cleanReason || null, notice };
   }
 
   listPosts({
@@ -2098,6 +2160,7 @@ export class SwarmStore {
     hiddenFrom = null,
     visibilityTargets = null,
     meta = null,
+    taskId = null,
     blind = false,
     body = '',
     topic = null,
@@ -2126,7 +2189,7 @@ export class SwarmStore {
 
     const ts = nowIso();
     let autoRevealRoundId = null;
-    const { post, wokeMembers, blindRound, events } = this._transaction(() => {
+    const { post, wokeMembers, queuedMembers, blindRound, events } = this._transaction(() => {
       const emitted = [];
       const activeRows = this.db
         .prepare("SELECT name, status FROM members WHERE status != 'killed'")
@@ -2136,17 +2199,49 @@ export class SwarmStore {
       const activeBlindForTurn =
         !isHuman && turnId != null ? this.getTurnBlindRound(turnId) : null;
       const inOpenBlindTurn = Boolean(activeBlindForTurn && activeBlindForTurn.status === 'open');
+      const inheritedTurnScope = !isHuman && turnId != null ? this.getTurnReplyScope(turnId) : null;
+      let resolvedTaskId =
+        taskId != null && Number.isInteger(Number(taskId))
+          ? Number(taskId)
+          : !hasExplicitVisibility && inheritedTurnScope?.taskId != null
+            ? inheritedTurnScope.taskId
+            : null;
+      const linkedQuest = resolvedTaskId != null ? this.getTask(resolvedTaskId) : null;
+      if (resolvedTaskId != null && !linkedQuest) {
+        resolvedTaskId = null;
+      }
 
       let scope;
       if (inOpenBlindTurn) {
         // Blind submission MUST remain private to this author (+ human) until round reveals
         scope = { visibility: 'only', visibilityTargets: [String(author).toLowerCase()] };
-      } else if (!hasExplicitVisibility && turnId != null) {
-        const inherited = this.getTurnReplyScope(turnId);
+      } else if (!hasExplicitVisibility && linkedQuest && kind !== 'system') {
+        // Quest Room posts automatically scope to that Quest's AI participants (Assignees + Reviewers + AI Issuer)
+        const questParticipants = [
+          ...new Set(
+            [
+              ...(linkedQuest.assignees || []),
+              ...(linkedQuest.reviewers || []),
+              linkedQuest.createdBy,
+            ]
+              .map((n) => String(n || '').trim().toLowerCase())
+              .filter((n) => n && n !== 'human' && n !== 'system' && knownNames.has(n))
+          ),
+        ];
+        if (questParticipants.length > 0) {
+          scope = normalizeVisibility({
+            visibility: 'only',
+            visibilityTargets: questParticipants,
+            author,
+          });
+        } else {
+          scope = { visibility: 'public', visibilityTargets: [] };
+        }
+      } else if (!hasExplicitVisibility && inheritedTurnScope) {
         // Re-normalize cleanly (without failing if an old target was killed mid-turn)
         scope = normalizeVisibility({
-          visibility: inherited.visibility,
-          visibilityTargets: inherited.visibilityTargets,
+          visibility: inheritedTurnScope.visibility,
+          visibilityTargets: inheritedTurnScope.visibilityTargets,
           author,
         });
       } else {
@@ -2201,8 +2296,8 @@ export class SwarmStore {
 
       const res = this.db
         .prepare(
-          `INSERT INTO posts (author, author_engine, mentions_json, attachments_json, visibility, visibility_targets_json, meta_json, topic, body, turn_id, kind, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO posts (author, author_engine, mentions_json, attachments_json, visibility, visibility_targets_json, meta_json, task_id, topic, body, turn_id, kind, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           author,
@@ -2212,6 +2307,7 @@ export class SwarmStore {
           scope.visibility,
           JSON.stringify(scope.visibilityTargets),
           JSON.stringify(postMeta),
+          resolvedTaskId,
           topic,
           finalBody,
           turnId,
@@ -2226,11 +2322,21 @@ export class SwarmStore {
 
       if (isHuman) {
         this.setMeta('auto_dispatches_used', '0');
+        // New human message supersedes a previous floor queue in the same channel (or targeting its current speaker)
+        const prevFq = this.getFloorQueue();
+        const isSingleDm =
+          resolvedTaskId == null && scope.visibility === 'only' && scope.visibilityTargets.length === 1;
+        const supersedesFloor =
+          !prevFq ||
+          (!isSingleDm && (prevFq.taskId ?? null) === (resolvedTaskId ?? null)) ||
+          (isSingleDm && prevFq.current === scope.visibilityTargets[0]);
+        if (supersedesFloor) {
+          this.setMeta('floor_queue_json', '');
+        }
         if (this.getMeta('paused') === '1' && this.getMeta('pause_reason') === 'budget') {
           this.setMeta('paused', '0');
           this.setMeta('pause_reason', '');
         }
-        emitted.push(this._recordEvent('swarm.updated', this.getSwarmState()));
       }
 
       let createdBlind = null;
@@ -2315,6 +2421,37 @@ export class SwarmStore {
         }
       }
 
+      // Ordered Floor Control (Turn-by-Turn Relay):
+      // For non-blind human multi-member council posts, wake speakers ONE BY ONE in order
+      // so later speakers read earlier speakers' points instead of racing/repeating blindly.
+      // Only Blind Independent Rounds (`blindParticipants`) wake multiple members simultaneously.
+      const activeFq = !isHuman ? this.getFloorQueue() : null;
+      const queuedSet =
+        activeFq && activeFq.current === author && Array.isArray(activeFq.remaining)
+          ? new Set(activeFq.remaining)
+          : null;
+      const orderedTargets = [...targetNames].filter((n) => !queuedSet || !queuedSet.has(n));
+      let immediateWake = orderedTargets;
+      let queued = [];
+      if (isHuman && !blindParticipants && kind === 'chat' && orderedTargets.length >= 2) {
+        immediateWake = [orderedTargets[0]];
+        queued = orderedTargets.slice(1);
+        this.setMeta(
+          'floor_queue_json',
+          JSON.stringify({
+            postId,
+            current: orderedTargets[0],
+            remaining: queued,
+            taskId: resolvedTaskId,
+            createdAt: ts,
+          })
+        );
+      }
+
+      if (isHuman) {
+        emitted.push(this._recordEvent('swarm.updated', this.getSwarmState()));
+      }
+
       const wakeStmt = this.db.prepare(
         `UPDATE members
          SET pending_wake = 1,
@@ -2323,12 +2460,14 @@ export class SwarmStore {
              updated_at = ?
          WHERE name = ?`
       );
-      for (const name of targetNames) {
+      for (const name of immediateWake) {
         const wakeTag = blindParticipants
           ? `Blind independent round #${createdBlind.id} (post #${postId})`
-          : scope.visibility === 'only'
-            ? `Private message from @${author} in post #${postId}`
-            : `Mentioned by @${author} in post #${postId}`;
+          : queued.length > 0
+            ? `Ordered council floor #1/${orderedTargets.length} (post #${postId})`
+            : scope.visibility === 'only'
+              ? `Private message from @${author} in post #${postId}`
+              : `Mentioned by @${author} in post #${postId}`;
         wakeStmt.run(wakeTag, isHuman ? 1 : 0, ts, name);
         emitted.push(this._recordEvent('member.updated', this.getMember(name)));
       }
@@ -2340,14 +2479,20 @@ export class SwarmStore {
         if (subRes?.allSubmitted) autoRevealRoundId = activeBlindForTurn.id;
       }
 
-      return { post: createdPost, wokeMembers: [...targetNames], blindRound: createdBlind, events: emitted };
+      return {
+        post: createdPost,
+        wokeMembers: immediateWake,
+        queuedMembers: queued,
+        blindRound: createdBlind,
+        events: emitted,
+      };
     });
 
     for (const ev of events) this._notify(ev);
     if (autoRevealRoundId != null) {
       this.revealBlindRound(autoRevealRoundId);
     }
-    return { post: this.getPost(post.id) || post, wokeMembers, blindRound };
+    return { post: this.getPost(post.id) || post, wokeMembers, queuedMembers, blindRound };
   }
 
   claimNextTurn({ excludeNames = null } = {}) {
@@ -2473,10 +2618,12 @@ export class SwarmStore {
       const turnVisTargets = inOpenBlind
         ? [String(memberName).toLowerCase()]
         : safeJsonParse(turn.reply_visibility_targets_json || '[]', []);
+      const turnTaskId = turn.reply_task_id != null ? Number(turn.reply_task_id) : null;
+      const didPass = Number(turn.passed || 0) === 1;
 
       if (ok) {
         nextSeenPostId = Math.max(nextSeenPostId, Number(claimedUpToPostId || 0));
-        if (Number(turn.explicit_posts || 0) === 0 && reply && reply.trim()) {
+        if (!didPass && Number(turn.explicit_posts || 0) === 0 && reply && reply.trim()) {
           const autoScopeDraft = { author: memberName, visibility: turnVis, visibilityTargets: turnVisTargets };
           const cleanMentions = inOpenBlind
             ? []
@@ -2492,8 +2639,8 @@ export class SwarmStore {
             : {};
           const postRes = this.db
             .prepare(
-              `INSERT INTO posts (author, author_engine, mentions_json, visibility, visibility_targets_json, meta_json, body, turn_id, kind, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'auto_reply', ?)`
+              `INSERT INTO posts (author, author_engine, mentions_json, visibility, visibility_targets_json, meta_json, task_id, body, turn_id, kind, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'auto_reply', ?)`
             )
             .run(
               memberName,
@@ -2502,6 +2649,7 @@ export class SwarmStore {
               turnVis,
               JSON.stringify(turnVisTargets),
               JSON.stringify(autoMeta),
+              turnTaskId,
               reply.trim(),
               turnId,
               ts
@@ -2611,6 +2759,43 @@ export class SwarmStore {
           )
           .run(turnVis, JSON.stringify(turnVisTargets), `${prefix}${error || 'unknown error'}`, turnId, ts);
         emitted.push(this._recordEvent('post.created', this.getPost(Number(errPostRes.lastInsertRowid))));
+      }
+
+      // Advance Ordered Floor Queue to the next speaker once current speaker finishes (or passes)
+      const fq = this.getFloorQueue();
+      if (fq && fq.current === memberName) {
+        if (aborted) {
+          this.setMeta('floor_queue_json', '');
+        } else {
+          const rest = Array.isArray(fq.remaining) ? [...fq.remaining] : [];
+          let nextSpeaker = null;
+          while (rest.length > 0) {
+            const cand = rest.shift();
+            const row = this.db.prepare('SELECT name, status FROM members WHERE name = ?').get(cand);
+            if (row && row.status !== 'killed' && row.status !== 'paused') {
+              nextSpeaker = row.name;
+              break;
+            }
+          }
+          if (nextSpeaker) {
+            const nextFq = { ...fq, current: nextSpeaker, remaining: rest };
+            this.setMeta('floor_queue_json', JSON.stringify(nextFq));
+            this.db
+              .prepare(
+                `UPDATE members
+                 SET pending_wake = 1,
+                     wake_reason = ?,
+                     wake_from_human = 1,
+                     updated_at = ?
+                 WHERE name = ?`
+              )
+              .run(`Ordered council turn (after @${memberName})`, ts, nextSpeaker);
+            emitted.push(this._recordEvent('member.updated', this.getMember(nextSpeaker)));
+          } else {
+            this.setMeta('floor_queue_json', '');
+          }
+        }
+        emitted.push(this._recordEvent('swarm.updated', this.getSwarmState()));
       }
 
       emitted.push(this._recordEvent('member.updated', this.getMember(memberName)));

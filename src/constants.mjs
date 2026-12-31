@@ -674,16 +674,18 @@ export function resolveTurnReplyScope({ memberName, deltaPosts = [], leaderMembe
       return {
         visibility: vis,
         visibilityTargets: Array.isArray(p.visibilityTargets) ? [...p.visibilityTargets] : [],
+        taskId: p.taskId ?? null,
       };
     }
   }
 
   const fallback = nonSystem[nonSystem.length - 1];
-  if (fallback && (fallback.visibility === 'only' || fallback.visibility === 'except')) {
+  if (fallback && (fallback.visibility === 'only' || fallback.visibility === 'except' || fallback.taskId != null)) {
     return {
-      visibility: fallback.visibility,
+      visibility: fallback.visibility || 'public',
       visibilityTargets: Array.isArray(fallback.visibilityTargets) ? [...fallback.visibilityTargets] : [],
+      taskId: fallback.taskId ?? null,
     };
   }
-  return { visibility: 'public', visibilityTargets: [] };
+  return { visibility: 'public', visibilityTargets: [], taskId: null };
 }
