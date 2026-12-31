@@ -683,9 +683,11 @@ export class CodexAppServerRuntime {
           threadId: this.threadId,
           cwd: member.workspacePath,
           model: member.model,
-          effort: member.effort,
           input: buildCodexUserInput(prompt, attachments),
         };
+        if (member.effort && member.effort !== 'native') {
+          turnParams.effort = member.effort;
+        }
         const { approvalPolicy, sandboxPolicy } = resolveCodexNativePolicy(
           member.readonly,
           member.nativePolicy || 'native',

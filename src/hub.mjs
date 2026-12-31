@@ -7,6 +7,7 @@ import {
   CONTEXT_REPEAT_COMPACT_PCT,
   CONTEXT_WARN_PCT,
   MEMBER_AVATAR_COLORS,
+  NATIVE_EFFORTS,
   NATIVE_POLICIES,
   REALISTIC_MEMBER_NAMES_EN,
   REALISTIC_MEMBER_NAMES_ZH,
@@ -375,6 +376,7 @@ export class SwarmHub {
         liveStreams: this.dispatcher.getLiveStreams(),
         contextUsages: this.dispatcher.getContextUsages(),
         nativePolicies: NATIVE_POLICIES,
+        nativeEfforts: NATIVE_EFFORTS,
         avatarColors: MEMBER_AVATAR_COLORS,
         realisticNames: { zh: REALISTIC_MEMBER_NAMES_ZH, en: REALISTIC_MEMBER_NAMES_EN },
         contextThresholds: {

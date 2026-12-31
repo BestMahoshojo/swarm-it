@@ -17,6 +17,7 @@ const state = {
   importFilter: 'all',
   rolePresets: [],
   nativePolicies: { agy: [], codex: [] },
+  nativeEfforts: { agy: [], codex: [] },
   realisticNames: { zh: ['天狼星', '索拉里斯', '沙丘', '橡皮鸭', '织女星', '巴别塔', '图灵', '星月夜'], en: ['sirius', 'solaris', 'dune', 'rubber-duck', 'vega', 'babel', 'turing', 'hal9000'] },
   contextThresholds: { warnPct: 75, repeatCompactCount: 2, repeatCompactPct: 60 },
   slashCommands: [],
@@ -1012,13 +1013,30 @@ function clearPendingDanger() {
   }
 }
 
-function formatEffortLabel(effort) {
-  const key = String(effort || '').trim().toLowerCase();
-  if (key === 'low') return t('effortLow');
-  if (key === 'medium' || key === 'med') return t('effortMedium');
-  if (key === 'xhigh' || key === 'max') return t('effortXhigh');
-  if (key === 'high') return t('effortHigh');
-  return key || '';
+function formatEffortLabel(effort, engine = null, model = '') {
+  let key = String(effort || '').trim().toLowerCase();
+  // For AGY models with effort baked into the model ID (e.g. gemini-4-neon-high), extract suffix when native
+  if ((!key || key === 'native') && engine === 'agy' && model) {
+    const m = /-(none|low|medium|high|xhigh|max)$/i.exec(model);
+    if (m) key = m[1].toLowerCase();
+  }
+  if (!key) return '';
+  const list = state.nativeEfforts?.[engine] || [];
+  const hit = list.find((e) => e.id === key);
+  if (hit) return hit.short || hit.label;
+  const fallback = {
+    native: 'Default',
+    none: 'None',
+    low: 'Low',
+    medium: 'Medium',
+    med: 'Medium',
+    high: 'High',
+    xhigh: 'XHigh',
+    max: 'Max',
+    ultra: 'Ultra',
+    persistent: 'Persistent',
+  };
+  return fallback[key] || effort;
 }
 
 function renderContextRingHtml({ pct, used, size, compacts, isDanger, isWarn }) {
@@ -1135,19 +1153,22 @@ function renderRoster() {
         : m.status === 'paused'
           ? t('statusPaused')
           : t('statusWaiting');
-    const effortTag = formatEffortLabel(m.effort);
-    const metaParts = [m.model];
+    const effortTag = formatEffortLabel(m.effort, m.engine, m.model);
+    const effortKey = String(m.effort || '').trim().toLowerCase();
+    const effortClass =
+      effortKey === 'persistent' || effortKey === 'ultra' ? 'effort-accent' : '';
+    const metaParts = [{ text: m.model, cls: '' }];
     if (effortTag) {
-      metaParts.push(effortTag);
+      metaParts.push({ text: effortTag, cls: effortClass });
     }
     if (m.workspaceMode === 'worktree') {
-      metaParts.push('worktree');
+      metaParts.push({ text: 'worktree', cls: '' });
     }
     if (m.readonly) {
-      metaParts.push(state.lang === 'zh' ? '只读' : 'ro');
+      metaParts.push({ text: state.lang === 'zh' ? '只读' : 'ro', cls: '' });
     }
     if (policyTag) {
-      metaParts.push(policyTag);
+      metaParts.push({ text: policyTag, cls: '' });
     }
     const ringDanger = isRepeatAlert || (ctxPct != null && ctxPct >= warnPct);
     const ringWarn = !ringDanger && ctxPct != null && ctxPct >= Math.max(50, warnPct - 15);
@@ -1186,7 +1207,9 @@ function renderRoster() {
       </div>
       <div class="member-meta">
         ${ctxRingHtml}
-        ${metaParts.map((part) => `<span>${escapeHtml(part)}</span>`).join('<span>·</span>')}
+        ${metaParts
+          .map((part) => `<span${part.cls ? ` class="${part.cls}"` : ''}>${escapeHtml(part.text)}</span>`)
+          .join('<span>·</span>')}
         ${
           historyList.length > 0
             ? `<span>·</span><button type="button" class="meta-link-btn" data-act="history" data-name="${escapeHtml(m.name)}">${escapeHtml(t('ctxHistoryPill', { n: historyList.length }))}</button>`
@@ -2083,6 +2106,7 @@ async function bootstrap() {
   state.liveStreams = data.liveStreams || {};
   state.contextUsages = data.contextUsages || {};
   state.nativePolicies = data.nativePolicies || { agy: [], codex: [] };
+  if (data.nativeEfforts) state.nativeEfforts = data.nativeEfforts;
   if (data.realisticNames) state.realisticNames = data.realisticNames;
   if (data.contextThresholds) state.contextThresholds = data.contextThresholds;
   state.slashCommands = data.slashCommands || [];
@@ -2258,6 +2282,37 @@ function populateNativePolicySelect(selectId, engine, selected = 'native') {
   sel.value = options.some((p) => p.id === selected) ? selected : 'native';
 }
 
+function populateNativeEffortSelect(selectId, engine, selected = 'high') {
+  const sel = $(selectId);
+  if (!sel) return;
+  const fallback =
+    engine === 'codex'
+      ? [
+          { id: 'native', label: 'Default (~/.codex/config.toml)' },
+          { id: 'low', label: 'Low' },
+          { id: 'medium', label: 'Medium' },
+          { id: 'high', label: 'High' },
+          { id: 'xhigh', label: 'XHigh' },
+          { id: 'max', label: 'Max' },
+          { id: 'ultra', label: 'Ultra' },
+          { id: 'persistent', label: 'Persistent' },
+        ]
+      : [
+          { id: 'native', label: 'Default (Follow Model)' },
+          { id: 'none', label: 'None' },
+          { id: 'low', label: 'Low' },
+          { id: 'medium', label: 'Medium' },
+          { id: 'high', label: 'High' },
+          { id: 'xhigh', label: 'XHigh' },
+          { id: 'max', label: 'Max' },
+        ];
+  const options = state.nativeEfforts?.[engine]?.length ? state.nativeEfforts[engine] : fallback;
+  sel.innerHTML = options
+    .map((e) => `<option value="${escapeHtml(e.id)}">${escapeHtml(e.label)}</option>`)
+    .join('');
+  sel.value = options.some((e) => e.id === selected) ? selected : 'high';
+}
+
 function updateModelSuggestions() {
   const engine = $('m-engine').value;
   const list = $('model-suggestions');
@@ -2265,6 +2320,7 @@ function updateModelSuggestions() {
   list.innerHTML = models.map((m) => `<option value="${escapeHtml(m)}"></option>`).join('');
   $('m-model').placeholder = models[0] ? `Default: ${models[0]}` : 'Model ID';
   populateNativePolicySelect('m-policy', engine, 'native');
+  populateNativeEffortSelect('m-effort', engine, $('m-effort')?.value || 'high');
   const canWt = state.git.isGitRepo && state.git.hasCommits;
   for (const selId of ['m-workspace', 'f-workspace']) {
     const wtOpt = $(selId)?.querySelector('option[value="worktree"]');
@@ -2272,7 +2328,7 @@ function updateModelSuggestions() {
   }
 }
 
-function updateEditModelSuggestions(resetToDefault = false, selectedPolicy = null) {
+function updateEditModelSuggestions(resetToDefault = false, selectedPolicy = null, selectedEffort = null) {
   const engine = $('e-engine').value;
   const models = state.suggestedModels[engine] || [];
   $('edit-model-suggestions').innerHTML = models.map((m) => `<option value="${escapeHtml(m)}"></option>`).join('');
@@ -2280,6 +2336,7 @@ function updateEditModelSuggestions(resetToDefault = false, selectedPolicy = nul
     $('e-model').value = models[0];
   }
   populateNativePolicySelect('e-policy', engine, resetToDefault ? 'native' : selectedPolicy || $('e-policy')?.value || 'native');
+  populateNativeEffortSelect('e-effort', engine, resetToDefault ? 'high' : selectedEffort || $('e-effort')?.value || 'high');
 }
 
 // ---- Theme, Language & Split Controls ----
@@ -3371,7 +3428,7 @@ $('roster-list').addEventListener('click', async (e) => {
       $('e-readonly').checked = Boolean(m.readonly);
       $('edit-modal-title').textContent = t('modalEditTitleFor', { name: m.name });
       $('edit-error').classList.add('hidden');
-      updateEditModelSuggestions(false, m.nativePolicy || 'native');
+      updateEditModelSuggestions(false, m.nativePolicy || 'native', m.effort || 'high');
       $('edit-modal-backdrop').classList.remove('hidden');
       $('e-name').focus();
       return;

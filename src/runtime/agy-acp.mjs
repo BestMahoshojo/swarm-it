@@ -337,16 +337,34 @@ export class AgyAcpRuntime {
     }
   }
 
-  async _syncModelAndMode({ model, readonly, nativePolicy = 'native', approvalMode }) {
-    if (model && model !== this.currentModel) {
+  async _syncModelAndMode({ model, effort, readonly, nativePolicy = 'native', approvalMode }) {
+    let targetModel = model;
+    if (targetModel && effort && effort !== 'native') {
+      const m = /^(.*)-(none|low|medium|high|xhigh|max)$/i.exec(targetModel);
+      if (m && m[2].toLowerCase() !== String(effort).trim().toLowerCase()) {
+        targetModel = `${m[1]}-${String(effort).trim().toLowerCase()}`;
+      }
+    }
+    if (targetModel && targetModel !== this.currentModel) {
       try {
         await this.rpc.request('session/set_model', {
           sessionId: this.sessionId,
-          modelId: model,
+          modelId: targetModel,
         });
-        this.currentModel = model;
+        this.currentModel = targetModel;
       } catch {
-        // Keep active model if server rejects optional override
+        // Fallback to original model ID if suffixed variant isn't offered for this model
+        if (targetModel !== model && model !== this.currentModel) {
+          try {
+            await this.rpc.request('session/set_model', {
+              sessionId: this.sessionId,
+              modelId: model,
+            });
+            this.currentModel = model;
+          } catch {
+            // Keep active model
+          }
+        }
       }
     }
 
@@ -422,6 +440,7 @@ export class AgyAcpRuntime {
     if (this.sessionId) {
       await this._syncModelAndMode({
         model: member.model,
+        effort: member.effort,
         readonly: member.readonly,
         nativePolicy: nextNativePolicy,
         approvalMode: this.approvalMode,
@@ -491,6 +510,7 @@ export class AgyAcpRuntime {
     this.currentMode = res?.modes?.currentModeId || null;
     await this._syncModelAndMode({
       model: member.model,
+      effort: member.effort,
       readonly: member.readonly,
       nativePolicy: nextNativePolicy,
       approvalMode: this.approvalMode,

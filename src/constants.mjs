@@ -222,15 +222,41 @@ export const DEFAULT_EFFORTS = {
   mock: 'medium',
 };
 
+export const NATIVE_EFFORTS = {
+  codex: [
+    { id: 'native', label: 'Default (~/.codex/config.toml)', short: 'Default' },
+    { id: 'low', label: 'Low', short: 'Low' },
+    { id: 'medium', label: 'Medium', short: 'Medium' },
+    { id: 'high', label: 'High', short: 'High' },
+    { id: 'xhigh', label: 'XHigh', short: 'XHigh' },
+    { id: 'max', label: 'Max', short: 'Max' },
+    { id: 'ultra', label: 'Ultra', short: 'Ultra' },
+    { id: 'persistent', label: 'Persistent', short: 'Persistent' },
+  ],
+  agy: [
+    { id: 'native', label: 'Default (Follow Model)', short: 'Default' },
+    { id: 'none', label: 'None', short: 'None' },
+    { id: 'low', label: 'Low', short: 'Low' },
+    { id: 'medium', label: 'Medium', short: 'Medium' },
+    { id: 'high', label: 'High', short: 'High' },
+    { id: 'xhigh', label: 'XHigh', short: 'XHigh' },
+    { id: 'max', label: 'Max', short: 'Max' },
+  ],
+};
+
 export const SUGGESTED_MODELS = {
   agy: [
     'gemini-4-neon-high',
     'gemini-4-neon-xhigh',
     'gemini-4-neon-medium',
+    'gemini-4-neon-low',
     'gemini-4-carbon-high',
+    'gemini-4-carbon-medium',
     'gemini-helium-high',
+    'gemini-helium-xhigh',
+    'gemini-4-hydrogen-high',
     'gemini-4-hydrogen-medium',
-    'gemini-4-hydrogen-low',
+    'gemini-pro-orchestrator-neon',
     'claude-opus-5-5-high',
     'claude-sonnet-5-5-high',
   ],
@@ -239,6 +265,9 @@ export const SUGGESTED_MODELS = {
     'gpt-6.2-astra',
     'gpt-6.2-sol',
     'gpt-6.1-terra',
+    'gpt-6.1-sol',
+    'gpt-6-astra',
+    'gpt-6-sol',
     'gpt-6-luna',
   ],
 };
