@@ -184,14 +184,19 @@ export const TUI_COMMANDS = [
   '/lead',
   '/spawn',
   '/fork',
+  '/rollover',
   '/rename',
   '/role',
   '/remove',
   '/steer',
   '/model',
   '/compact',
+  '/blind',
+  '/reveal',
+  '/critique',
   '/config',
   '/mem',
+  '/charter',
   '/task',
   '/link',
   '/unlink',
@@ -204,8 +209,12 @@ export const TUI_COMMANDS = [
   '/quit',
 ];
 
-const SIDE_PANES = ['roster', 'tasks', 'links', 'shared'];
+const SIDE_PANES = ['roster', 'tasks', 'notices', 'shared'];
 const LAYOUT_ORDER = ['even-h', 'even-v', 'tiled'];
+
+function isTuiSystemPost(p) {
+  return Boolean(p && (p.authorEngine === 'system' || p.kind === 'system' || p.kind === 'brief'));
+}
 
 function createEmptyPane(url) {
   return {
@@ -244,8 +253,8 @@ function buildLeftPaneLines(pane, width, height) {
   const lines = [];
   const tabs = [
     ['roster', '1:Team'],
-    ['tasks', '2:Tasks'],
-    ['links', '3:Links'],
+    ['tasks', '2:Quests'],
+    ['notices', '3:Notices'],
     ['shared', '4:Mem'],
   ];
   const tabStr = tabs
@@ -288,30 +297,65 @@ function buildLeftPaneLines(pane, width, height) {
     }
     const openTasks = (pane.tasks || []).filter((t) => t.status !== 'done').length;
     const pendingApps = (pane.pendingApprovals || []).filter((a) => a.status === 'pending').length;
+    const cross = pane.swarm?.crossProjectAccess || 'off';
     content.push('');
     content.push(`${C.fgGray} ───────────────${C.reset}`);
     content.push(
-      ` ${C.dim}Tasks:${C.reset} ${openTasks}  ${C.dim}Links:${C.reset} ${(pane.linkedProjects || []).length}`
+      ` ${C.dim}Quests:${C.reset} ${openTasks}  ${C.dim}Cross:${C.reset} ${cross}`
     );
     if (pendingApps > 0) {
       content.push(` ${C.fgBrightYellow}⚠ Approvals: ${pendingApps} (^B a)${C.reset}`);
     }
   } else if (pane.sidePane === 'tasks') {
     if (!pane.tasks?.length) {
-      content.push(`${C.dim} (no tasks yet)${C.reset}`);
+      content.push(`${C.dim} (no quests yet)${C.reset}`);
       content.push(`${C.dim} /task Add something${C.reset}`);
     } else {
       for (const tsk of pane.tasks) {
         const icon =
           tsk.status === 'done'
             ? `${C.fgGreen}✓${C.reset}`
-            : tsk.status === 'in_progress'
-              ? `${C.fgCyan}▶${C.reset}`
-              : tsk.status === 'blocked'
-                ? `${C.fgRed}!${C.reset}`
-                : `${C.fgGray}○${C.reset}`;
-        const owner = tsk.owner ? ` ${C.dim}@${tsk.owner}${C.reset}` : '';
-        content.push(` ${icon} #${tsk.id} ${tsk.title}${owner}`);
+            : tsk.status === 'in_review'
+              ? `${C.fgBrightYellow}?${C.reset}`
+              : tsk.status === 'in_progress'
+                ? `${C.fgCyan}▶${C.reset}`
+                : tsk.status === 'blocked'
+                  ? `${C.fgRed}!${C.reset}`
+                  : `${C.fgGray}○${C.reset}`;
+        const assignees = Array.isArray(tsk.assignees) && tsk.assignees.length
+          ? tsk.assignees
+          : tsk.owner
+            ? [tsk.owner]
+            : [];
+        const who = assignees.length
+          ? ` ${C.dim}${assignees.map((a) => (a === 'human' ? 'you' : `@${a}`)).join(',')}${C.reset}`
+          : '';
+        content.push(` ${icon} #${tsk.id} ${tsk.title}${who}`);
+        if (Array.isArray(tsk.reviewers) && tsk.reviewers.length) {
+          const approvals = tsk.approvals && typeof tsk.approvals === 'object' ? tsk.approvals : {};
+          const revStr = tsk.reviewers
+            .map((r) => {
+              const dec = approvals[r]?.decision;
+              const mark = dec === 'approve' ? '✓' : dec === 'reject' ? '↩' : '⏳';
+              return `${r === 'human' ? 'you' : `@${r}`}${mark}`;
+            })
+            .join(' ');
+          content.push(`   ${C.dim}rev: ${revStr}${C.reset}`);
+        }
+      }
+    }
+  } else if (pane.sidePane === 'notices') {
+    const notices = (pane.posts || []).filter(isTuiSystemPost).slice(-40).reverse();
+    if (!notices.length) {
+      content.push(`${C.dim} (no system notices)${C.reset}`);
+    } else {
+      for (const n of notices) {
+        const tag = n.topic ? `[${n.topic}]` : '[sys]';
+        const color = n.topic === 'error' ? C.fgRed : C.fgGray;
+        content.push(` ${color}${tag}${C.reset} ${C.dim}${fmtShortTime(n.createdAt)}${C.reset}`);
+        for (const ln of wrapPlainText(n.body || '', Math.max(8, width - 3)).slice(0, 2)) {
+          content.push(`  ${ln}`);
+        }
       }
     }
   } else if (pane.sidePane === 'links') {
@@ -341,13 +385,13 @@ function buildLeftPaneLines(pane, width, height) {
 
 function buildBoardPaneLines(pane, width, height, { compactHeader = false, paneLabel = '', focused = false } = {}) {
   const lines = [];
-  const posts = pane.posts || [];
+  const posts = (pane.posts || []).filter((p) => !isTuiSystemPost(p));
   const scrollHint = pane.scrollOffset > 0 ? ` ${C.fgBrightYellow}[↑+${pane.scrollOffset}]${C.reset}` : '';
 
   if (compactHeader) {
     const bg = focused ? C.bgActivePane : C.bgInactivePane;
     const fg = focused ? `${C.bold}${C.fgWhite}` : C.fgWhite;
-    const leader = pane.swarm?.leaderMemberId ? `★@${pane.swarm.leaderMemberId}` : 'Peers';
+    const leader = pane.swarm?.leaderMemberId ? `★@${pane.swarm.leaderMemberId}` : 'None';
     const alive = (pane.members || []).filter((m) => m.status !== 'killed');
     const conn = pane.connected ? `${C.fgBrightGreen}●${C.reset}${bg}${fg}` : `${C.fgYellow}○${C.reset}${bg}${fg}`;
     lines.push(
@@ -369,14 +413,15 @@ function buildBoardPaneLines(pane, width, height, { compactHeader = false, paneL
   } else {
     const gitStr = pane.git?.isGitRepo ? `${C.dim}git:${pane.git.currentBranch || 'HEAD'}${C.reset}` : '';
     lines.push(
-      padVisible(` ${C.bold}SHARED BOARD${C.reset} ${C.dim}(${posts.length} posts)${C.reset} ${gitStr}${scrollHint}`, width)
+      padVisible(` ${C.bold}COUNCIL BOARD${C.reset} ${C.dim}(${posts.length} posts)${C.reset} ${gitStr}${scrollHint}`, width)
     );
     lines.push(`${C.fgGray}${'─'.repeat(width)}${C.reset}`);
   }
 
   const activeMembers = (pane.members || []).filter((m) => m.status === 'active');
+  const floorQ = pane.swarm?.floorQueue?.current ? pane.swarm.floorQueue : null;
   const pendingApps = (pane.pendingApprovals || []).filter((a) => a.status === 'pending');
-  const reserveFooter = (activeMembers.length ? 1 : 0) + (pendingApps.length ? 1 : 0);
+  const reserveFooter = (activeMembers.length || floorQ ? 1 : 0) + (pendingApps.length ? 1 : 0);
   const feedH = Math.max(1, height - 2 - reserveFooter);
 
   const feedLines = [];
@@ -387,7 +432,7 @@ function buildBoardPaneLines(pane, width, height, { compactHeader = false, paneL
     feedLines.push(
       leader
         ? `  ${C.dim}Auto-routes to Leader @${leader}, or @mention teammates.${C.reset}`
-        : `  ${C.dim}Peer mode (no leader): @mention teammates or @all. ^B ? for shortcuts.${C.reset}`
+        : `  ${C.dim}Ordered turns across ready members (@member to target). ^B ? for help.${C.reset}`
     );
   } else {
     for (const p of posts) {
@@ -395,9 +440,16 @@ function buildBoardPaneLines(pane, width, height, { compactHeader = false, paneL
       const mentions = (p.mentions || []).length
         ? ` ${C.fgGray}→${C.reset} ${C.fgMagenta}${p.mentions.map((m) => `@${m}`).join(' ')}${C.reset}`
         : '';
+      const chBadge = p.taskId != null
+        ? ` ${C.fgCyan}[Q#${p.taskId}]${C.reset}`
+        : p.meta?.blind
+          ? ` ${C.fgMagenta}[Blind#${p.meta.blind.roundId}]${C.reset}`
+          : p.visibility === 'only'
+            ? ` ${C.fgYellow}[DM]${C.reset}`
+            : '';
       const time = fmtShortTime(p.createdAt);
       feedLines.push(
-        ` ${C.fgGray}#${p.id}${C.reset} ${C.bold}${ec}@${p.author}${C.reset} ${C.dim}[${p.authorEngine}]${C.reset}${mentions} ${C.fgGray}${time}${C.reset}`
+        ` ${C.fgGray}#${p.id}${C.reset} ${C.bold}${ec}@${p.author}${C.reset} ${C.dim}[${p.authorEngine}]${C.reset}${mentions}${chBadge} ${C.fgGray}${time}${C.reset}`
       );
       for (const wrapped of wrapPlainText(p.body || '', Math.max(10, width - 4))) {
         feedLines.push(`   ${wrapped}`);
@@ -435,11 +487,17 @@ function buildBoardPaneLines(pane, width, height, { compactHeader = false, paneL
     lines.push(padVisible(visible[i] || '', width));
   }
 
-  if (activeMembers.length) {
-    const summary = activeMembers
-      .map((m) => `@${m.name}: ${pane.activities?.[m.name] || m.currentActivity || 'working...'}`)
-      .join(' │ ');
-    lines.push(padVisible(`${C.bgSubtle}${C.fgBrightGreen} ⚡ ${summary}${C.reset}`, width));
+  if (activeMembers.length || floorQ) {
+    const floorSuffix =
+      floorQ && Array.isArray(floorQ.remaining) && floorQ.remaining.length
+        ? ` │ next: ${floorQ.remaining.map((n) => `@${n}`).join('→')}`
+        : '';
+    const summary = activeMembers.length
+      ? activeMembers
+          .map((m) => `@${m.name}: ${pane.activities?.[m.name] || m.currentActivity || 'working...'}`)
+          .join(' │ ')
+      : `@${floorQ.current} speaking`;
+    lines.push(padVisible(`${C.bgSubtle}${C.fgBrightGreen} ⚡ ${summary}${floorSuffix}${C.reset}`, width));
   }
 
   if (pendingApps.length) {
@@ -651,9 +709,11 @@ export function renderTuiFrame(rawSt, { cols = 100, rows = 30 } = {}) {
       '',
       `${C.bold}${C.fgBrightYellow}Slash Commands (type in bottom input bar):${C.reset}`,
       `  /split [proj]  /hsplit [proj]  /close  /zoom  /import`,
-      `  /rename <old> <new>  /role <name> <role>  /remove <name>`,
+      `  /blind <prompt>  /reveal <id>  /critique <id>  /rollover <member>`,
       `  /spawn <name> <codex|agy> <brief>  /fork <src> <new>  /lead <name|none>`,
-      `  /config <max-turns|max-members|timeout|goal> <val>  /mem [note]  /task <title>`,
+      `  /rename <old> <new>  /role <name> <role>  /remove <name>  /compact`,
+      `  /task <title> | /task submit|approve|reject <id>  /mem [note]  /charter [init]`,
+      `  /config <max-turns|timeout|cross-project|verify-cmd|context-policy|goal> <val>`,
       '',
       `${C.dim}Press Esc, q, or ? to close.${C.reset}`,
     ];
@@ -910,7 +970,7 @@ export async function runTui({ project = null, projects = [], url = null, split 
                 pane.sharedMemory = m;
                 paint();
               }).catch(() => {});
-            } else if (eventName === 'resync' || eventName === 'member.renamed') {
+            } else if (eventName === 'resync' || eventName === 'member.renamed' || eventName === 'blind.updated') {
               handle.client.getState().then((d) => {
                 applySnapshotToPane(pane, d, handle.client.url);
                 paint();
@@ -1129,7 +1189,7 @@ export async function runTui({ project = null, projects = [], url = null, split 
     }
     if (cmd === 'view' || cmd === 'pane') {
       const target = rest[0]?.toLowerCase();
-      if (SIDE_PANES.includes(target)) pane.sidePane = target;
+      if (SIDE_PANES.includes(target) || target === 'links') pane.sidePane = target;
       else pane.sidePane = SIDE_PANES[(SIDE_PANES.indexOf(pane.sidePane) + 1) % SIDE_PANES.length];
       paint();
       return;
@@ -1182,10 +1242,11 @@ export async function runTui({ project = null, projects = [], url = null, split 
       const res = await client.addMember({
         name,
         engine,
+        workspaceMode: 'auto',
         brief: briefParts.join(' ') || `Collaborate as @${name}`,
         wakeImmediately: true,
       });
-      setFlash(`Spawned @${res.member.name} [${res.member.engine}]`);
+      setFlash(`Spawned @${res.member.name} [${res.member.engine}] (${res.member.workspaceMode})`);
       return;
     }
     if (cmd === 'fork') {
@@ -1197,6 +1258,40 @@ export async function runTui({ project = null, projects = [], url = null, split 
         wakeImmediately: true,
       });
       setFlash(`Forked @${src} -> @${res.member.name}`);
+      return;
+    }
+    if (cmd === 'rollover') {
+      const [rawTarget, ...summaryParts] = rest;
+      const target = String(rawTarget || '').replace(/^@+/, '').trim();
+      if (!target) throw new Error('Usage: /rollover <member> [handoff summary]');
+      const res = await client.rolloverMember(target, {
+        summary: summaryParts.join(' ').trim(),
+        reason: 'TUI /rollover',
+        wake: false,
+      });
+      setFlash(`Rolled over @${res.member.name} (archived #${(res.member.sessionHistory || []).length})`);
+      return;
+    }
+    if (cmd === 'blind') {
+      const prompt = rest.join(' ').trim();
+      if (!prompt) throw new Error('Usage: /blind <prompt>');
+      const res = await client.postBoard({ body: prompt, blind: true });
+      const rid = res.blindRound?.id ? ` #${res.blindRound.id}` : '';
+      setFlash(`Started Blind Round${rid} -> ${(res.wokeMembers || []).map((m) => `@${m}`).join(', ')}`);
+      return;
+    }
+    if (cmd === 'reveal') {
+      const id = Number(rest[0]);
+      if (!id) throw new Error('Usage: /reveal <blind-round-id>');
+      await client.revealBlindRound(id);
+      setFlash(`Revealed Blind Round #${id}`);
+      return;
+    }
+    if (cmd === 'critique') {
+      const id = Number(rest[0]);
+      if (!id) throw new Error('Usage: /critique <blind-round-id>');
+      await client.critiqueBlindRound(id);
+      setFlash(`Launched 1-round cross-critique for Blind Round #${id}`);
       return;
     }
     if (cmd === 'rename') {
@@ -1250,7 +1345,7 @@ export async function runTui({ project = null, projects = [], url = null, split 
       if (!key) {
         const sw = pane.swarm;
         setFlash(
-          `max-turns=${sw.maxAutoDispatches} max-members=${sw.maxMembers} timeout=${sw.turnTimeoutSec}s approvals=${sw.approvalMode}`,
+          `turns=${sw.maxAutoDispatches} members=${sw.maxMembers} timeout=${sw.turnTimeoutSec}s cross=${sw.crossProjectAccess || 'off'} ctx=${sw.contextOverflowPolicy || 'warn'}`,
           6000
         );
         return;
@@ -1259,13 +1354,27 @@ export async function runTui({ project = null, projects = [], url = null, split 
       if (key === 'max-turns' || key === 'turns' || key === 'max-hops') patch.maxAutoDispatches = Number(val);
       else if (key === 'max-members' || key === 'members') patch.maxMembers = Number(val);
       else if (key === 'timeout' || key === 'turn-timeout') patch.turnTimeoutSec = Number(val);
+      else if (key === 'cross-project' || key === 'cross') patch.crossProjectAccess = val;
+      else if (key === 'verify-cmd' || key === 'verify') patch.verifyCommand = val;
+      else if (key === 'context-policy' || key === 'ctx-policy') patch.contextOverflowPolicy = val;
       else if (key === 'goal') patch.swarmGoal = val;
       else if (key === 'name') patch.swarmName = val;
       else if (key === 'approvals') patch.approvalMode = val;
       else if (key === 'isolate-mem') patch.isolateCodexMemories = val === 'true' || val === '1';
-      else throw new Error('Keys: max-turns | max-members | timeout | goal | name | approvals | isolate-mem');
+      else throw new Error('Keys: max-turns | max-members | timeout | cross-project | verify-cmd | context-policy | goal | name');
       await client.updateSwarm(patch);
       setFlash(`Updated ${key} = ${val}`);
+      return;
+    }
+    if (cmd === 'charter') {
+      const sub = rest[0]?.toLowerCase();
+      const data = await client.readCharter();
+      if (sub === 'init') {
+        const res = await client.writeCharter({ content: data.defaultTemplate || '' });
+        setFlash(`Initialized ${res.charter.relativePath}`);
+      } else {
+        setFlash(data.charter?.exists ? `Charter active: ${data.charter.relativePath}` : 'No SWARM.md yet — run /charter init');
+      }
       return;
     }
     if (cmd === 'mem') {
@@ -1281,14 +1390,31 @@ export async function runTui({ project = null, projects = [], url = null, split 
       return;
     }
     if (cmd === 'task') {
-      const title = rest.join(' ').trim();
-      if (!title) {
+      const sub = rest[0]?.toLowerCase();
+      if (!sub) {
         pane.sidePane = 'tasks';
         paint();
         return;
       }
+      if (sub === 'submit') {
+        const id = Number(rest[1]);
+        if (!id) throw new Error('Usage: /task submit <id> [summary]');
+        const res = await client.submitTask(id, { summary: rest.slice(2).join(' ') });
+        setFlash(`Submitted Quest #${id} -> [${res.task.status}]`);
+        return;
+      }
+      if (sub === 'approve' || sub === 'reject') {
+        const id = Number(rest[1]);
+        const note = rest.slice(2).join(' ').trim();
+        if (!id || (sub === 'reject' && !note)) throw new Error(`Usage: /task ${sub} <id> ${sub === 'reject' ? '<reason>' : '[note]'}`);
+        const res = await client.reviewTask(id, { decision: sub, note });
+        setFlash(`Quest #${id} ${sub}d -> [${res.task.status}]`);
+        return;
+      }
+      const title = (sub === 'add' ? rest.slice(1) : rest).join(' ').trim();
+      if (!title) throw new Error('Usage: /task <title> | /task submit|approve|reject <id>');
       const res = await client.createTask({ title });
-      setFlash(`Created task #${res.task.id}: ${res.task.title}`);
+      setFlash(`Created Quest #${res.task.id}: ${res.task.title}`);
       return;
     }
     if (cmd === 'link') {
@@ -1543,9 +1669,14 @@ export async function runTui({ project = null, projects = [], url = null, split 
       return;
     }
 
-    if (str === '\x02') {
-      st.prefixActive = !st.prefixActive;
-      paint();
+    if (str.startsWith('\x02')) {
+      if (str.length === 1) {
+        st.prefixActive = !st.prefixActive;
+        paint();
+        return;
+      }
+      st.prefixActive = false;
+      await handlePrefixKey(str.slice(1));
       return;
     }
 

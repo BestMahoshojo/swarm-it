@@ -48,6 +48,9 @@ const BOOLEAN_FLAGS = new Set([
   'pending',
   'isolate-memories',
   'no-isolate-memories',
+  'blind',
+  'skip-verify',
+  'no-sys',
   'help',
   'h',
 ]);
@@ -212,19 +215,31 @@ const COMMAND_HELP = {
     Ctrl+B b          Open Web Dashboard in browser
     Ctrl+B d          Detach cleanly (Hubs keep running in background!)`,
   config: `swarmit config / set [<key> <value>] — Inspect or live-tune Swarm parameters
-  Keys: max-turns (auto-turn budget), max-members, timeout (seconds), goal, name, approvals
+  Keys: max-turns, max-members, timeout (s), cross-project (off|ro|rw), verify-cmd, context-policy (warn|allow-self-fork|off), goal, name, isolate-mem
   Examples:
     swarmit config                         Show current Swarm settings
     swarmit set max-turns 30               Raise auto-dispatch turn limit to 30
-    swarmit set timeout 900                Set per-turn timeout to 900s`,
+    swarmit set cross-project ro           Allow read-only access to sibling Swarms
+    swarmit set verify-cmd "npm test"      Set Quest verification gate command`,
   rename: `swarmit rename <old-name> <new-name> — Rename an AI member handle (retains session & history)`,
-  role: `swarmit role <member> "<new role>" [--brief "..."] [-ro] [--engine codex|agy] — Switch member role identity`,
+  role: `swarmit role <member> "<new role>" [--brief "..."] [-ro] [--engine codex|agy] [--policy <id>] — Switch member role identity`,
   ls: `swarmit ls / ps — List all parallel running Swarm projects & live status`,
   down: `swarmit down / kill [project|home|all] — Stop current, named, launcher, or ALL running Swarm Hubs (waits cleanly for exit)`,
   restart: `swarmit restart [project|home|all] [--open] — Gracefully stop, wait for exit, and restart on the same port(s)`,
   link: `swarmit link <dir|project> [--ro|--rw] [--as <alias>] — Authorize cross-project access`,
-  say: `swarmit say [@member] "<message>" [-P <project>] [--to a,b] [--stdin] — Post to board`,
-  spawn: `swarmit spawn <name> <codex|agy> "<brief>" [-w] [-ro] [-m <model>] [-e <effort>]`,
+  say: `swarmit say [@member] "<message>" [-P <project>] [--blind] [--task <id>] [--only a,b] [--hide c] [--file <path>] [--stdin]`,
+  blind: `swarmit blind "<prompt>" | reveal <round-id> | critique <round-id> — Run Blind Independent Rounds`,
+  task: `swarmit task / tasks — RPG Quest Board (Issuer · Assignees · Reviewers)
+  Usage:
+    swarmit tasks [--status pending|in_progress|in_review|done]
+    swarmit task add "<title>" [--assignees a,b] [--reviewers c,human] [--criteria "..."] [--description "..."] [--no-wake]
+    swarmit task submit <id> ["<summary>"] [--skip-verify]
+    swarmit task approve <id> ["<note>"]
+    swarmit task reject <id> "<reason>"
+    swarmit task claim <id> | done <id> ["<result>"]`,
+  charter: `swarmit charter [show | init | set "<markdown>" | set --stdin] — View or update project SWARM.md rules`,
+  rollover: `swarmit rollover <member> ["<handoff summary>"] [--wake] — Archive current session and roll over in-place`,
+  spawn: `swarmit spawn <name> <codex|agy> "<brief>" [-w|--workspace auto|inherit|worktree] [-ro] [-m <model>] [-e <effort>] [--policy <id>]`,
   fork: `swarmit fork <source> <new-name> ["<brief>"] [-w] [-m <model>]`,
 };
 
@@ -241,13 +256,15 @@ function printHelp(topic = null) {
               ? 'down'
               : topic === 'set'
                 ? 'config'
-                : topic;
+                : topic === 'tasks'
+                  ? 'task'
+                  : topic;
     if (COMMAND_HELP[key]) {
       console.log(COMMAND_HELP[key]);
       return;
     }
   }
-  console.log(`◈ Swarm it v1.0 — Gemini (agy acp) × GPT (codex app-server) Peer Swarm
+  console.log(`◈ Swarm it v1.0 — Gemini (agy acp) × GPT (codex app-server) Project Council
 
 ┌─ Welcome Home & Multi-Pane Console ────────────────────────────────────────────┐
 │  swarmit up                    Open VS Code-style Welcome Home (no cwd setup)  │
@@ -265,16 +282,17 @@ Projects & Import (Default: Blank / No Leader · Imported: Original AI as Leader
   swarmit restart [proj|home|all]  Gracefully restart project, launcher, or all Swarms
   swarmit open [project]           Open Web Dashboard (EN/中文 · Light/Dark · Split)
 
-Team, Roles & Settings (add -P <project> to target any parallel project):
-  swarmit say [@member] "<msg>"    Post to board (routes to Leader if elected)
+Council, Quests & Team (add -P <project> to target any parallel project):
+  swarmit say [@m] "<msg>" [--blind] [--task <id>] [--only a,b] [--file <path>]
+  swarmit blind "<prompt>" | reveal <id> | critique <id>
+  swarmit board [read] [--task <id>] [--dm <member>] [--no-sys]
+  swarmit tasks | task add/submit/approve/reject/claim/done
   swarmit lead [<name>|none]       Show or hot-switch Leader (keeps warm sessions)
-  swarmit spawn <name> <codex|agy> "<brief>" [-w] [-ro] [-m <model>] [-e <effort>]
-  swarmit rename <old> <new>       Rename AI member handle cleanly
-  swarmit role <name> "<role>" [--brief "..."] [-ro] [--engine codex|agy]
-  swarmit fork <src> <new> ["<brief>"] [-w]
-  swarmit steer <name> "<msg>" | model <name> <model> [effort]
-  swarmit config | set <max-turns|max-members|timeout|goal|name|approvals> <val>
-  swarmit mem ["<decision>"] | tasks | task add/claim/done
+  swarmit spawn <name> <codex|agy> "<brief>" [-w] [-ro] [-m <model>] [--policy <id>]
+  swarmit rename <old> <new> | role <m> "<role>" | rollover <m> ["<handoff>"]
+  swarmit fork <src> <new> | steer <m> "<msg>" | model <m> <id> | compact [m...]
+  swarmit config | set <max-turns|timeout|cross-project|verify-cmd|context-policy|goal|name> <val>
+  swarmit mem ["<decision>"] | charter [show|init|set "<rules>"]
 
 Cross-Project & Workspace:
   swarmit link <dir|name> [--ro|--rw] [--as <alias>] | links | unlink <alias>
@@ -495,8 +513,9 @@ async function cmdLs(flags) {
       const alive = st.members.filter((m) => m.status !== 'killed');
       const active = alive.filter((m) => m.status === 'active').length;
       const openTasks = st.tasks.filter((t) => t.status !== 'done').length;
-      const leader = st.swarm.leaderMemberId ? `@${st.swarm.leaderMemberId}` : 'peer';
-      summary = `leader=${leader}  members=${alive.length}(active=${active})  openTasks=${openTasks}  links=${st.linkedProjects.length}`;
+      const leader = st.swarm.leaderMemberId ? `@${st.swarm.leaderMemberId}` : 'none';
+      const cross = st.swarm.crossProjectAccess || 'off';
+      summary = `leader=${leader}  members=${alive.length}(active=${active})  openTasks=${openTasks}  cross=${cross}`;
     } catch {
       summary = '(unreachable)';
     }
@@ -583,10 +602,11 @@ async function cmdRestart(target, flags) {
     }
     const launched = await spawnDetachedLauncher({
       port: prev?.port || 4779,
-      defaultCwd: process.cwd(),
+      cwd: process.cwd(),
     });
-    console.log(`◈ Restarted Welcome Home at ${launched.url} (pid ${launched.pid})`);
-    if (shouldOpen) openBrowser(launched.url);
+    const info = launched.launcher || launched;
+    console.log(`◈ Restarted Welcome Home at ${info.url} (pid ${info.pid})`);
+    if (shouldOpen) openBrowser(info.url);
     return;
   }
 
@@ -599,11 +619,12 @@ async function cmdRestart(target, flags) {
     }
     await cmdDown('all', { all: true });
     if (prevLauncher) {
-      const l = await spawnDetachedLauncher({
+      const launched = await spawnDetachedLauncher({
         port: prevLauncher.port || 4779,
-        defaultCwd: process.cwd(),
+        cwd: process.cwd(),
       });
-      console.log(`◈ Restarted Welcome Home at ${l.url} (pid ${l.pid})`);
+      const info = launched.launcher || launched;
+      console.log(`◈ Restarted Welcome Home at ${info.url} (pid ${info.pid})`);
     }
     for (const p of running) {
       const spawned = await spawnDetachedProjectHub({
@@ -664,12 +685,15 @@ async function cmdSay(args, flags) {
   const hiddenFrom = typeof flags.hide === 'string'
     ? flags.hide.split(',').map((s) => s.trim()).filter(Boolean)
     : null;
+  const taskId = flags.task != null && flags.task !== true ? Number(flags.task) : null;
   const data = await client.postBoard({
     to,
     body,
     attachments,
     visibleTo,
     hiddenFrom,
+    taskId: Number.isInteger(taskId) && taskId > 0 ? taskId : null,
+    blind: Boolean(flags.blind),
     topic: typeof flags.topic === 'string' ? flags.topic : null,
   });
   if (flags.json) {
@@ -679,12 +703,44 @@ async function cmdSay(args, flags) {
       .map((r) => (r.ok ? `@${r.member} ✓` : `@${r.member} (${r.error})`))
       .join(' · ');
     console.log(`Compacted: ${summary}`);
+  } else if (data.rolledOver && data.member) {
+    console.log(`Rolled over @${data.member.name} to fresh session (archived #${(data.member.sessionHistory || []).length})`);
+  } else if (data.forked && data.member) {
+    console.log(`Forked -> @${data.member.name} (nativeFork=${data.nativeForked})`);
   } else {
-    const woke = data.wokeMembers.length
+    const woke = data.wokeMembers?.length
       ? ` -> woke ${data.wokeMembers.map((m) => `@${m}`).join(', ')}`
       : '';
-    console.log(`Posted #${data.post.id}${woke}`);
+    const queued = data.queuedMembers?.length
+      ? ` (queued ${data.queuedMembers.map((m) => `@${m}`).join(' -> ')})`
+      : '';
+    const blindTag = data.blindRound ? ` [blind round #${data.blindRound.id}]` : '';
+    console.log(`Posted #${data.post.id}${blindTag}${woke}${queued}`);
   }
+}
+
+async function cmdBlind(sub, rest, flags) {
+  const client = makeClient(flags);
+  if (sub === 'reveal') {
+    const id = Number(rest[0]);
+    if (!id) throw new Error('Usage: swarmit blind reveal <round-id>');
+    const res = await client.revealBlindRound(id);
+    console.log(flags.json ? JSON.stringify(res, null, 2) : `Revealed blind round #${id}.`);
+    return;
+  }
+  if (sub === 'critique') {
+    const id = Number(rest[0]);
+    if (!id) throw new Error('Usage: swarmit blind critique <round-id>');
+    const res = await client.critiqueBlindRound(id);
+    console.log(
+      flags.json
+        ? JSON.stringify(res, null, 2)
+        : `Launched 1-round cross-critique for blind round #${id} -> ${(res.wokeMembers || []).map((m) => `@${m}`).join(', ')}`
+    );
+    return;
+  }
+  const msgArgs = [sub, ...rest].filter(Boolean);
+  return cmdSay(msgArgs, { ...flags, blind: true });
 }
 
 async function cmdCompact(args, flags) {
@@ -729,7 +785,14 @@ async function cmdSpawn(args, flags, { defaultWake = true } = {}) {
   if (!finalName) {
     throw new Error('Usage: swarmit spawn <name> <codex|agy> "<brief>" [-w] [-ro] [-m <model>]');
   }
-  const workspaceMode = flags.w || flags.workspace === 'worktree' ? 'worktree' : flags.workspace || 'inherit';
+  const workspaceMode =
+    flags.w || flags.workspace === 'worktree'
+      ? 'worktree'
+      : typeof flags.workspace === 'string'
+        ? flags.workspace
+        : flags.readonly
+          ? 'inherit'
+          : 'auto';
   const wakeImmediately = flags['no-wake']
     ? false
     : flags.wake !== undefined
@@ -744,6 +807,7 @@ async function cmdSpawn(args, flags, { defaultWake = true } = {}) {
     brief: brief || `Collaborate as @${finalName}`,
     workspaceMode,
     readonly: Boolean(flags.readonly),
+    nativePolicy: typeof flags.policy === 'string' ? flags.policy : undefined,
     wakeImmediately,
   });
   console.log(
@@ -813,18 +877,37 @@ async function cmdBoard(sub, rest, flags) {
     const data = await client.readBoard({
       since: Number(flags.since || 0),
       limit: Number(flags.limit || 50),
+      viewer: typeof flags.viewer === 'string' ? flags.viewer : null,
+      visibility: typeof flags.visibility === 'string' ? flags.visibility : null,
     });
+    const filterTaskId = flags.task != null && flags.task !== true ? Number(flags.task) : null;
+    const filterDm = typeof flags.dm === 'string' ? flags.dm.replace(/^@+/, '').toLowerCase() : null;
+    let posts = data.posts || [];
+    if (flags['no-sys']) {
+      posts = posts.filter((p) => p.authorEngine !== 'system' && p.kind !== 'system' && p.kind !== 'brief');
+    }
+    if (Number.isInteger(filterTaskId) && filterTaskId > 0) {
+      posts = posts.filter((p) => p.taskId === filterTaskId);
+    }
+    if (filterDm) {
+      posts = posts.filter((p) => {
+        if (p.taskId != null || p.meta?.blind) return false;
+        const targets = Array.isArray(p.visibilityTargets) ? p.visibilityTargets : [];
+        return p.visibility === 'only' && targets.length === 1 && targets[0] === filterDm;
+      });
+    }
     if (flags.json) {
-      console.log(JSON.stringify(data, null, 2));
+      console.log(JSON.stringify({ ...data, posts }, null, 2));
       return;
     }
-    if (!data.posts.length) {
+    if (!posts.length) {
       console.log('(No board posts)');
       return;
     }
-    for (const p of data.posts) {
+    for (const p of posts) {
       const toStr = p.mentions?.length ? ` -> ${p.mentions.map((m) => `@${m}`).join(' ')}` : '';
-      console.log(`[#${p.id}] @${p.author} (${p.authorEngine})${toStr} · ${p.createdAt}`);
+      const chTag = p.taskId != null ? ` [task #${p.taskId}]` : p.visibility === 'only' ? ` [only:${(p.visibilityTargets || []).join(',')}]` : '';
+      console.log(`[#${p.id}] @${p.author} (${p.authorEngine})${toStr}${chTag} · ${p.createdAt}`);
       console.log(p.body);
       console.log('---');
     }
@@ -833,6 +916,15 @@ async function cmdBoard(sub, rest, flags) {
 
   if (sub === 'post') return cmdSay(rest, flags);
   throw new Error(`Unknown board subcommand "${sub}". Use: read, post.`);
+}
+
+function parseActorListFlag(val) {
+  if (typeof val !== 'string' || !val.trim()) return null;
+  const list = val
+    .split(',')
+    .map((s) => s.trim().replace(/^@+/, '').toLowerCase())
+    .filter(Boolean);
+  return list.length ? [...new Set(list)] : null;
 }
 
 async function cmdTask(sub, rest, flags) {
@@ -848,18 +940,73 @@ async function cmdTask(sub, rest, flags) {
       return;
     }
     for (const t of data.tasks) {
-      console.log(`#${t.id}\t[${t.status}]\t${t.owner ? `@${t.owner}` : '-'}\t${t.title}`);
+      const assignees = Array.isArray(t.assignees) && t.assignees.length ? t.assignees : t.owner ? [t.owner] : [];
+      const reviewers = Array.isArray(t.reviewers) ? t.reviewers : [];
+      const approvals = t.approvals && typeof t.approvals === 'object' ? t.approvals : {};
+      const fmtActor = (a) => (a === 'human' ? 'human' : `@${a}`);
+      const aStr = assignees.length ? assignees.map(fmtActor).join(',') : '-';
+      const rStr = reviewers.length
+        ? `  review=${reviewers
+            .map((r) => {
+              const dec = approvals[r]?.decision;
+              const mark = dec === 'approve' ? '✓' : dec === 'reject' ? '↩' : '⏳';
+              return `${fmtActor(r)}${mark}`;
+            })
+            .join(',')}`
+        : '';
+      console.log(`#${t.id}\t[${t.status}]\tassign=${aStr}${rStr}\t${t.title}`);
     }
     return;
   }
   if (sub === 'create' || sub === 'add') {
     const title = typeof flags.title === 'string' ? flags.title : rest.join(' ');
+    const assignees = parseActorListFlag(flags.assignees) || parseActorListFlag(flags.owner);
+    const reviewers = parseActorListFlag(flags.reviewers);
     const data = await client.createTask({
       title,
       description: typeof flags.description === 'string' ? flags.description : '',
-      owner: typeof flags.owner === 'string' ? flags.owner : null,
+      acceptanceCriteria: typeof flags.criteria === 'string' ? flags.criteria : '',
+      owner: typeof flags.owner === 'string' && !assignees ? flags.owner : null,
+      assignees,
+      reviewers,
+      wake: !flags['no-wake'],
     });
-    console.log(flags.json ? JSON.stringify(data, null, 2) : `Created task #${data.task.id}: ${data.task.title}`);
+    const t = data.task;
+    const woke = data.wokeMembers?.length ? ` -> woke ${data.wokeMembers.map((m) => `@${m}`).join(', ')}` : '';
+    console.log(flags.json ? JSON.stringify(data, null, 2) : `Created task #${t.id}: ${t.title}${woke}`);
+    return;
+  }
+  if (sub === 'submit') {
+    const id = Number(rest[0]);
+    if (!id) throw new Error('Usage: swarmit task submit <id> ["<summary>"] [--skip-verify]');
+    const summary = typeof flags.summary === 'string' ? flags.summary : rest.slice(1).join(' ');
+    const data = await client.submitTask(id, {
+      summary,
+      skipVerify: Boolean(flags['skip-verify']),
+    });
+    console.log(
+      flags.json
+        ? JSON.stringify(data, null, 2)
+        : `Submitted task #${id} -> [${data.task.status}]`
+    );
+    return;
+  }
+  if (sub === 'approve' || sub === 'reject') {
+    const id = Number(rest[0]);
+    if (!id) throw new Error(`Usage: swarmit task ${sub} <id> ["<note>"]`);
+    const note = typeof flags.note === 'string' ? flags.note : rest.slice(1).join(' ');
+    if (sub === 'reject' && !note.trim()) {
+      throw new Error('Usage: swarmit task reject <id> "<reason>"');
+    }
+    const data = await client.reviewTask(id, {
+      decision: sub,
+      note,
+    });
+    console.log(
+      flags.json
+        ? JSON.stringify(data, null, 2)
+        : `Task #${id} ${sub === 'approve' ? 'approved' : 'rejected'} -> [${data.task.status}]`
+    );
     return;
   }
   if (sub === 'claim') {
@@ -888,7 +1035,7 @@ async function cmdTask(sub, rest, flags) {
     console.log(flags.json ? JSON.stringify(data, null, 2) : `Updated task #${id} -> ${data.task.status}`);
     return;
   }
-  throw new Error(`Unknown task subcommand "${sub}". Use: list, add, claim, done, update.`);
+  throw new Error(`Unknown task subcommand "${sub}". Use: list, add, submit, approve, reject, claim, done, update.`);
 }
 
 async function cmdMem(sub, rest, flags) {
@@ -954,6 +1101,7 @@ async function cmdMember(sub, rest, flags) {
   if (sub === 'fork') return cmdForkQuick(rest, flags, { defaultWake: false });
   if (sub === 'model') return cmdModelQuick(rest, flags);
   if (sub === 'steer') return cmdSteerQuick(rest, flags);
+  if (sub === 'rollover') return cmdRollover(rest, flags);
   if (['pause', 'resume', 'wake', 'abort', 'kill'].includes(sub)) {
     const target = rest[0] || flags.name;
     if (!target) throw new Error(`Usage: swarmit member ${sub} <name>`);
@@ -1134,17 +1282,71 @@ async function cmdRename(args, flags) {
   console.log(flags.json ? JSON.stringify(res, null, 2) : `Renamed @${oldName} -> @${res.member.name}`);
 }
 
+async function cmdRollover(args, flags) {
+  const client = makeClient(flags);
+  const [rawTarget, ...summaryParts] = args;
+  const target = String(rawTarget || '').replace(/^@+/, '').trim();
+  if (!target) throw new Error('Usage: swarmit rollover <member> ["<handoff summary>"] [--wake]');
+  const summary = flags.stdin ? readStdinAll() : summaryParts.join(' ').trim();
+  const res = await client.rolloverMember(target, {
+    summary,
+    reason: 'CLI rollover',
+    wake: Boolean(flags.wake),
+  });
+  console.log(
+    flags.json
+      ? JSON.stringify(res, null, 2)
+      : `Rolled over @${res.member.name} to fresh session (archived #${(res.member.sessionHistory || []).length})`
+  );
+}
+
+async function cmdCharter(sub, rest, flags) {
+  const client = makeClient(flags);
+  if (!sub || sub === 'show') {
+    const data = await client.readCharter();
+    if (flags.json) {
+      console.log(JSON.stringify(data, null, 2));
+      return;
+    }
+    if (!data.charter?.exists) {
+      console.log('(No SWARM.md yet — run `swarmit charter init` to create one)');
+      return;
+    }
+    console.log(`# ${data.charter.relativePath}\n`);
+    console.log(data.charter.content);
+    return;
+  }
+  if (sub === 'init') {
+    const data = await client.readCharter();
+    if (data.charter?.exists && !flags.force) {
+      console.log(`${data.charter.relativePath} already exists (pass --force to overwrite with default template).`);
+      return;
+    }
+    const res = await client.writeCharter({ content: data.defaultTemplate || '' });
+    console.log(flags.json ? JSON.stringify(res, null, 2) : `Initialized ${res.charter.relativePath}`);
+    return;
+  }
+  if (sub === 'set') {
+    const content = flags.stdin ? readStdinAll() : rest.join(' ');
+    const res = await client.writeCharter({ content });
+    console.log(flags.json ? JSON.stringify(res, null, 2) : `Saved ${res.charter.relativePath}`);
+    return;
+  }
+  throw new Error(`Unknown charter subcommand "${sub}". Use: show, init, set.`);
+}
+
 async function cmdRole(args, flags) {
   const client = makeClient(flags);
   const [target, ...roleParts] = args;
   const role = typeof flags.role === 'string' ? flags.role : roleParts.join(' ');
-  if (!target || (!role && !flags.brief && !flags.engine && !flags.readonly && !flags.rw)) {
-    throw new Error('Usage: swarmit role <member> "<new role>" [--brief "..."] [-ro] [--engine codex|agy]');
+  if (!target || (!role && !flags.brief && !flags.engine && !flags.readonly && !flags.rw && !flags.policy)) {
+    throw new Error('Usage: swarmit role <member> "<new role>" [--brief "..."] [-ro] [--engine codex|agy] [--policy <id>]');
   }
   const patch = {};
   if (role) patch.role = role;
   if (typeof flags.brief === 'string') patch.brief = flags.brief;
   if (typeof flags.engine === 'string') patch.engine = flags.engine;
+  if (typeof flags.policy === 'string') patch.nativePolicy = flags.policy;
   if (flags.readonly) patch.readonly = true;
   if (flags.rw) patch.readonly = false;
   const res = await client.updateMember(target, patch);
@@ -1166,13 +1368,15 @@ async function cmdConfig(args, flags) {
       return;
     }
     console.log(`Swarm Settings (${sw.swarmName}):`);
-    console.log(`  max-turns:    ${sw.maxAutoDispatches} (used: ${sw.autoDispatchesUsed})`);
-    console.log(`  max-members:  ${sw.maxMembers}`);
-    console.log(`  timeout:      ${sw.turnTimeoutSec}s`);
-    console.log(`  approvals:    ${sw.approvalMode}`);
-    console.log(`  leader:       ${sw.leaderMemberId ? `@${sw.leaderMemberId}` : 'none (Peer Mode)'}`);
-    console.log(`  isolate-mem:  ${sw.isolateCodexMemories}`);
-    console.log(`  goal:         ${sw.swarmGoal || '(none)'}`);
+    console.log(`  max-turns:      ${sw.maxAutoDispatches} (used: ${sw.autoDispatchesUsed})`);
+    console.log(`  max-members:    ${sw.maxMembers}`);
+    console.log(`  timeout:        ${sw.turnTimeoutSec}s`);
+    console.log(`  cross-project:  ${sw.crossProjectAccess || 'off'}`);
+    console.log(`  verify-cmd:     ${sw.verifyCommand || '(none)'}`);
+    console.log(`  context-policy: ${sw.contextOverflowPolicy || 'warn'}`);
+    console.log(`  leader:         ${sw.leaderMemberId ? `@${sw.leaderMemberId}` : 'none'}`);
+    console.log(`  isolate-mem:    ${sw.isolateCodexMemories}`);
+    console.log(`  goal:           ${sw.swarmGoal || '(none)'}`);
     return;
   }
   const val = valParts.join(' ').trim();
@@ -1180,11 +1384,18 @@ async function cmdConfig(args, flags) {
   if (key === 'max-turns' || key === 'max-hops' || key === 'turns') patch.maxAutoDispatches = Number(val);
   else if (key === 'max-members' || key === 'members') patch.maxMembers = Number(val);
   else if (key === 'timeout' || key === 'turn-timeout') patch.turnTimeoutSec = Number(val);
+  else if (key === 'cross-project' || key === 'cross') patch.crossProjectAccess = val;
+  else if (key === 'verify-cmd' || key === 'verify') patch.verifyCommand = val;
+  else if (key === 'context-policy' || key === 'ctx-policy') patch.contextOverflowPolicy = val;
   else if (key === 'approvals' || key === 'approval-mode') patch.approvalMode = resolveApprovalMode(val);
   else if (key === 'goal') patch.swarmGoal = val;
   else if (key === 'name') patch.swarmName = val;
   else if (key === 'isolate-mem') patch.isolateCodexMemories = val === 'true' || val === '1';
-  else throw new Error(`Unknown setting "${key}". Use: max-turns, max-members, timeout, approvals, goal, name, isolate-mem.`);
+  else {
+    throw new Error(
+      `Unknown setting "${key}". Use: max-turns, max-members, timeout, cross-project, verify-cmd, context-policy, goal, name, isolate-mem.`
+    );
+  }
   const res = await client.updateSwarm(patch);
   console.log(flags.json ? JSON.stringify(res, null, 2) : `Updated ${key} = ${val}`);
 }
@@ -1240,7 +1451,10 @@ async function main() {
   if (cmd === 'restart') return cmdRestart(sub, flags);
   if (cmd === 'open') return cmdOpen(sub, flags);
   if (cmd === 'say') return cmdSay([sub, ...rest].filter(Boolean), flags);
+  if (cmd === 'blind') return cmdBlind(sub, rest, flags);
   if (cmd === 'compact') return cmdCompact([sub, ...rest].filter(Boolean), flags);
+  if (cmd === 'rollover') return cmdRollover([sub, ...rest].filter(Boolean), flags);
+  if (cmd === 'charter') return cmdCharter(sub, rest, flags);
   if (cmd === 'lead' || cmd === 'leader') return cmdLeader(sub, flags);
   if (cmd === 'spawn') return cmdSpawn([sub, ...rest].filter(Boolean), flags);
   if (cmd === 'fork') return cmdForkQuick([sub, ...rest].filter(Boolean), flags);
@@ -1262,11 +1476,13 @@ async function main() {
       console.log(JSON.stringify(state, null, 2));
     } else {
       console.log(
-        `Swarm: ${state.swarm.swarmName} (${state.url}) | Runtime: ${state.swarm.runtimeMode} | Leader: ${state.swarm.leaderMemberId ? `@${state.swarm.leaderMemberId}` : 'Peer'} | Approvals: ${state.swarm.approvalMode} | Links: ${state.linkedProjects.length} | Budget: ${state.swarm.autoDispatchesUsed}/${state.swarm.maxAutoDispatches}`
+        `Swarm: ${state.swarm.swarmName} (${state.url}) | Leader: ${state.swarm.leaderMemberId ? `@${state.swarm.leaderMemberId}` : 'None'} | Cross-Project: ${state.swarm.crossProjectAccess || 'off'} | Budget: ${state.swarm.autoDispatchesUsed}/${state.swarm.maxAutoDispatches}`
       );
       for (const m of state.members) {
         const crown = state.swarm.leaderMemberId === m.name ? '👑' : '';
-        console.log(`  @${m.name}${crown} [${m.engine}/${m.model}] ${m.status} (${m.workspaceMode}) turns=${m.totalTurns}`);
+        const ctx = state.contextUsages?.[m.name];
+        const ctxStr = ctx?.pct != null ? ` ctx=${ctx.pct}%` : '';
+        console.log(`  @${m.name}${crown} [${m.engine}/${m.model}] ${m.status}${ctxStr} turns=${m.totalTurns}`);
       }
     }
     return;

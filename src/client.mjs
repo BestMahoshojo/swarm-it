@@ -88,11 +88,27 @@ export class SwarmClient {
     return this.request('PATCH', '/api/swarm', patch);
   }
 
-  readBoard({ since = 0, limit = 100 } = {}) {
-    return this.request('GET', `/api/board?since=${Number(since) || 0}&limit=${limit}`);
+  readBoard({ since = 0, limit = 100, viewer = null, visibility = null } = {}) {
+    const params = new URLSearchParams({
+      since: String(Number(since) || 0),
+      limit: String(limit),
+    });
+    if (viewer) params.set('viewer', String(viewer));
+    if (visibility) params.set('visibility', String(visibility));
+    return this.request('GET', `/api/board?${params.toString()}`);
   }
 
-  postBoard({ to = [], body = '', topic = null, attachments = [], visibility = null, visibleTo = null, hiddenFrom = null }) {
+  postBoard({
+    to = [],
+    body = '',
+    topic = null,
+    attachments = [],
+    visibility = null,
+    visibleTo = null,
+    hiddenFrom = null,
+    taskId = null,
+    blind = false,
+  }) {
     return this.request('POST', '/api/board', {
       to,
       body,
@@ -101,7 +117,17 @@ export class SwarmClient {
       visibility,
       visibleTo,
       hiddenFrom,
+      taskId,
+      blind: Boolean(blind),
     });
+  }
+
+  revealBlindRound(roundId) {
+    return this.request('POST', `/api/blind/${Number(roundId)}/reveal`, {});
+  }
+
+  critiqueBlindRound(roundId) {
+    return this.request('POST', `/api/blind/${Number(roundId)}/critique`, {});
   }
 
   async uploadLocalAttachment(filePath) {
@@ -171,6 +197,14 @@ export class SwarmClient {
     return this.request('GET', `/api/members/${encodeURIComponent(name)}/diff`);
   }
 
+  rolloverMember(name, { summary = '', reason = '', wake = false } = {}) {
+    return this.request('POST', `/api/members/${encodeURIComponent(name)}/rollover`, {
+      summary,
+      reason,
+      wake: Boolean(wake),
+    });
+  }
+
   listTasks({ status = null } = {}) {
     const q = status ? `?status=${encodeURIComponent(status)}` : '';
     return this.request('GET', `/api/tasks${q}`);
@@ -184,8 +218,40 @@ export class SwarmClient {
     return this.request('POST', `/api/tasks/${Number(taskId)}/claim`, owner ? { owner } : {});
   }
 
+  submitTask(taskId, { summary = '', skipVerify = false, by = null } = {}) {
+    return this.request('POST', `/api/tasks/${Number(taskId)}/submit`, {
+      summary,
+      skipVerify: Boolean(skipVerify),
+      ...(by ? { by } : {}),
+    });
+  }
+
+  reviewTask(taskId, { decision = 'approve', note = '', reviewer = null } = {}) {
+    return this.request('POST', `/api/tasks/${Number(taskId)}/review`, {
+      decision,
+      note,
+      ...(reviewer ? { reviewer } : {}),
+    });
+  }
+
   updateTask(taskId, patch) {
     return this.request('PATCH', `/api/tasks/${Number(taskId)}`, patch);
+  }
+
+  readCharter() {
+    return this.request('GET', '/api/charter');
+  }
+
+  writeCharter({ content = '', location = null } = {}) {
+    return this.request('PUT', '/api/charter', { content, location });
+  }
+
+  isolateWorktrees({ initGit = false } = {}) {
+    return this.request('POST', '/api/worktrees/isolate', { initGit: Boolean(initGit) });
+  }
+
+  revealFile(targetPath) {
+    return this.request('POST', '/api/reveal-file', { path: targetPath });
   }
 
   listApprovals({ pendingOnly = false } = {}) {
