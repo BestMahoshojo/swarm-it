@@ -266,19 +266,6 @@
             </div>
 
             <div id="roster-list" class="roster-list"></div>
-
-            <div class="rail-footer">
-              <div class="rail-control-row">
-                <button
-                  id="git-badge"
-                  type="button"
-                  class="git-open-btn tiny muted"
-                  data-i18n-title="openRootFinderTitle"
-                  title="Reveal project folder in Finder"
-                ></button>
-                <span id="post-count" class="tiny muted" style="white-space:nowrap">0 posts</span>
-              </div>
-            </div>
           </aside>
 
           <div
@@ -334,8 +321,7 @@
                       id="btn-attach"
                       type="button"
                       class="icon-btn"
-                      data-i18n-title="attachTitle"
-                      title="Attach file or image"
+                      data-hover-tip="attach"
                       aria-label="Attach file or image"
                     >
                       <svg class="icon" viewBox="0 0 24 24">
@@ -347,19 +333,17 @@
                       id="btn-blind-toggle"
                       type="button"
                       class="blind-toggle-pill hidden"
-                      data-i18n-title="blindToggleTitle"
-                      title="Blind Independent Round: members answer independently without seeing peers' drafts"
+                      data-hover-tip="blind"
                     >
                       <span id="blind-toggle-icon" class="scope-pill-icon"></span>
                       <span data-i18n="blindToggleLabel">Blind</span>
                     </button>
-                    <span id="composer-route-hint" class="tiny muted"></span>
                   </div>
                   <button
+                    id="btn-composer-send"
                     type="submit"
                     class="composer-send-circle"
-                    data-i18n-title="send"
-                    title="Send"
+                    data-hover-tip="send"
                     aria-label="Send"
                   >
                     <svg class="icon" viewBox="0 0 24 24">
@@ -441,10 +425,6 @@
 
             <!-- Tab: System Notifications Center -->
             <div id="tab-notifications" class="tab-pane">
-              <div class="pane-toolbar">
-                <span class="muted small" data-i18n="notifSubtitle">System events &amp; status updates</span>
-                <span id="notif-count-meta" class="muted tiny">0</span>
-              </div>
               <div id="notifications-list" class="notifications-list"></div>
             </div>
           </aside>
@@ -505,25 +485,15 @@
               </label>
             </div>
 
-            <div class="form-grid">
-              <label>
-                <span data-i18n="fieldPreset">Team Preset</span>
-                <select id="p-preset">
-                  <option value="empty" selected data-i18n="presetEmptyStart">Blank (Choose Roles Inside)</option>
-                  <option value="peers" data-i18n="presetPeers">Peer Swarm</option>
-                  <option value="codex" data-i18n="presetCodex">Codex Lead</option>
-                  <option value="agy" data-i18n="presetAgy">AGY Lead</option>
-                </select>
-              </label>
-              <label>
-                <span data-i18n="fieldAutoLink">Cross-Project Link</span>
-                <select id="p-link-mode">
-                  <option value="none" data-i18n="optLinkNone">Do not link</option>
-                  <option value="ro" data-i18n="optLinkRo">Link Read-Only (RO)</option>
-                  <option value="rw" data-i18n="optLinkRw">Link Read-Write (RW)</option>
-                </select>
-              </label>
-            </div>
+            <label>
+              <span data-i18n="fieldPreset">Team Preset</span>
+              <select id="p-preset">
+                <option value="empty" selected data-i18n="presetEmptyStart">Blank</option>
+                <option value="peers" data-i18n="presetPeers">Peer Swarm</option>
+                <option value="codex" data-i18n="presetCodex">Codex Lead</option>
+                <option value="agy" data-i18n="presetAgy">AGY Lead</option>
+              </select>
+            </label>
 
             <div id="project-modal-error" class="error-text hidden"></div>
 
@@ -599,8 +569,27 @@
             </select>
           </label>
 
+          <label>
+            <span data-i18n="fieldVerifyCmd">Verification Command</span>
+            <input
+              id="cfg-verify-cmd"
+              data-i18n-placeholder="verifyCmdPlaceholder"
+              placeholder="e.g. npm test, pytest, cargo test"
+            />
+          </label>
+
+          <label>
+            <span data-i18n="fieldSwarmGoal">Project Goal</span>
+            <textarea
+              id="cfg-goal"
+              rows="2"
+              data-i18n-placeholder="swarmGoalPlaceholder"
+              placeholder="Optional project goal..."
+            ></textarea>
+          </label>
+
           <details class="cfg-advanced">
-            <summary class="tiny muted" data-i18n="cfgCtxAdvanced">Advanced Context Thresholds</summary>
+            <summary class="tiny muted" data-i18n="cfgCtxAdvanced">Advanced</summary>
             <div class="form-grid-3" style="margin-top:8px">
               <label>
                 <span data-i18n="fieldCtxWarnPct">Warn at (%)</span>
@@ -615,36 +604,17 @@
                 <input id="cfg-ctx-repeat-pct" type="number" min="20" max="99" required />
               </label>
             </div>
+            <div style="display:flex;flex-direction:column;gap:8px;margin-top:10px">
+              <label class="checkbox-label">
+                <input id="cfg-isolate-mem" type="checkbox" />
+                <span data-i18n="chkIsolateMemories">Isolate Codex native memories inside .swarm-it/</span>
+              </label>
+              <label class="checkbox-label">
+                <input id="cfg-reset-budget" type="checkbox" />
+                <span data-i18n="chkResetBudgetNow">Reset current auto-turn counter to 0</span>
+              </label>
+            </div>
           </details>
-
-          <label>
-            <span data-i18n="fieldVerifyCmd">Verification Command (Optional)</span>
-            <input
-              id="cfg-verify-cmd"
-              data-i18n-placeholder="verifyCmdPlaceholder"
-              placeholder="e.g. npm test, pytest, cargo test"
-            />
-          </label>
-
-          <label>
-            <span data-i18n="fieldSwarmGoal">Swarm Goal / Project Objective</span>
-            <textarea
-              id="cfg-goal"
-              rows="2"
-              data-i18n-placeholder="swarmGoalPlaceholder"
-              placeholder="Optional overarching goal injected into every member session..."
-            ></textarea>
-          </label>
-
-          <label class="checkbox-label">
-            <input id="cfg-isolate-mem" type="checkbox" />
-            <span data-i18n="chkIsolateMemories">Isolate Codex native memories inside .swarm-it/</span>
-          </label>
-
-          <label class="checkbox-label">
-            <input id="cfg-reset-budget" type="checkbox" />
-            <span data-i18n="chkResetBudgetNow">Also reset current auto-turn counter to 0</span>
-          </label>
 
           <div id="settings-error" class="error-text hidden"></div>
 
@@ -706,22 +676,14 @@
 
           <div class="form-grid">
             <label>
-              <span data-i18n="fieldWorkspace">Workspace Isolation</span>
-              <select id="m-workspace">
-                <option value="inherit" data-i18n="optInherit">inherit (shared repo root)</option>
-                <option value="worktree" data-i18n="optWorktree">worktree (isolated git branch)</option>
-              </select>
+              <span data-i18n="fieldNativePolicy">Security Policy</span>
+              <select id="m-policy"></select>
             </label>
             <label>
-              <span data-i18n="fieldRole">Role Title</span>
+              <span data-i18n="fieldRole">Role</span>
               <input id="m-role" placeholder="e.g. Backend Verifier" />
             </label>
           </div>
-
-          <label>
-            <span data-i18n="fieldNativePolicy">Agent Security Policy (Native)</span>
-            <select id="m-policy"></select>
-          </label>
 
           <div id="add-role-presets" class="role-presets-row"></div>
 
@@ -824,45 +786,6 @@
           <div class="modal-footer">
             <button type="button" id="btn-edit-cancel" class="btn btn-ghost" data-i18n="cancel">Cancel</button>
             <button type="submit" class="btn btn-primary" data-i18n="btnSaveMember">Save Changes</button>
-          </div>
-        </form>
-      </div>
-    </div>
-
-    <!-- Modal: Fork Member -->
-    <div id="fork-modal-backdrop" class="modal-backdrop hidden">
-      <div class="modal">
-        <div class="modal-header">
-          <h3 id="fork-modal-title" data-i18n="modalForkTitle">Fork Member Session</h3>
-          <button id="btn-fork-close" class="btn btn-ghost btn-xs">✕</button>
-        </div>
-        <form id="fork-member-form" class="modal-body">
-          <input type="hidden" id="f-source" />
-          <div class="form-grid">
-            <label>
-              <span data-i18n="fieldNewName">New Member Name</span>
-              <input id="f-name" required placeholder="e.g. codex-alt" maxlength="32" />
-            </label>
-            <label>
-              <span data-i18n="fieldWorkspace">Workspace</span>
-              <select id="f-workspace">
-                <option value="inherit" data-i18n="optInherit">inherit (shared repo root)</option>
-                <option value="worktree" data-i18n="optWorktree">worktree (isolated git branch)</option>
-              </select>
-            </label>
-          </div>
-          <label>
-            <span data-i18n="fieldForkBrief">New Brief (inherits source context via native session/thread fork)</span>
-            <textarea id="f-brief" rows="3" placeholder="What should this forked teammate focus on?"></textarea>
-          </label>
-          <label class="checkbox-label">
-            <input id="f-wake" type="checkbox" checked />
-            <span data-i18n="chkWake">Wake immediately</span>
-          </label>
-          <div id="fork-error" class="error-text hidden"></div>
-          <div class="modal-footer">
-            <button type="button" id="btn-fork-cancel" class="btn btn-ghost" data-i18n="cancel">Cancel</button>
-            <button type="submit" class="btn btn-primary" data-i18n="btnForkSession">Fork Session</button>
           </div>
         </form>
       </div>

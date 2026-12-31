@@ -29,6 +29,7 @@ const state = {
   pendingDangerKey: null,
   pendingDangerTimer: null,
   composerBlind: false,
+  composerRouteSummary: '',
   boardViewerFilter: 'all', // 'all' | 'public' | 'member:<name>'
   activeChannel: { kind: 'hall', target: null }, // 'hall' | 'dm' | 'quest'
   unreadDms: {},
@@ -215,8 +216,6 @@ function setLang(nextLang, { persist = true } = {}) {
     renderBoard();
     renderTasks();
     renderSharedMemory();
-    renderLinks();
-    renderTurns();
     if (state.splitActive) renderSplitWorkspace();
     if (!$('project-modal-backdrop').classList.contains('hidden')) {
       renderProjectsModal();
@@ -635,8 +634,7 @@ function renderTopbar() {
   }
   leaderSel.value = state.swarm.leaderMemberId || '';
 
-  const routeHint = $('composer-route-hint');
-  if (routeHint) renderComposerRouteHint();
+  renderComposerRouteHint();
   renderBlindToggle();
   renderChannelHeader();
   renderFloorQueueBar();
@@ -651,14 +649,6 @@ function renderTopbar() {
         : t('pauseManualMsg');
   } else {
     banner.classList.add('hidden');
-  }
-
-  const gitEl = $('git-badge');
-  if (gitEl) {
-    gitEl.textContent = state.git.isGitRepo
-      ? `git: ${state.git.currentBranch || 'HEAD'}`
-      : t('noGitRepo');
-    gitEl.title = t('openRootFinderTitle');
   }
 }
 
@@ -985,14 +975,13 @@ function extractDraftMentions(text) {
 }
 
 function renderComposerRouteHint() {
-  const routeHint = $('composer-route-hint');
   const input = $('composer-input');
-  if (!routeHint || !state.swarm) return;
+  if (!state.swarm) return;
 
   if (state.activeChannel.kind === 'dm' && state.activeChannel.target) {
     const target = state.activeChannel.target;
     if (input) input.placeholder = t('channelDmPlaceholder', { name: target });
-    routeHint.textContent = t('channelDmRouteHint', { name: target });
+    state.composerRouteSummary = t('channelDmRouteHint', { name: target });
     return;
   }
   if (state.activeChannel.kind === 'quest' && state.activeChannel.target != null) {
@@ -1003,13 +992,13 @@ function renderComposerRouteHint() {
       ? participants.map((m) => `@${m}`).join(' → ')
       : t('channelQuestNoMembers');
     if (input) input.placeholder = t('channelQuestPlaceholder', { id });
-    routeHint.textContent = t('channelQuestRouteHint', { id, members: membersText });
+    state.composerRouteSummary = t('channelQuestRouteHint', { id, members: membersText });
     return;
   }
   if (input) input.placeholder = t('composerPlaceholder');
 
   if (state.composerBlind) {
-    routeHint.textContent = t('routeBlindHint');
+    state.composerRouteSummary = t('routeBlindHint');
     return;
   }
   const draft = $('composer-input')?.value || '';
@@ -1017,16 +1006,69 @@ function renderComposerRouteHint() {
   const leaderId = state.swarm.leaderMemberId || null;
 
   if (draftMentions.includes('all')) {
-    routeHint.textContent = t('routePublicAll');
+    state.composerRouteSummary = t('routePublicAll');
   } else if (draftMentions.length) {
-    routeHint.textContent = t('routePublicMentions', {
+    state.composerRouteSummary = t('routePublicMentions', {
       targets: draftMentions.map((n) => `@${n}`).join(', '),
     });
   } else if (leaderId) {
-    routeHint.textContent = t('routePublicLeader', { leader: leaderId });
+    state.composerRouteSummary = t('routePublicLeader', { leader: leaderId });
   } else {
-    routeHint.textContent = t('routePublicPeer');
+    state.composerRouteSummary = t('routePublicPeer');
   }
+}
+
+let delayedHoverTipTimer = null;
+let delayedHoverTipAnchor = null;
+
+function showDelayedHoverTooltip(anchorEl) {
+  const tip = $('ctx-ring-tooltip');
+  if (!tip || !anchorEl) return;
+  const kind = anchorEl.dataset.hoverTip;
+  let mainText = '';
+  let subText = '';
+  if (kind === 'attach') {
+    mainText = t('attachTitle');
+  } else if (kind === 'blind') {
+    mainText = t('blindToggleTitle');
+  } else if (kind === 'send') {
+    renderComposerRouteHint();
+    mainText = state.composerRouteSummary || t('send');
+    subText = t('sendShortcutHint');
+  } else {
+    return;
+  }
+  tip.innerHTML = `
+    <div class="ctx-tip-main" style="font-weight:500;max-width:300px;text-align:left">${escapeHtml(mainText)}</div>
+    ${subText ? `<div class="ctx-tip-sub" style="text-align:left;margin-top:3px">${escapeHtml(subText)}</div>` : ''}
+  `;
+  tip.classList.remove('hidden');
+  const rect = anchorEl.getBoundingClientRect();
+  const tipRect = tip.getBoundingClientRect();
+  const margin = 8;
+  let left = rect.left + rect.width / 2 - tipRect.width / 2;
+  left = Math.max(margin, Math.min(window.innerWidth - tipRect.width - margin, left));
+  let top = rect.top - tipRect.height - 8;
+  if (top < margin) top = rect.bottom + 8;
+  tip.style.left = `${Math.round(left)}px`;
+  tip.style.top = `${Math.round(top)}px`;
+}
+
+function scheduleDelayedHoverTooltip(anchorEl, delayMs = 850) {
+  clearTimeout(delayedHoverTipTimer);
+  delayedHoverTipAnchor = anchorEl;
+  delayedHoverTipTimer = setTimeout(() => {
+    if (delayedHoverTipAnchor === anchorEl && document.contains(anchorEl)) {
+      showDelayedHoverTooltip(anchorEl);
+    }
+  }, delayMs);
+}
+
+function cancelDelayedHoverTooltip() {
+  clearTimeout(delayedHoverTipTimer);
+  delayedHoverTipTimer = null;
+  delayedHoverTipAnchor = null;
+  hideContextRingTooltip();
 }
 
 function clearPendingDanger() {
@@ -1343,9 +1385,6 @@ function renderRoster() {
     const metaParts = [{ text: displayModel, cls: '' }];
     if (effortTag) {
       metaParts.push({ text: effortTag, cls: effortClass });
-    }
-    if (m.workspaceMode === 'worktree') {
-      metaParts.push({ text: 'worktree', cls: '' });
     }
     if (m.readonly) {
       metaParts.push({ text: state.lang === 'zh' ? '只读' : 'ro', cls: '' });
@@ -1695,7 +1734,6 @@ function renderBoard({ scrollToBottom = false } = {}) {
     });
   }
 
-  $('post-count').textContent = t('postsCount', { n: hallPosts.length });
   const feed = $('board-feed');
   const postsEl = $('board-posts') || feed;
   const nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 90;
@@ -1706,30 +1744,19 @@ function renderBoard({ scrollToBottom = false } = {}) {
       postsEl.innerHTML = `
         <div class="empty-board">
           <h3>${escapeHtml(t('channelDmEmptyTitle', { name: dmName }))}</h3>
-          <p>${escapeHtml(t('channelDmEmptyDesc', { name: dmName }))}</p>
         </div>
       `;
     } else if (state.activeChannel.kind === 'quest') {
       const qId = state.activeChannel.target;
-      const tsk = state.tasks.find((x) => x.id === qId);
-      const participants = getQuestParticipants(tsk);
-      const membersText = participants.length
-        ? participants.map((m) => `@${m}`).join(' · ')
-        : t('channelQuestNoMembers');
       postsEl.innerHTML = `
         <div class="empty-board">
           <h3>${escapeHtml(t('channelQuestEmptyTitle', { id: qId }))}</h3>
-          <p>${escapeHtml(t('channelQuestEmptyDesc', { members: membersText }))}</p>
         </div>
       `;
     } else {
-      const leaderHint = state.swarm?.leaderMemberId
-        ? t('emptyLeaderHint', { leader: escapeHtml(state.swarm.leaderMemberId) })
-        : t('emptyPeerHint');
       postsEl.innerHTML = `
         <div class="empty-board">
           <h3>${escapeHtml(t('emptyTitle'))}</h3>
-          <p>${leaderHint}</p>
         </div>
       `;
     }
@@ -2036,19 +2063,6 @@ function switchSharedDoc(doc) {
   $('shared-doc-charter')?.classList.toggle('hidden', state.activeSharedDoc !== 'charter');
 }
 
-function renderLinks() {
-  const list = $('links-list');
-  if (!list) return;
-  const datalist = $('running-project-paths');
-  if (datalist) {
-    const others = state.runningProjects.filter((p) => p.url !== (state.currentUrl || window.location.origin));
-    datalist.innerHTML = others
-      .map((p) => `<option value="${escapeHtml(p.projectRoot)}">${escapeHtml(p.name)} (${escapeHtml(p.url)})</option>`)
-      .join('');
-  }
-  list.innerHTML = '';
-}
-
 function renderProjectsModal() {
   const list = $('modal-projects-list');
   const currentOrigin = state.currentUrl || window.location.origin;
@@ -2144,12 +2158,6 @@ async function refreshDiscoverProjects() {
   }
 }
 
-function renderTurns() {
-  const list = $('turns-list');
-  if (!list) return;
-  list.innerHTML = '';
-}
-
 function switchTab(tabName) {
   state.activeRightTab = tabName;
   document.querySelectorAll('.tab').forEach((btn) => {
@@ -2181,23 +2189,12 @@ async function refreshProjectsAndLinks() {
     state.runningProjects = pData.projects || [];
     state.linkedProjects = lData.links || [];
     renderTopbar();
-    renderLinks();
     if (state.splitActive) renderSplitWorkspace();
     if (!$('project-modal-backdrop').classList.contains('hidden')) {
       renderProjectsModal();
     }
   } catch {
     // Ignore transient errors
-  }
-}
-
-async function refreshTurns() {
-  try {
-    const data = await api('GET', '/api/turns?limit=60');
-    state.turns = data.turns;
-    renderTurns();
-  } catch (err) {
-    showToast(err.message);
   }
 }
 
@@ -2254,8 +2251,6 @@ async function bootstrap() {
   renderBoard({ scrollToBottom: true });
   renderTasks();
   renderSharedMemory();
-  renderLinks();
-  renderTurns();
   updateModelSuggestions();
 }
 
@@ -2412,11 +2407,6 @@ function connectSse() {
   es.addEventListener('links.updated', (e) => {
     trackId(e);
     state.linkedProjects = JSON.parse(e.data);
-    renderLinks();
-  });
-  es.addEventListener('turn.completed', (e) => {
-    trackId(e);
-    refreshTurns();
   });
 }
 
@@ -2740,12 +2730,10 @@ async function handleLaunchProject({ openInNewTab = false } = {}) {
       createDir: $('p-create-dir').checked,
       initGit: $('p-init-git').checked,
       preset: $('p-preset').value,
-      linkMode: $('p-link-mode').value,
     });
     state.runningProjects = res.projects || state.runningProjects;
     if (res.links) state.linkedProjects = res.links;
     renderTopbar();
-    renderLinks();
     renderProjectsModal();
     $('create-project-form').reset();
     $('p-create-dir').checked = true;
@@ -2823,7 +2811,6 @@ $('modal-projects-list').addEventListener('click', async (e) => {
       const res = await api('POST', '/api/projects/stop', { url, projectRoot, pid });
       state.runningProjects = res.projects || [];
       renderTopbar();
-      renderLinks();
       renderProjectsModal();
       showToast(t('toastProjectStopped', { name }));
     } catch (err) {
@@ -3190,7 +3177,24 @@ $('btn-blind-toggle')?.addEventListener('click', () => {
   state.composerBlind = !state.composerBlind;
   renderBlindToggle();
   renderComposerRouteHint();
+  cancelDelayedHoverTooltip();
 });
+
+// Delayed hover tooltips for composer buttons (attach, blind, send)
+document.addEventListener('mouseover', (e) => {
+  const btn = e.target.closest('[data-hover-tip]');
+  if (btn && btn !== delayedHoverTipAnchor) {
+    scheduleDelayedHoverTooltip(btn, 850);
+  }
+});
+document.addEventListener('mouseout', (e) => {
+  const btn = e.target.closest('[data-hover-tip]');
+  if (btn && !btn.contains(e.relatedTarget)) {
+    cancelDelayedHoverTooltip();
+  }
+});
+document.addEventListener('pointerdown', cancelDelayedHoverTooltip);
+document.addEventListener('keydown', cancelDelayedHoverTooltip);
 
 // File chip Finder reveal & Blind Round inline actions inside the chat board
 $('board-posts')?.addEventListener('mouseover', (e) => {
@@ -3390,16 +3394,6 @@ $('roster-list').addEventListener('click', async (e) => {
       updateEditModelSuggestions(false, m.nativePolicy || 'native', m.effort || 'high');
       $('edit-modal-backdrop').classList.remove('hidden');
       $('e-name').focus();
-      return;
-    }
-    if (act === 'fork') {
-      $('f-source').value = name;
-      $('fork-modal-title').textContent = t('modalForkTitleFor', { name });
-      $('f-name').value = `${name}-fork`;
-      $('fork-error').classList.add('hidden');
-      updateModelSuggestions();
-      $('fork-modal-backdrop').classList.remove('hidden');
-      $('f-name').focus();
       return;
     }
     if (act === 'rollover') {
@@ -3790,43 +3784,7 @@ $('btn-charter-save')?.addEventListener('click', async () => {
   }
 });
 
-$('link-create-form')?.addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const projectPath = $('link-path-input')?.value.trim();
-  const alias = $('link-alias-input')?.value.trim() || null;
-  const mode = $('link-mode-select')?.value || 'ro';
-  if (!projectPath) return;
-  try {
-    const res = await api('POST', '/api/links', { path: projectPath, alias, mode });
-    if ($('link-path-input')) $('link-path-input').value = '';
-    if ($('link-alias-input')) $('link-alias-input').value = '';
-    state.linkedProjects = res.links || [];
-    renderLinks();
-    showToast(t('toastLinked', { alias: res.link.alias, mode: res.link.mode.toUpperCase() }));
-  } catch (err) {
-    showToast(err.message);
-  }
-});
-
-$('links-list')?.addEventListener('click', async (e) => {
-  const btn = e.target.closest('[data-unlink]');
-  if (!btn) return;
-  try {
-    const res = await api('DELETE', `/api/links/${encodeURIComponent(btn.dataset.unlink)}`);
-    state.linkedProjects = res.links || [];
-    renderLinks();
-    showToast(t('toastUnlinked', { alias: btn.dataset.unlink }));
-  } catch (err) {
-    showToast(err.message);
-  }
-});
-
-$('git-badge')?.addEventListener('click', () => {
-  revealFileInFinder(state.swarm?.projectRoot || '.');
-});
-$('btn-turns-refresh')?.addEventListener('click', refreshTurns);
-
-// ---- Add / Edit / Fork Modals ----
+// ---- Add / Edit Modals ----
 
 function openModal() {
   $('modal-error').classList.add('hidden');
@@ -3834,24 +3792,12 @@ function openModal() {
   const nextColor = MEMBER_COLORS.find((c) => !used.has(c)) || MEMBER_COLORS[0];
   renderColorSwatches('m-color-swatches', nextColor);
   updateModelSuggestions();
-  // Smart default: when a Git repo already has >=1 writable member, pre-select `worktree` to avoid file collisions
-  const canWt = state.git.isGitRepo && state.git.hasCommits;
-  const hasWritable = state.members.some((m) => m.status !== 'killed' && !m.readonly);
-  if ($('m-workspace')) {
-    $('m-workspace').value = canWt && hasWritable && !$('m-readonly')?.checked ? 'worktree' : 'inherit';
-  }
   $('modal-backdrop').classList.remove('hidden');
   $('m-name').focus();
 }
 function closeModal() {
   $('modal-backdrop').classList.add('hidden');
 }
-
-$('m-readonly')?.addEventListener('change', (e) => {
-  if (e.target.checked && $('m-workspace')) {
-    $('m-workspace').value = 'inherit';
-  }
-});
 
 document.addEventListener('click', (e) => {
   const sw = e.target.closest('[data-pick-color]');
@@ -3893,7 +3839,7 @@ $('add-member-form').addEventListener('submit', async (e) => {
       engine: $('m-engine').value,
       model: $('m-model').value.trim() || undefined,
       effort: $('m-effort').value,
-      workspaceMode: $('m-workspace').value,
+      workspaceMode: $('m-readonly').checked ? 'inherit' : 'auto',
       role: $('m-role').value.trim(),
       brief: $('m-brief').value.trim(),
       readonly: $('m-readonly').checked,
@@ -3940,43 +3886,16 @@ $('edit-member-form').addEventListener('submit', async (e) => {
   }
 });
 
-$('btn-fork-close').addEventListener('click', () => $('fork-modal-backdrop').classList.add('hidden'));
-$('btn-fork-cancel').addEventListener('click', () => $('fork-modal-backdrop').classList.add('hidden'));
-$('fork-member-form').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const errEl = $('fork-error');
-  errEl.classList.add('hidden');
-  const source = $('f-source').value;
-  try {
-    const res = await api('POST', `/api/members/${encodeURIComponent(source)}/fork`, {
-      name: $('f-name').value.trim(),
-      workspaceMode: $('f-workspace').value,
-      brief: $('f-brief').value.trim() || undefined,
-      wakeImmediately: $('f-wake').checked,
-    });
-    $('fork-modal-backdrop').classList.add('hidden');
-    showToast(
-      t('toastForked', {
-        src: source,
-        dst: res.member.name,
-        mode: res.nativeForked ? t('nativeForkLabel') : t('freshForkLabel'),
-      })
-    );
-  } catch (err) {
-    errEl.textContent = err.message;
-    errEl.classList.remove('hidden');
-  }
-});
-
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     closeModal();
     closeProjectsModal();
     closeSettingsModal();
+    closeQuestModal();
     hideSlashMenu();
     clearPendingDanger();
     $('edit-modal-backdrop').classList.add('hidden');
-    $('fork-modal-backdrop').classList.add('hidden');
+    $('history-modal-backdrop')?.classList.add('hidden');
   }
 });
 

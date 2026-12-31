@@ -909,15 +909,6 @@ body.is-resizing .split-pane-frame {
   white-space: nowrap;
 }
 
-.rail-footer {
-  border-top: 1px solid var(--border-hairline);
-  padding: 10px 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  background: var(--bg-sidebar);
-}
-
 .rail-control-row {
   display: flex;
   align-items: center;
@@ -4259,24 +4250,4 @@ body.welcome-page {
   stroke-width: 1.75;
   stroke-linecap: round;
   stroke-linejoin: round;
-}
-
-.git-open-btn {
-  border: none;
-  background: transparent;
-  padding: 2px 4px;
-  margin-left: -4px;
-  border-radius: 6px;
-  font-family: var(--mono);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  cursor: pointer;
-  text-align: left;
-  transition: background 0.12s, color 0.12s;
-}
-
-.git-open-btn:hover {
-  background: var(--bg-surface-hover);
-  color: var(--text);
 }
